@@ -51,8 +51,8 @@ fn settings_placement(
             let saved = saved.sanitized();
             let scale = current_dpi as f64 / f64::from(saved.dpi);
             (
-                (f64::from(work.left) + (f64::from(saved.x - work.left) * scale)).round() as i64,
-                (f64::from(work.top) + (f64::from(saved.y - work.top) * scale)).round() as i64,
+                (f64::from(work.left) + ((f64::from(saved.x) - f64::from(work.left)) * scale)).round() as i64,
+                (f64::from(work.top) + ((f64::from(saved.y) - f64::from(work.top)) * scale)).round() as i64,
                 (f64::from(saved.width) * scale).round() as i64,
                 (f64::from(saved.height) * scale).round() as i64,
             )
@@ -67,19 +67,15 @@ fn settings_placement(
     if centered || !intersects_work_area(x as i32, y as i32, width as i32, height as i32, work) {
         centered = true;
     }
-    let work_width = i64::from(work.right - work.left).max(1);
-    let work_height = i64::from(work.bottom - work.top).max(1);
-    width = width.clamp(
-        i64::from(MIN_SETTINGS_WINDOW_WIDTH),
-        work_width.max(i64::from(MIN_SETTINGS_WINDOW_WIDTH)),
-    );
-    height = height.clamp(
-        i64::from(MIN_SETTINGS_WINDOW_HEIGHT),
-        work_height.max(i64::from(MIN_SETTINGS_WINDOW_HEIGHT)),
-    );
+    let work_width = (i64::from(work.right) - i64::from(work.left)).max(1);
+    let work_height = (i64::from(work.bottom) - i64::from(work.top)).max(1);
+    let min_width = i64::from(MIN_SETTINGS_WINDOW_WIDTH).min(work_width);
+    let min_height = i64::from(MIN_SETTINGS_WINDOW_HEIGHT).min(work_height);
+    width = width.clamp(min_width, work_width);
+    height = height.clamp(min_height, work_height);
     if centered {
-        x = (i64::from(work.left + work.right) - width) / 2;
-        y = (i64::from(work.top + work.bottom) - height) / 2;
+        x = (i64::from(work.left) + i64::from(work.right) - width) / 2;
+        y = (i64::from(work.top) + i64::from(work.bottom) - height) / 2;
     }
     x = x.clamp(i64::from(work.left), i64::from(work.right) - width);
     y = y.clamp(i64::from(work.top), i64::from(work.bottom) - height);
@@ -361,6 +357,25 @@ mod tests {
             settings_placement(Some(saved), work, 96),
             (100, 50, 900, 650)
         );
+    }
+
+    #[test]
+    fn placement_fits_narrow_work_area_without_panicking() {
+        let work = WorkArea {
+            left: 10,
+            top: 20,
+            right: 650,
+            bottom: 500,
+        };
+        assert_eq!(settings_placement(None, work, 96), (10, 20, 640, 480));
+        let saved = WindowGeometry {
+            x: 100,
+            y: 100,
+            width: 860,
+            height: 640,
+            dpi: 96,
+        };
+        assert_eq!(settings_placement(Some(saved), work, 96), (10, 20, 640, 480));
     }
 
     #[test]

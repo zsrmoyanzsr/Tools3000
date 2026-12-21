@@ -39,6 +39,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -1073,6 +1074,51 @@ struct ParsedCommandLine {
 };
 
 } // namespace
+
+// Resolve through ClipboardManager first, then verify the canonical file remains
+// inside the clipboard blob directory. This prevents stale, missing, traversing,
+// or reparse-point paths from being exposed to the GPUI image loader.
+static std::string gpuiSafeClipboardImagePath(const nlohmann::json& item, std::uint64_t id) {
+    if (id == 0 || !item.is_object() || item.value("kind", "") != "image") return {};
+
+    auto& manager = tools3000::clipboard::ClipboardManager::instance();
+    const auto path = manager.resolveImageBlobPath(id);
+    std::error_code ec;
+    if (path.empty() || !std::filesystem::is_regular_file(path, ec)) return {};
+
+    const auto extension = path.extension().wstring();
+    if (extension.size() != 4 || std::towlower(extension[1]) != L'p' ||
+        std::towlower(extension[2]) != L'n' || std::towlower(extension[3]) != L'g' ||
+        extension[0] != L'.') {
+        return {};
+    }
+
+    const auto root = std::filesystem::canonical(manager.getBlobsDir(), ec);
+    if (ec) return {};
+    const auto file = std::filesystem::canonical(path, ec);
+    if (ec) return {};
+
+    auto rootPart = root.begin();
+    auto filePart = file.begin();
+    for (; rootPart != root.end(); ++rootPart, ++filePart) {
+        if (filePart == file.end()) return {};
+        const auto& rootName = rootPart->native();
+        const auto& fileName = filePart->native();
+        if (rootName.size() != fileName.size()) return {};
+        bool same = true;
+        for (size_t index = 0; index < rootName.size(); ++index) {
+            if (std::towlower(rootName[index]) != std::towlower(fileName[index])) {
+                same = false;
+                break;
+            }
+        }
+        if (!same) {
+            return {};
+        }
+    }
+    if (filePart == file.end()) return {};
+    return tools3000::core::WinUtils::wstringToUtf8(file.wstring());
+}
 
 bool parseWindowPos(int& x, int& y, int& w, int& h) {
     const auto& args = ParsedCommandLine::instance().args;
@@ -3148,12 +3194,27 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const bool excludePinned = params.is_object() && params.contains("excludePinned") && params["excludePinned"].is_boolean()
                 ? params["excludePinned"].get<bool>()
                 : (kind != "pinned" && tools3000::clipboard::ClipboardManager::instance().getSettings().hidePinnedInOtherCategories);
-            return tools3000::clipboard::ClipboardManager::instance().queryItems(q, kind, limit, offset, groupId, excludePinned);
+            auto page = tools3000::clipboard::ClipboardManager::instance().queryItems(q, kind, limit, offset, groupId, excludePinned);
+            if (page.is_object() && page.contains("items") && page["items"].is_array()) {
+                for (auto& entry : page["items"]) {
+                    if (!entry.is_object()) continue;
+                    entry.erase("imagePath");
+                    const auto id = entry.value("id", static_cast<uint64_t>(0));
+                    const auto imagePath = gpuiSafeClipboardImagePath(entry, id);
+                    if (!imagePath.empty()) entry["imagePath"] = imagePath;
+                }
+            }
+            return page;
         });
 
         mb.registerHostHandler("clipboard.getItem", [](const nlohmann::json& params) -> nlohmann::json {
             const uint64_t id = params.is_object() ? params.value("id", static_cast<uint64_t>(0)) : 0;
             auto item = tools3000::clipboard::ClipboardManager::instance().getItem(id);
+            if (item.is_object()) {
+                item.erase("imagePath");
+                const auto imagePath = gpuiSafeClipboardImagePath(item, id);
+                if (!imagePath.empty()) item["imagePath"] = imagePath;
+            }
             return {{"success", item.is_object()}, {"item", std::move(item)}};
         });
 
