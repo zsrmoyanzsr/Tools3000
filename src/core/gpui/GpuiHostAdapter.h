@@ -95,6 +95,8 @@ public:
 
         m_messageWindow = messageWindow;
         const std::uint64_t generation = nextGeneration();
+        m_ready.store(false, std::memory_order_release);
+        m_failed.store(false, std::memory_order_release);
         m_started.store(true, std::memory_order_release);
         T3kGpuiHostV1 host{};
         host.struct_size = sizeof(host);
@@ -132,6 +134,8 @@ public:
     void stop() noexcept {
         if (!m_started.exchange(false, std::memory_order_acq_rel)) return;
         m_exiting.store(true, std::memory_order_release);
+        m_ready.store(false, std::memory_order_release);
+        m_pendingLauncherShow.store(false, std::memory_order_release);
         m_capabilities.store(0, std::memory_order_release);
         (void)nextGeneration();
         m_clipboardTarget.store(nullptr, std::memory_order_release);
@@ -189,6 +193,18 @@ public:
     }
 
     bool toggleLauncher() {
+        if (m_mode == GpuiMode::Gpui) {
+            const bool exiting = m_exiting.load(std::memory_order_acquire);
+            const bool ready = m_ready.load(std::memory_order_acquire);
+            const bool failed = m_failed.load(std::memory_order_acquire);
+            if (!exiting && !ready && !failed) {
+                m_pendingLauncherShow.store(true, std::memory_order_release);
+                if (!m_ready.load(std::memory_order_acquire)) return true;
+                if (!m_pendingLauncherShow.exchange(false, std::memory_order_acq_rel)) {
+                    return true;
+                }
+            }
+        }
         if (!route(T3K_GPUI_CAP_LAUNCHER, "launcher")) return false;
         const int32_t status = t3k_gpui_toggle_launcher();
         if (status != T3K_GPUI_OK) {
@@ -356,6 +372,9 @@ private:
 
     void recordFailure(const std::string& message) {
         m_capabilities.store(0, std::memory_order_release);
+        m_ready.store(false, std::memory_order_release);
+        m_failed.store(true, std::memory_order_release);
+        m_pendingLauncherShow.store(false, std::memory_order_release);
         (void)nextGeneration();
         if (m_mode == GpuiMode::Gpui) LOG_ERROR("GPUI fatal: {}", message);
         else LOG_WARN("GPUI unavailable; using Win32 fallback: {}", message);
@@ -365,9 +384,22 @@ private:
         if (!userdata) return;
         auto& self = *static_cast<GpuiHostAdapter*>(userdata);
         self.m_capabilities.store(capabilities, std::memory_order_release);
+        self.m_ready.store(true, std::memory_order_release);
+        const bool showPending = self.m_pendingLauncherShow.exchange(false, std::memory_order_acq_rel);
         try {
             LOG_INFO("GPUI ready: capabilities=0x{:X}", capabilities);
         } catch (...) {}
+        if (showPending) {
+            try {
+                MainThreadDispatcher::instance().postDeferred([]() {
+                    auto& adapter = GpuiHostAdapter::instance();
+                    if (adapter.m_started.load(std::memory_order_acquire) &&
+                        !adapter.m_exiting.load(std::memory_order_acquire)) {
+                        (void)adapter.toggleLauncher();
+                    }
+                });
+            } catch (...) {}
+        }
     }
 
     static void onFatal(int32_t code, const char* utf8, std::uint32_t len, void* userdata) noexcept {
@@ -378,6 +410,9 @@ private:
             if (utf8 && len > 0) message.assign(utf8, len);
         } catch (...) {}
         self.m_capabilities.store(0, std::memory_order_release);
+        self.m_ready.store(false, std::memory_order_release);
+        self.m_failed.store(true, std::memory_order_release);
+        self.m_pendingLauncherShow.store(false, std::memory_order_release);
         (void)self.nextGeneration();
         const GpuiMode mode = self.m_mode;
         try {
@@ -404,6 +439,9 @@ private:
         if (!userdata) return;
         auto& self = *static_cast<GpuiHostAdapter*>(userdata);
         self.m_capabilities.store(0, std::memory_order_release);
+        self.m_ready.store(false, std::memory_order_release);
+        self.m_failed.store(true, std::memory_order_release);
+        self.m_pendingLauncherShow.store(false, std::memory_order_release);
         (void)self.nextGeneration();
         try {
             MainThreadDispatcher::instance().postDeferred([exitCode]() {
@@ -468,6 +506,9 @@ private:
     HostRequestHandler m_handler;
     HWND m_messageWindow = nullptr;
     std::atomic<bool> m_started{false};
+    std::atomic<bool> m_ready{false};
+    std::atomic<bool> m_failed{false};
+    std::atomic<bool> m_pendingLauncherShow{false};
     std::atomic<bool> m_exiting{false};
     std::atomic<bool> m_clipboardVisible{false};
     std::atomic<std::uint32_t> m_capabilities{0};
