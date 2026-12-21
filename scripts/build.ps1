@@ -314,8 +314,7 @@ function Invoke-BuildArch {
             Write-Error-Exit "打包缺少插件构建目录: $PluginsDir"
         }
         $RequiredPluginNames = @(
-            "Plugin_Gesture", "Plugin_Capture", "Plugin_Keycast",
-            "Plugin_Search", "Plugin_DialogEnhancer"
+            "Plugin_Capture", "Plugin_Search", "Plugin_DialogEnhancer"
         )
         foreach ($PluginName in $RequiredPluginNames) {
             foreach ($Extension in @(".dll", ".plugin.json")) {
@@ -412,10 +411,8 @@ function Invoke-BuildArch {
             }
         }
         $RequiredPackageArtifacts = @(
-            "Tools3000.exe", "Tools3000_Service.exe", "Tools3000Core.dll", "ui\index.html",
-            "plugins\Plugin_Gesture.dll", "plugins\Plugin_Gesture.plugin.json",
+            "Tools3000.exe", "Tools3000_Service.exe", "Tools3000Core.dll",
             "plugins\Plugin_Capture.dll", "plugins\Plugin_Capture.plugin.json",
-            "plugins\Plugin_Keycast.dll", "plugins\Plugin_Keycast.plugin.json",
             "plugins\Plugin_Search.dll", "plugins\Plugin_Search.plugin.json",
             "plugins\Plugin_DialogEnhancer.dll", "plugins\Plugin_DialogEnhancer.plugin.json",
             "LICENSE", "THIRD_PARTY_NOTICES.txt", "SBOM.spdx.json"
