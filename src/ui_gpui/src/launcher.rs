@@ -1,17 +1,1408 @@
-use gpui::AsyncApp;
+//! GPUI launcher window.
+//!
+//! The native host owns indexes and activation. This module owns only the
+//! presentation state, GPUI window, and asynchronous bridge requests. GPUI
+//! handles are deliberately confined to the UI thread.
 
-use crate::bridge::{Bridge, HostMessage};
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    div, fill, point, prelude::*, px, relative, rgb, rgba, size, App, AsyncApp, Bounds,
+    ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
+    EntityInputHandler, FocusHandle, Focusable, FontWeight, GlobalElementId, Hsla,
+    InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Point, Render, ScrollDelta,
+    ScrollEvent, ShapedLine, SharedString, Styled, TextAlign, TextInputAction,
+    TextInputConfiguration, TextRun, UTF16Selection, UnderlineStyle, Window, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions,
+};
+use serde_json::{json, Value};
+
+use crate::bridge::{Bridge, HostMessage, HostResponse};
+use crate::launcher_model::{
+    parse_activation_result, should_hide_after_activation, LauncherActivationResult,
+    LauncherCategory, LauncherEmptyHint, LauncherQueryResult, LauncherQueryState, LauncherRow,
+};
+use crate::theme::{
+    colors, layout as geometry,
+    typography::{self, FONT_FAMILY},
+};
+use crate::window_shell::{hide_window, is_window_visible, show_window, window_hwnd};
 
 /// Capability bit enabled by the launcher UI PR.
-pub(crate) const CAPABILITY: u32 = 0;
+pub(crate) const CAPABILITY: u32 = 1 << 0;
 
-/// Launcher UI module skeleton. Window/entity creation belongs to the launcher UI PR.
-pub(crate) fn handle_command(
-    message: &HostMessage,
-    _bridge: &Bridge,
-    _cx: &mut AsyncApp,
+const WINDOW_ID: &str = "launcher";
+const SHOW_GRACE_PERIOD: Duration = Duration::from_millis(250);
+const EMPTY_ROWS: usize = 1;
+
+thread_local! {
+    static LAUNCHER_WINDOW: RefCell<Option<WindowHandle<Launcher>>> = const { RefCell::new(None) };
+    static LAUNCHER_CREATING: Cell<bool> = const { Cell::new(false) };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WorkArea {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+impl WorkArea {
+    fn width(self) -> i32 {
+        self.right.saturating_sub(self.left)
+    }
+
+    fn height(self) -> i32 {
+        self.bottom.saturating_sub(self.top)
+    }
+}
+
+fn launcher_height(result_rows: usize) -> f32 {
+    let visible = result_rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
+    geometry::LAUNCHER_QUERY_HEIGHT
+        + visible as f32 * geometry::LAUNCHER_ROW_HEIGHT
+        + geometry::LAUNCHER_BOTTOM_GAP
+}
+
+fn launcher_position(work_area: WorkArea, window_width: i32, window_height: i32) -> (i32, i32) {
+    let x = work_area.left + (work_area.width() - window_width) / 2;
+    let available = work_area.height().saturating_sub(window_height);
+    let y = work_area.top + available / 5;
+    (x, y)
+}
+
+fn launcher_geometry(work_area: WorkArea, dpi: u32, height: f32) -> (i32, i32, i32, i32) {
+    let scale = dpi.max(96) as f32 / 96.0;
+    let width = (geometry::LAUNCHER_WIDTH * scale).round() as i32;
+    let height = (height * scale).round() as i32;
+    let (x, y) = launcher_position(work_area, width, height);
+    (x, y, width, height)
+}
+
+fn query_params(query: &str, category: LauncherCategory) -> Value {
+    json!({ "query": query, "category": category.as_str() })
+}
+
+fn activation_params(row: &LauncherRow) -> Value {
+    // The complete DTO keeps host routing decisions out of the UI module.
+    serde_json::to_value(row).unwrap_or_else(|_| json!({ "rowId": row.id }))
+}
+
+fn everything_activation_params(query: &str) -> Value {
+    json!({ "everything": true, "query": query })
+}
+
+fn activation_response_is_current(
+    visible: bool,
+    current_generation: u64,
+    response_generation: u64,
 ) -> bool {
-    recognizes_command(&message.name)
+    visible && current_generation == response_generation
+}
+
+fn response_json(response: &HostResponse) -> Option<Value> {
+    (response.status == 0).then(|| response.body.clone())
+}
+
+fn hover_moved_enough(origin: (i32, i32), current: (i32, i32), threshold: (i32, i32)) -> bool {
+    (current.0 - origin.0).abs() > threshold.0 || (current.1 - origin.1).abs() > threshold.1
+}
+
+#[cfg(windows)]
+fn hover_threshold() -> (i32, i32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG, SM_CYDRAG};
+    (
+        unsafe { GetSystemMetrics(SM_CXDRAG) }.max(4),
+        unsafe { GetSystemMetrics(SM_CYDRAG) }.max(4),
+    )
+}
+
+#[cfg(windows)]
+fn current_cursor_position() -> Option<(i32, i32)> {
+    use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut cursor = POINT { x: 0, y: 0 };
+    (unsafe { GetCursorPos(&mut cursor) } != 0).then_some((cursor.x, cursor.y))
+}
+
+#[cfg(windows)]
+fn cursor_monitor() -> Option<(WorkArea, windows_sys::Win32::Graphics::Gdi::HMONITOR)> {
+    use windows_sys::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+        UI::WindowsAndMessaging::GetCursorPos,
+    };
+    let mut cursor = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut cursor) } == 0 {
+        return None;
+    }
+    let monitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
+    if monitor.is_null() {
+        return None;
+    }
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        rcMonitor: Default::default(),
+        rcWork: Default::default(),
+        dwFlags: 0,
+    };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return None;
+    }
+    let work = info.rcWork;
+    Some((
+        WorkArea {
+            left: work.left,
+            top: work.top,
+            right: work.right,
+            bottom: work.bottom,
+        },
+        monitor,
+    ))
+}
+
+#[cfg(windows)]
+fn cursor_work_area() -> Option<WorkArea> {
+    cursor_monitor().map(|(work_area, _)| work_area)
+}
+
+#[cfg(windows)]
+fn initial_launcher_bounds() -> Bounds<Pixels> {
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    let height = launcher_height(0);
+    let Some((work_area, monitor)) = cursor_monitor() else {
+        return Bounds::new(
+            point(px(0.0), px(0.0)),
+            size(px(geometry::LAUNCHER_WIDTH), px(height)),
+        );
+    };
+    let (mut dpi_x, mut dpi_y) = (96, 96);
+    if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) } < 0 {
+        dpi_x = 96;
+    }
+    let scale = dpi_x.max(96) as f32 / 96.0;
+    let (x, y, _, _) = launcher_geometry(work_area, dpi_x, height);
+    Bounds::new(
+        point(px(x as f32 / scale), px(y as f32 / scale)),
+        size(px(geometry::LAUNCHER_WIDTH), px(height)),
+    )
+}
+
+#[cfg(not(windows))]
+fn initial_launcher_bounds() -> Bounds<Pixels> {
+    Bounds::new(
+        point(px(0.0), px(0.0)),
+        size(px(geometry::LAUNCHER_WIDTH), px(launcher_height(0))),
+    )
+}
+
+#[cfg(windows)]
+fn resize_launcher_window(window: &mut Window, height: f32) {
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        UI::{
+            HiDpi::GetDpiForWindow,
+            WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER},
+        },
+    };
+    let Some(work_area) = cursor_work_area() else {
+        return;
+    };
+    let Some(hwnd) = window_hwnd(window) else {
+        return;
+    };
+    let dpi = unsafe { GetDpiForWindow(hwnd as HWND) }.max(96);
+    let (x, y, width, height) = launcher_geometry(work_area, dpi, height);
+    // Apply size and position atomically. Calling Window::resize first can
+    // race the platform's asynchronous resize and restore stale placement.
+    unsafe {
+        SetWindowPos(
+            hwnd as HWND,
+            -1_isize as HWND,
+            x,
+            y,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn resize_launcher_window(window: &mut Window, height: f32) {
+    window.resize(size(px(geometry::LAUNCHER_WIDTH), px(height)));
+}
+
+#[cfg(not(windows))]
+fn hover_threshold() -> (i32, i32) {
+    (4, 4)
+}
+
+#[cfg(not(windows))]
+fn current_cursor_position() -> Option<(i32, i32)> {
+    None
+}
+
+struct Launcher {
+    bridge: Bridge,
+    focus_handle: FocusHandle,
+    query_state: LauncherQueryState,
+    visible: bool,
+    hide_on_blur: bool,
+    shown_at: Instant,
+    hover_origin: Option<(i32, i32)>,
+    hover_enabled: bool,
+    selection: Range<usize>,
+    marked_range: Option<Range<usize>>,
+    last_input_bounds: Option<Bounds<Pixels>>,
+    last_input_layout: Option<ShapedLine>,
+    request_generation: u64,
+    visibility_generation: u64,
+    latest_request_id: Option<u64>,
+    _activation_subscription: Option<gpui::Subscription>,
+}
+
+impl Launcher {
+    fn new(bridge: Bridge, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        let subscription = cx.observe_window_activation(window, |view, window, cx| {
+            view.on_activation_changed(window, cx);
+        });
+        Self {
+            bridge,
+            focus_handle,
+            query_state: LauncherQueryState::new(),
+            visible: false,
+            hide_on_blur: true,
+            shown_at: Instant::now(),
+            hover_origin: current_cursor_position(),
+            hover_enabled: false,
+            selection: 0..0,
+            marked_range: None,
+            last_input_bounds: None,
+            last_input_layout: None,
+            request_generation: 0,
+            visibility_generation: 0,
+            latest_request_id: None,
+            _activation_subscription: Some(subscription),
+        }
+    }
+
+    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.visibility_generation = self.visibility_generation.wrapping_add(1);
+        let visibility_generation = self.visibility_generation;
+        self.request_generation = self.request_generation.wrapping_add(1);
+        self.query_state = LauncherQueryState::new();
+        self.selection = 0..0;
+        self.marked_range = None;
+        self.latest_request_id = None;
+        self.last_input_bounds = None;
+        self.last_input_layout = None;
+        self.visible = true;
+        self.shown_at = Instant::now();
+        self.hide_on_blur = true;
+        self.reset_hover_gate();
+        self.sync_window_height(window);
+        show_window(window);
+        window.focus(&self.focus_handle, cx);
+        window.defer(cx, |window, _| {
+            // Re-apply geometry before the next paint in case activation consumed
+            // GPUI's stored initial placement.
+            let height = f32::from(window.window_bounds().get_bounds().size.height);
+            resize_launcher_window(window, height);
+        });
+        if let Some(window_handle) = LAUNCHER_WINDOW.with(|slot| *slot.borrow()) {
+            cx.spawn(async move |_, cx| {
+                // Win32 may apply the creation bounds during activation. Apply
+                // the cursor-monitor geometry again after that placement settles.
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let _ = window_handle.update(cx, |view, window, cx| {
+                    if view.visible && view.visibility_generation == visibility_generation {
+                        resize_launcher_window(
+                            window,
+                            launcher_height(view.query_state.list().rows().len()),
+                        );
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        let _ = self.bridge.emit_event(
+            "window.visibility",
+            json!({ "kind": 0, "windowId": WINDOW_ID, "visible": true }),
+        );
+        self.load_settings(cx);
+        if let Some(window_handle) = LAUNCHER_WINDOW.with(|slot| *slot.borrow()) {
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(SHOW_GRACE_PERIOD).await;
+                let _ = window_handle.update(cx, |view, window, cx| {
+                    if view.visible
+                        && view.hide_on_blur
+                        && !window.is_window_active()
+                        && view.shown_at.elapsed() >= SHOW_GRACE_PERIOD
+                    {
+                        view.hide(window, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_visible = self.visible || is_window_visible(window);
+        self.visible = false;
+        self.visibility_generation = self.visibility_generation.wrapping_add(1);
+        self.request_generation = self.request_generation.wrapping_add(1);
+        self.latest_request_id = None;
+        self.marked_range = None;
+        hide_window(window);
+        if was_visible {
+            let _ = self.bridge.emit_event(
+                "window.visibility",
+                json!({ "kind": 0, "windowId": WINDOW_ID, "visible": false }),
+            );
+        }
+        cx.notify();
+    }
+
+    fn on_activation_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.visible
+            && self.hide_on_blur
+            && !window.is_window_active()
+            && self.shown_at.elapsed() >= SHOW_GRACE_PERIOD
+        {
+            self.hide(window, cx);
+        }
+    }
+
+    fn reset_hover_gate(&mut self) {
+        self.hover_origin = current_cursor_position();
+        self.hover_enabled = false;
+    }
+
+    fn hover_allowed(&mut self) -> bool {
+        if self.hover_enabled {
+            return true;
+        }
+        let Some(origin) = self.hover_origin else {
+            return true;
+        };
+        let Some(current) = current_cursor_position() else {
+            return false;
+        };
+        let (threshold_x, threshold_y) = hover_threshold();
+        if hover_moved_enough(origin, current, (threshold_x, threshold_y)) {
+            self.hover_enabled = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn sync_window_height(&mut self, window: &mut Window) {
+        let rows = self.query_state.list().rows().len();
+        let visible_rows = rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
+        self.query_state.list_mut().set_visible_rows(visible_rows);
+        resize_launcher_window(window, launcher_height(rows));
+    }
+
+    fn load_settings(&mut self, cx: &mut Context<Self>) {
+        let generation = self.request_generation;
+        let Ok((_, receiver)) = self.bridge.request("search.getSettings", json!({})) else {
+            self.start_query(cx);
+            return;
+        };
+        cx.spawn(async move |handle, cx| {
+            let response = receiver.recv().await.ok();
+            {
+                let _ = handle.update(cx, |view, cx| {
+                    if !view.visible || view.request_generation != generation {
+                        return;
+                    }
+                    if let Some(body) = response.as_ref().and_then(response_json) {
+                        if let Some(category) = body.get("defaultCategory").and_then(Value::as_str)
+                        {
+                            if let Some(category) = LauncherCategory::parse(category) {
+                                view.query_state.set_category(category);
+                            }
+                        }
+                        if let Some(hide_on_blur) = body.get("hideOnBlur").and_then(Value::as_bool)
+                        {
+                            view.hide_on_blur = hide_on_blur;
+                        }
+                    }
+                    view.start_query(cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn start_query(&mut self, cx: &mut Context<Self>) {
+        if !self.visible {
+            return;
+        }
+        let query = self.query_state.query().to_owned();
+        let category = self.query_state.category();
+        self.start_query_with(cx, &query, category);
+    }
+
+    fn start_query_with(
+        &mut self,
+        cx: &mut Context<Self>,
+        query: &str,
+        category: LauncherCategory,
+    ) {
+        if !self.visible {
+            return;
+        }
+        self.request_generation = self.request_generation.wrapping_add(1);
+        let generation = self.request_generation;
+        self.reset_hover_gate();
+        let Ok((request_id, receiver)) = self
+            .bridge
+            .request("launcher.query", query_params(query, category))
+        else {
+            return;
+        };
+        self.latest_request_id = Some(request_id);
+        let window_handle = LAUNCHER_WINDOW.with(|slot| *slot.borrow());
+        cx.spawn(async move |_, cx| {
+            if let Ok(response) = receiver.recv().await {
+                let Some(window_handle) = window_handle else {
+                    return;
+                };
+                let _ = window_handle.update(cx, |view, window, cx| {
+                    if !view.visible || view.request_generation != generation {
+                        return;
+                    }
+                    view.latest_request_id = None;
+                    if let Some(body) = response_json(&response) {
+                        if let Ok(result) = serde_json::from_value::<LauncherQueryResult>(body) {
+                            view.apply_result(result, window, cx);
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn apply_host_results(&mut self, params: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.visible {
+            return;
+        }
+        if let Some(request_id) = params.get("requestId").and_then(Value::as_u64) {
+            if self.latest_request_id != Some(request_id) {
+                return;
+            }
+        }
+        self.latest_request_id = None;
+        if let Ok(result) = serde_json::from_value::<LauncherQueryResult>(params) {
+            self.apply_result(result, window, cx);
+        }
+    }
+
+    fn apply_result(
+        &mut self,
+        result: LauncherQueryResult,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.query_state.apply_result(result);
+        self.sync_window_height(window);
+        self.reset_hover_gate();
+        cx.notify();
+    }
+
+    fn request_activation(&mut self, params: Value, cx: &mut Context<Self>) {
+        if !self.visible {
+            return;
+        }
+        let visibility_generation = self.visibility_generation;
+        let Ok((_, receiver)) = self.bridge.request("launcher.activate", params) else {
+            return;
+        };
+        let window_handle = LAUNCHER_WINDOW.with(|slot| *slot.borrow());
+        cx.spawn(async move |_, cx| {
+            if let Ok(response) = receiver.recv().await {
+                let Some(window_handle) = window_handle else {
+                    return;
+                };
+                let _ = window_handle.update(cx, |view, window, cx| {
+                    if !activation_response_is_current(
+                        view.visible,
+                        view.visibility_generation,
+                        visibility_generation,
+                    ) {
+                        return;
+                    }
+                    if let Some(body) = response_json(&response) {
+                        if let Ok(result) = serde_json::from_value::<LauncherActivationResult>(body)
+                        {
+                            if should_hide_after_activation(&result) {
+                                view.hide(window, cx);
+                            }
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn activate_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.query_state.list().rows().get(index).cloned() else {
+            return;
+        };
+        self.request_activation(activation_params(&row), cx);
+    }
+
+    fn activate_everything(&mut self, cx: &mut Context<Self>) {
+        let query = self.query_state.query().to_owned();
+        self.request_activation(everything_activation_params(&query), cx);
+    }
+
+    fn activate_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(selected) = self.query_state.list().selected() {
+            self.activate_index(selected, cx);
+        }
+    }
+
+    fn move_selection(&mut self, action: SelectionAction, cx: &mut Context<Self>) {
+        match action {
+            SelectionAction::Up => self.query_state.list_mut().move_up(),
+            SelectionAction::Down => self.query_state.list_mut().move_down(),
+            SelectionAction::PageUp => self.query_state.list_mut().page_up(),
+            SelectionAction::PageDown => self.query_state.list_mut().page_down(),
+            SelectionAction::Home => self.query_state.list_mut().home(),
+            SelectionAction::End => self.query_state.list_mut().end(),
+        }
+        cx.notify();
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let lines = match event.delta {
+            ScrollDelta::Lines(lines) => lines.y,
+            ScrollDelta::Pixels(pixels) => pixels.y / px(geometry::LAUNCHER_ROW_HEIGHT),
+        };
+        let steps = if lines.abs() < 0.5 {
+            if lines == 0.0 {
+                0
+            } else if lines > 0.0 {
+                1
+            } else {
+                -1
+            }
+        } else {
+            lines.round() as isize
+        };
+        for _ in 0..steps.unsigned_abs() {
+            if steps > 0 {
+                self.query_state.list_mut().move_down();
+            } else {
+                self.query_state.list_mut().move_up();
+            }
+        }
+        cx.notify();
+    }
+
+    fn replace_utf8_range(&mut self, range: Range<usize>, text: &str) {
+        let range = normalized_range(&self.query_state.query(), range);
+        let mut next = self.query_state.query().to_owned();
+        next.replace_range(range.clone(), text);
+        let caret = range.start + text.len();
+        self.query_state.set_query(next);
+        self.selection = caret..caret;
+        self.marked_range = None;
+    }
+
+    fn replace_input_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = input_replacement_range(
+            self.query_state.query(),
+            self.selection.clone(),
+            self.marked_range.clone(),
+            range,
+        );
+        self.replace_utf8_range(range, text);
+        self.start_query(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn input_text(&self) -> SharedString {
+        if self.query_state.query().is_empty() {
+            "搜索应用、书签、命令或文件".into()
+        } else {
+            self.query_state.query().to_owned().into()
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SelectionAction {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+fn selection_action(key: &str) -> Option<SelectionAction> {
+    match key {
+        "up" => Some(SelectionAction::Up),
+        "down" => Some(SelectionAction::Down),
+        "pageup" => Some(SelectionAction::PageUp),
+        "pagedown" => Some(SelectionAction::PageDown),
+        "home" => Some(SelectionAction::Home),
+        "end" => Some(SelectionAction::End),
+        _ => None,
+    }
+}
+
+fn normalized_range(text: &str, range: Range<usize>) -> Range<usize> {
+    let start = range.start.min(text.len());
+    let end = range.end.clamp(start, text.len());
+    let mut start = start;
+    let mut end = end;
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    start..end
+}
+
+fn utf8_to_utf16_offset(text: &str, offset: usize) -> usize {
+    text[..offset.min(text.len())].encode_utf16().count()
+}
+
+fn utf16_to_utf8_offset(text: &str, offset: usize) -> usize {
+    let mut utf16 = 0;
+    for (index, ch) in text.char_indices() {
+        if utf16 >= offset {
+            return index;
+        }
+        utf16 += ch.len_utf16();
+    }
+    text.len()
+}
+
+fn utf8_to_utf16_range(text: &str, range: Range<usize>) -> Range<usize> {
+    let range = normalized_range(text, range);
+    utf8_to_utf16_offset(text, range.start)..utf8_to_utf16_offset(text, range.end)
+}
+
+fn utf16_to_utf8_range(text: &str, range: Range<usize>) -> Range<usize> {
+    utf16_to_utf8_offset(text, range.start)..utf16_to_utf8_offset(text, range.end)
+}
+
+fn input_replacement_range(
+    text: &str,
+    selection: Range<usize>,
+    marked_range: Option<Range<usize>>,
+    requested: Option<Range<usize>>,
+) -> Range<usize> {
+    requested
+        .map(|range| utf16_to_utf8_range(text, range))
+        .or(marked_range)
+        .unwrap_or(selection)
+}
+
+fn composition_selection(
+    text: &str,
+    insertion_start: usize,
+    inserted_text: &str,
+    selected: Range<usize>,
+) -> Range<usize> {
+    let insertion_start_utf16 = utf8_to_utf16_offset(text, insertion_start);
+    let inserted_length = inserted_text.encode_utf16().count();
+    utf16_to_utf8_range(
+        text,
+        insertion_start_utf16 + selected.start.min(inserted_length)
+            ..insertion_start_utf16 + selected.end.min(inserted_length),
+    )
+}
+
+impl Focusable for Launcher {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl EntityInputHandler for Launcher {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.query_state.query();
+        let range = normalized_range(text, utf16_to_utf8_range(text, range));
+        *adjusted_range = Some(utf8_to_utf16_range(text, range.clone()));
+        Some(text[range].to_owned())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: utf8_to_utf16_range(self.query_state.query(), self.selection.clone()),
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.marked_range
+            .as_ref()
+            .map(|range| utf8_to_utf16_range(self.query_state.query(), range.clone()))
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.take().is_some() {
+            window.notify_text_input_changed(&self.focus_handle);
+            self.start_query(cx);
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_input_range(range, text, window, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Windows sends a composition-relative caret range and no replacement
+        // range on updates. Replace the whole active mark, then translate the
+        // caret back to an absolute document range.
+        let range = input_replacement_range(
+            self.query_state.query(),
+            self.selection.clone(),
+            self.marked_range.clone(),
+            range,
+        );
+        self.replace_utf8_range(range.clone(), new_text);
+        let mark_end = range.start + new_text.len();
+        self.marked_range = (!new_text.is_empty()).then(|| range.start..mark_end);
+        self.selection = new_selected_range
+            .map(|selected| {
+                composition_selection(self.query_state.query(), range.start, new_text, selected)
+            })
+            .unwrap_or_else(|| range.start..mark_end);
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let line = self.last_input_layout.as_ref()?;
+        let start = utf16_to_utf8_offset(self.query_state.query(), range_utf16.start);
+        let end = utf16_to_utf8_offset(self.query_state.query(), range_utf16.end);
+        Some(Bounds::from_corners(
+            point(
+                element_bounds.left() + line.x_for_index(start),
+                element_bounds.top(),
+            ),
+            point(
+                element_bounds.left() + line.x_for_index(end),
+                element_bounds.bottom(),
+            ),
+        ))
+    }
+
+    fn selection_bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Bounds<Pixels>> {
+        self.bounds_for_range(range_utf16, element_bounds, window, cx)
+            .into_iter()
+            .collect()
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let bounds = self.last_input_bounds?;
+        let line = self.last_input_layout.as_ref()?;
+        if !bounds.contains(&point) {
+            return None;
+        }
+        Some(utf8_to_utf16_offset(
+            self.query_state.query(),
+            line.closest_index_for_x(point.x - bounds.left()),
+        ))
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selection = utf16_to_utf8_range(self.query_state.query(), range_utf16);
+        cx.notify();
+    }
+
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(utf8_to_utf16_offset(
+            self.query_state.query(),
+            self.query_state.query().len(),
+        ))
+    }
+
+    fn text_input_editable_range(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        let length = utf8_to_utf16_offset(self.query_state.query(), self.query_state.query().len());
+        Some(0..length)
+    }
+
+    fn text_input_configuration(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> TextInputConfiguration {
+        TextInputConfiguration {
+            input_action: TextInputAction::Search,
+            ..Default::default()
+        }
+    }
+
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            self.replace_text_in_range(None, &text.replace(['\r', '\n'], " "), window, cx);
+        }
+    }
+}
+
+impl Render for Launcher {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .font_family(FONT_FAMILY)
+            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+            .bg(rgb(colors::BG.to_rgb_u32()))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(rgba(0xFFFFFF18))
+            .shadow(vec![gpui::BoxShadow {
+                color: rgba(0x00000066).into(),
+                offset: point(px(0.0), px(8.0)),
+                blur_radius: px(24.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .track_focus(&self.focus_handle(cx))
+            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                if key == "escape" {
+                    view.hide(window, cx);
+                    return;
+                }
+                if event.keystroke.modifiers.control && key == "enter" {
+                    view.activate_everything(cx);
+                    return;
+                }
+                if event.keystroke.modifiers.alt {
+                    if let Some(digit) = key.chars().next().and_then(|ch| ch.to_digit(10)) {
+                        if (1..=9).contains(&digit) {
+                            let index =
+                                view.query_state.list().scroll_offset() + digit as usize - 1;
+                            view.activate_index(index, cx);
+                            return;
+                        }
+                    }
+                }
+                if key == "enter"
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                {
+                    view.activate_selected(cx);
+                    return;
+                }
+                if let Some(action) = selection_action(key) {
+                    view.move_selection(action, cx);
+                }
+            }))
+            .on_scroll(cx.listener(Launcher::scroll))
+            .child(
+                div()
+                    .h(px(geometry::LAUNCHER_QUERY_HEIGHT))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .pl_4()
+                    .pr_4()
+                    .border_b_1()
+                    .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                    .bg(rgb(colors::BG_TOP.to_rgb_u32()))
+                    .cursor(CursorStyle::IBeam)
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|view, _, window, cx| {
+                            window.focus(&view.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .child(LauncherInputElement {
+                        entity: cx.weak_entity(),
+                    }),
+            );
+
+        let rows = self.query_state.list().visible_slice();
+        if rows.is_empty() {
+            let hint = match self
+                .query_state
+                .empty_hint()
+                .unwrap_or(LauncherEmptyHint::RecentApps)
+            {
+                LauncherEmptyHint::RecentApps => "最近打开",
+                LauncherEmptyHint::TypeFileOrPath => {
+                    "输入文件名或路径，按 Enter 在 Everything 中搜索"
+                }
+                LauncherEmptyHint::SearchEverything => "按 Enter 在 Everything 中搜索",
+                LauncherEmptyHint::EverythingUnavailable => "未找到 Everything，请输入其他内容",
+                LauncherEmptyHint::NoMatches => "没有匹配的结果",
+            };
+            root = root.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(typography::LAUNCHER_EMPTY_SIZE))
+                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .child(hint),
+            );
+        } else {
+            let scroll_offset = self.query_state.list().scroll_offset();
+            let selected = self.query_state.list().selected();
+            for (visible_index, row) in rows.iter().enumerate() {
+                let absolute_index = scroll_offset + visible_index;
+                let is_selected = selected == Some(absolute_index);
+                let subtitle = if row.subtitle.is_empty() {
+                    row.path.as_str()
+                } else {
+                    row.subtitle.as_str()
+                };
+                let badge = if visible_index < 9 {
+                    (visible_index + 1).to_string()
+                } else {
+                    String::new()
+                };
+                root = root.child(
+                    div()
+                        .id(ElementId::named_usize("launcher-row", absolute_index))
+                        .h(px(geometry::LAUNCHER_ROW_HEIGHT))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_4()
+                        .border_b_1()
+                        .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                        .when(is_selected, |row| {
+                            row.bg(rgb(colors::LAUNCHER_SELECTION_FILL.to_rgb_u32()))
+                        })
+                        .cursor(CursorStyle::PointingHand)
+                        .on_mouse_move(cx.listener(move |view, _, _, cx| {
+                            if view.hover_allowed()
+                                && view.query_state.list().selected() != Some(absolute_index)
+                            {
+                                view.query_state.list_mut().select(absolute_index);
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.query_state.list_mut().select(absolute_index);
+                            view.activate_index(absolute_index, cx);
+                        }))
+                        .child(
+                            div()
+                                .size(px(32.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(6.0))
+                                .bg(rgb(colors::CARD.to_rgb_u32()))
+                                .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                                .child(if row.icon_path.is_empty() {
+                                    "◆"
+                                } else {
+                                    "▣"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .text_size(px(typography::LAUNCHER_TITLE_SIZE))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(row.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
+                                        .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(subtitle.to_owned()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(22.0))
+                                .h(px(20.0))
+                                .px_1()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.0))
+                                .bg(rgb(colors::KEYCAP.to_rgb_u32()))
+                                .text_size(px(typography::LAUNCHER_BADGE_SIZE))
+                                .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                                .child(format!("Alt+{badge}")),
+                        ),
+                );
+            }
+        }
+        root
+    }
+}
+
+struct LauncherInputElement {
+    entity: gpui::WeakEntity<Launcher>,
+}
+
+impl Element for LauncherInputElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<ShapedLine>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = gpui::Style::default();
+        style.size.width = relative(1.0).into();
+        style.size.height = relative(1.0).into();
+        (_window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let Some(view) = self.entity.upgrade() else {
+            return None;
+        };
+        let (text, query, selection, marked_range, focused) = {
+            let view = view.read(cx);
+            (
+                view.input_text(),
+                view.query_state.query().to_owned(),
+                view.selection.clone(),
+                view.marked_range.clone(),
+                view.focus_handle.is_focused(window),
+            )
+        };
+        let color = if query.is_empty() {
+            Hsla::from(rgb(colors::MUTED.to_rgb_u32()))
+        } else {
+            Hsla::from(rgb(colors::TEXT.to_rgb_u32()))
+        };
+        let style = window.text_style();
+        let run = TextRun {
+            len: text.len(),
+            font: style.font(),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let runs = if let Some(marked_range) = marked_range {
+            let marked_range = normalized_range(&query, marked_range);
+            let mut offset = 0;
+            let mut runs = Vec::new();
+            for (range, underline) in [
+                (0..marked_range.start, None),
+                (
+                    marked_range.clone(),
+                    Some(UnderlineStyle {
+                        color: Some(color),
+                        thickness: px(1.0),
+                        wavy: false,
+                    }),
+                ),
+                (marked_range.end..text.len(), None),
+            ] {
+                if range.start < offset || range.end > text.len() || range.is_empty() {
+                    continue;
+                }
+                runs.push(TextRun {
+                    len: range.end - range.start,
+                    underline,
+                    ..run.clone()
+                });
+                offset = range.end;
+            }
+            runs
+        } else {
+            vec![run]
+        };
+        let line = window.text_system().shape_line(
+            text,
+            px(typography::LAUNCHER_SEARCH_SIZE),
+            &runs,
+            None,
+        );
+        if focused {
+            let start = selection.start;
+            let end = selection.end;
+            let line_height = window.line_height();
+            if selection.is_empty() {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(
+                            bounds.left() + line.x_for_index(end),
+                            bounds.top() + px(12.0),
+                        ),
+                        size(px(2.0), line_height),
+                    ),
+                    rgb(colors::ACCENT.to_rgb_u32()),
+                ));
+            } else {
+                window.paint_quad(fill(
+                    Bounds::from_corners(
+                        point(
+                            bounds.left() + line.x_for_index(start),
+                            bounds.top() + px(12.0),
+                        ),
+                        point(
+                            bounds.left() + line.x_for_index(end),
+                            bounds.top() + px(12.0) + line_height,
+                        ),
+                    ),
+                    rgba(0x0A84FF55),
+                ));
+            }
+        }
+        let _ = view.update(cx, |view, _| {
+            view.last_input_bounds = Some(bounds);
+            view.last_input_layout = Some(line.clone());
+        });
+        Some(line)
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        line: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(entity) = self.entity.upgrade() else {
+            return;
+        };
+        let focus_handle = entity.read(cx).focus_handle.clone();
+        window.handle_input(&focus_handle, ElementInputHandler::new(bounds, entity), cx);
+        if let Some(line) = line.take() {
+            let _ = line.paint(
+                bounds.origin + point(px(0.0), px(12.0)),
+                window.line_height(),
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+    }
+}
+
+fn create_launcher_window(bridge: Bridge, cx: &mut AsyncApp) {
+    if LAUNCHER_CREATING.with(Cell::get) {
+        return;
+    }
+    LAUNCHER_CREATING.with(|creating| creating.set(true));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(initial_launcher_bounds())),
+        titlebar: None,
+        window_background: gpui::WindowBackgroundAppearance::Transparent,
+        focus: false,
+        show: false,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        ..Default::default()
+    };
+    let task = cx.open_window(options, move |window, cx| {
+        cx.new(|cx| Launcher::new(bridge, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        LAUNCHER_CREATING.with(|creating| creating.set(false));
+        if let Ok(handle) = result {
+            LAUNCHER_WINDOW.with(|slot| *slot.borrow_mut() = Some(handle));
+            if handle
+                .update(cx, |view, window, cx| view.show(window, cx))
+                .is_ok()
+            {
+                return;
+            }
+            LAUNCHER_WINDOW.with(|slot| *slot.borrow_mut() = None);
+        }
+    })
+    .detach();
+}
+
+fn show_launcher(bridge: &Bridge, cx: &mut AsyncApp) {
+    if LAUNCHER_CREATING.with(Cell::get) {
+        return;
+    }
+    let existing = LAUNCHER_WINDOW.with(|slot| *slot.borrow());
+    if let Some(handle) = existing {
+        match handle.update(cx, |view, window, cx| view.show(window, cx)) {
+            Ok(()) => return,
+            Err(_) => LAUNCHER_WINDOW.with(|slot| *slot.borrow_mut() = None),
+        }
+    }
+    create_launcher_window(bridge.clone(), cx);
+}
+
+fn hide_launcher(cx: &mut AsyncApp) {
+    let existing = LAUNCHER_WINDOW.with(|slot| *slot.borrow());
+    if let Some(handle) = existing {
+        if handle
+            .update(cx, |view, window, cx| view.hide(window, cx))
+            .is_err()
+        {
+            LAUNCHER_WINDOW.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+}
+
+fn toggle_launcher(bridge: &Bridge, cx: &mut AsyncApp) {
+    let existing = LAUNCHER_WINDOW.with(|slot| *slot.borrow());
+    if let Some(handle) = existing {
+        match handle.update(cx, |view, window, _| {
+            view.visible || is_window_visible(window)
+        }) {
+            Ok(true) => {
+                hide_launcher(cx);
+                return;
+            }
+            Ok(false) => {}
+            Err(_) => LAUNCHER_WINDOW.with(|slot| *slot.borrow_mut() = None),
+        }
+    }
+    show_launcher(bridge, cx);
+}
+
+pub(crate) fn handle_command(message: &HostMessage, bridge: &Bridge, cx: &mut AsyncApp) -> bool {
+    match message.name.as_str() {
+        "launcher.show" => show_launcher(bridge, cx),
+        "launcher.toggle" => toggle_launcher(bridge, cx),
+        "launcher.hide" => hide_launcher(cx),
+        "launcher.results" => {
+            if let Some(handle) = LAUNCHER_WINDOW.with(|slot| *slot.borrow()) {
+                let params = message.params.clone();
+                if handle
+                    .update(cx, |view, window, cx| {
+                        view.apply_host_results(params, window, cx)
+                    })
+                    .is_err()
+                {
+                    LAUNCHER_WINDOW.with(|slot| *slot.borrow_mut() = None);
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
 }
 
 pub(crate) fn recognizes_command(name: &str) -> bool {
@@ -24,6 +1415,7 @@ pub(crate) fn recognizes_command(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launcher_model::{LauncherActivationStatus, LauncherQueryResult};
 
     #[test]
     fn recognizes_launcher_commands() {
@@ -36,5 +1428,182 @@ mod tests {
             assert!(recognizes_command(name));
         }
         assert!(!recognizes_command("settings.show"));
+        assert_eq!(CAPABILITY, 1 << 0);
+    }
+
+    #[test]
+    fn height_tracks_results_and_caps_at_eight_rows() {
+        assert_eq!(launcher_height(0), 114.0);
+        assert_eq!(launcher_height(1), 114.0);
+        assert_eq!(launcher_height(8), 478.0);
+        assert_eq!(launcher_height(80), 478.0);
+    }
+
+    #[test]
+    fn popup_is_centered_at_one_fifth_available_height() {
+        assert_eq!(
+            launcher_position(
+                WorkArea {
+                    left: 0,
+                    top: 0,
+                    right: 1920,
+                    bottom: 1040
+                },
+                640,
+                478
+            ),
+            (640, 112)
+        );
+        assert_eq!(
+            launcher_position(
+                WorkArea {
+                    left: -1920,
+                    top: 100,
+                    right: 0,
+                    bottom: 1140
+                },
+                640,
+                114
+            ),
+            (-1280, 285)
+        );
+    }
+
+    #[test]
+    fn initial_geometry_scales_dip_size_for_the_cursor_monitor_dpi() {
+        assert_eq!(
+            launcher_geometry(
+                WorkArea {
+                    left: 0,
+                    top: 0,
+                    right: 1920,
+                    bottom: 1040
+                },
+                144,
+                114.0
+            ),
+            (480, 173, 960, 171)
+        );
+    }
+
+    #[test]
+    fn queries_preserve_query_and_category() {
+        assert_eq!(
+            query_params("微信", LauncherCategory::App),
+            json!({ "query": "微信", "category": "app" })
+        );
+    }
+
+    #[test]
+    fn everything_uses_the_activation_contract() {
+        assert_eq!(
+            everything_activation_params("  readme  "),
+            json!({ "query": "  readme  ", "everything": true })
+        );
+    }
+
+    #[test]
+    fn activation_sends_the_complete_row() {
+        let row = LauncherRow {
+            id: "row-1".into(),
+            title: "Editor".into(),
+            action: "open".into(),
+            ..Default::default()
+        };
+        let params = activation_params(&row);
+        assert_eq!(params["id"], "row-1");
+        assert_eq!(params["action"], "open");
+    }
+
+    #[test]
+    fn full_results_are_retained_and_scrollable() {
+        let mut state = LauncherQueryState::new();
+        state.apply_result(LauncherQueryResult {
+            rows: (0..20)
+                .map(|index| LauncherRow {
+                    id: index.to_string(),
+                    title: index.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        assert_eq!(state.list().rows().len(), 20);
+        assert_eq!(state.list().visible_slice().len(), 8);
+        for _ in 0..15 {
+            state.list_mut().move_down();
+        }
+        assert_eq!(state.list().selected(), Some(15));
+        assert_eq!(state.list().scroll_offset(), 8);
+    }
+
+    #[test]
+    fn failed_activation_keeps_launcher_open() {
+        assert!(!should_hide_after_activation(&LauncherActivationResult {
+            status: LauncherActivationStatus::Failed,
+            action: "everything".into(),
+            should_hide: true,
+            ..Default::default()
+        }));
+        let parsed =
+            parse_activation_result(r#"{"status":"activated","action":"open","shouldHide":true}"#)
+                .unwrap();
+        assert!(should_hide_after_activation(&parsed));
+        assert!(should_hide_after_activation(&LauncherActivationResult {
+            status: LauncherActivationStatus::Activated,
+            action: "everything".into(),
+            ..Default::default()
+        }));
+    }
+
+    #[test]
+    fn stale_activation_responses_cannot_hide_a_new_show() {
+        assert!(activation_response_is_current(true, 7, 7));
+        assert!(!activation_response_is_current(true, 8, 7));
+        assert!(!activation_response_is_current(false, 7, 7));
+    }
+
+    #[test]
+    fn utf16_ranges_round_trip_surrogate_pairs() {
+        let text = "a😀b";
+        assert_eq!(utf8_to_utf16_offset(text, text.len()), 4);
+        assert_eq!(utf16_to_utf8_offset(text, 3), 5);
+        assert_eq!(utf16_to_utf8_range(text, 1..3), 1..5);
+        assert_eq!(utf8_to_utf16_range(text, 1..5), 1..3);
+    }
+
+    #[test]
+    fn selection_keys_are_unambiguous() {
+        for key in ["up", "down", "pageup", "pagedown", "home", "end"] {
+            assert!(selection_action(key).is_some());
+        }
+        assert!(selection_action("enter").is_none());
+    }
+
+    #[test]
+    fn hover_requires_motion_past_either_system_axis() {
+        assert!(!hover_moved_enough((100, 100), (103, 103), (4, 4)));
+        assert!(!hover_moved_enough((100, 100), (104, 100), (4, 4)));
+        assert!(hover_moved_enough((100, 100), (105, 100), (4, 4)));
+        assert!(hover_moved_enough((100, 100), (100, 105), (4, 4)));
+    }
+
+    #[test]
+    fn ime_caret_is_relative_to_inserted_composition() {
+        assert_eq!(composition_selection("a漢b", 1, "漢", 0..0), 1..1);
+        assert_eq!(composition_selection("a漢b", 1, "漢", 1..1), 4..4);
+        assert_eq!(composition_selection("axyb", 1, "xy", 2..2), 3..3);
+    }
+
+    #[test]
+    fn ime_commit_replaces_the_active_mark_before_selection() {
+        assert_eq!(
+            input_replacement_range("a漢b", 2..2, Some(1..4), None),
+            1..4
+        );
+        assert_eq!(
+            input_replacement_range("a漢b", 2..2, Some(1..4), Some(2..2)),
+            4..4
+        );
     }
 }

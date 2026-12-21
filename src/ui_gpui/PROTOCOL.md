@@ -1,8 +1,9 @@
 # Tools3000 GPUI JSON protocol v1
 
 All strings crossing `t3k_gpui.h` are UTF-8. JSON is copied at the ABI boundary.
-The GPUI runtime starts without a daily window and currently advertises no window
-capability bits; each UI PR enables its bit when its window is implemented.
+The GPUI runtime starts without a daily window. Each window module advertises
+its capability bit when its window is implemented; the launcher uses bit 0
+(`T3K_GPUI_CAP_LAUNCHER`).
 
 ## Host → GPUI
 
@@ -47,8 +48,8 @@ or already-completed id is ignored by the bridge.
 
 | Request methods | Params |
 | --- | --- |
-| `launcher.query` | `query`, `category`; host returns rows via `launcher.results`. |
-| `launcher.activate` | `rowId` or a complete action DTO. |
+| `launcher.query` | `query`, `category`; host returns `LauncherQueryResult` via `HostResponse`. |
+| `launcher.activate` | `rowId`, a complete `LauncherRow` DTO, or `{ "everything": true, "query": "original input" }` for Ctrl+Enter; host returns `LauncherActivationResult` via `HostResponse`. The launcher hides only when `should_hide_after_activation` approves the result. |
 | `clipboard.query` | Clipboard list query/filter payload. |
 | `clipboard.getItem` | Clipboard item id. |
 | `clipboard.pasteItem` | Clipboard item id; host owns the saved paste target. |
