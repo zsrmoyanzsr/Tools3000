@@ -1,8 +1,9 @@
 use std::ops::Range;
 
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, rgb, Context, FocusHandle,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    anchored, deferred, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px,
+    rgb, rgba, Anchor, AnchoredPositionMode, AnimationExt, AnyElement, AppContext, Context,
+    FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window,
 };
 use serde_json::json;
@@ -18,6 +19,7 @@ use crate::settings_model::{
     MIN_CLIPBOARD_WINDOW_HEIGHT, MIN_CLIPBOARD_WINDOW_WIDTH,
 };
 use crate::theme::{colors, layout, typography};
+use crate::ui_kit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum FocusKey {
@@ -26,11 +28,27 @@ enum FocusKey {
     Retry,
     Control(SettingsPage, usize),
     ResetHotkey(SettingsPage),
+    ChoicePopup(SettingsPage, usize),
 }
 
-pub(super) const DANGER_TEXT: u32 = 0xFF_B4_AB;
-const ERROR_TEXT: u32 = 0xFF_D7_D5;
 pub(super) const INPUT_PADDING: f32 = 12.0;
+pub(super) const HOTKEY_TEXT_INSET: f32 = 36.0;
+const SCROLL_STEP: f32 = 56.0;
+const CONTENT_PADDING: f32 = layout::SPACE_XL;
+const PAGE_HEADER_HEIGHT: f32 =
+    typography::SETTINGS_TITLE_LINE + typography::SETTINGS_SUBTITLE_LINE + layout::SPACE_XS;
+const PAGE_FOOTER_HEIGHT: f32 = typography::SETTINGS_CAPTION_LINE;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ChoicePopupState {
+    control: (SettingsPage, usize),
+    active: usize,
+}
+
+#[derive(Clone, Copy)]
+struct PageSectionSpec {
+    title: &'static str,
+    rows: usize,
+}
 
 pub(super) struct SettingsView {
     pub(super) bridge: Bridge,
@@ -55,6 +73,10 @@ pub(super) struct SettingsView {
     input_layout: Option<gpui::ShapedLine>,
     pub(super) input_scroll: f32,
     appearance: Option<String>,
+    page_scroll: f32,
+    scroll_drag: Option<f32>,
+    choice_popup: Option<ChoicePopupState>,
+    show_generation: u64,
 }
 
 impl SettingsView {
@@ -84,6 +106,10 @@ impl SettingsView {
             input_layout: None,
             input_scroll: 0.0,
             appearance: None,
+            page_scroll: 0.0,
+            scroll_drag: None,
+            choice_popup: None,
+            show_generation: 0,
         }
     }
 
@@ -101,6 +127,9 @@ impl SettingsView {
             FocusKey::Retry => 11,
             FocusKey::Control(page, index) => 20 + page.index() as isize * 100 + index as isize,
             FocusKey::ResetHotkey(page) => 190 + page.index() as isize,
+            FocusKey::ChoicePopup(page, index) => {
+                300 + page.index() as isize * 100 + index as isize
+            }
         };
         let handle = cx.focus_handle().tab_index(tab_index).tab_stop(true);
         self.focus_handles.push((key, handle.clone()));
@@ -117,7 +146,14 @@ impl SettingsView {
             self.marked = None;
             self.input_scroll = 0.0;
             self.hotkey_error = None;
+            self.page_scroll = 0.0;
+            self.scroll_drag = None;
+            self.choice_popup = None;
         }
+    }
+
+    pub(super) fn mark_shown(&mut self) {
+        self.show_generation = self.show_generation.wrapping_add(1);
     }
 
     pub(super) fn set_hwnd(&mut self, hwnd: Option<isize>) {
@@ -134,6 +170,7 @@ impl SettingsView {
         self.loading = true;
         self.error = None;
         self.hotkey_error = None;
+        self.choice_popup = None;
         let Ok((_, receiver)) = bridge.request("settings.get", json!({})) else {
             self.loading = false;
             self.error = Some("无法请求设置：宿主未连接".to_owned());
@@ -445,43 +482,84 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The future theme PR can use this retained appearance. For now the
-        // shared dark palette is intentional, but host changes still repaint.
-        let _appearance = &self.appearance;
         let disabled = self.before.is_none() || self.saving || self.loading;
+        let content_height = if self.loading || self.before.is_none() {
+            240.0
+        } else {
+            page_content_height(self.page)
+        };
+        let status_banners = usize::from(self.error.is_some())
+            + usize::from(self.hotkey_error.is_some())
+            + usize::from(self.saving);
+        let viewport_height = estimated_page_viewport_height(
+            f32::from(window.viewport_size().height),
+            status_banners,
+        );
+        self.page_scroll = clamped_page_scroll(self.page_scroll, content_height, viewport_height);
+        let scroll_geometry = ui_kit::vertical_scrollbar(
+            viewport_height,
+            viewport_height,
+            content_height,
+            self.page_scroll,
+        );
         let mut sidebar = div()
-            .w(px(168.))
+            .w(px(layout::SETTINGS_SIDEBAR_WIDTH))
             .flex_shrink_0()
             .h_full()
             .flex_col()
             .p_3()
-            .gap_2()
+            .gap_1()
             .bg(rgb(colors::SIDEBAR.to_rgb_u32()))
             .border_r_1()
             .border_color(rgb(colors::HAIRLINE.to_rgb_u32()));
         sidebar = sidebar.child(
             div()
+                .h(px(68.))
                 .px_2()
-                .pb_4()
-                .text_xl()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(colors::TEXT.to_rgb_u32()))
-                .child("Tools3000"),
+                .flex_col()
+                .justify_center()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .line_height(px(24.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                        .child("Tools3000"),
+                )
+                .child(
+                    div()
+                        .text_size(px(typography::SETTINGS_CAPTION_SIZE))
+                        .line_height(px(typography::SETTINGS_CAPTION_LINE))
+                        .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                        .child("设置"),
+                ),
         );
         for page in SettingsPage::ALL {
             let selected = page == self.page;
             let focus = self.focus_handle(FocusKey::Page(page), cx);
+            let foreground = if selected {
+                colors::ACCENT_TEXT
+            } else {
+                colors::MUTED
+            };
             sidebar = sidebar.child(
                 div()
                     .id(("settings-page", page.index()))
-                    .h_9()
+                    .relative()
+                    .h(px(44.))
+                    .mx_1()
                     .px_3()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .rounded(px(layout::RADIUS_SMALL))
+                    .gap_3()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(rgba(0x0000_0000))
                     .cursor_pointer()
-                    .text_sm()
+                    .text_size(px(typography::SETTINGS_NAV_SIZE))
+                    .line_height(px(typography::SETTINGS_NAV_LINE))
                     .track_focus(&focus)
                     .tab_stop(true)
                     .focus(|style| {
@@ -490,12 +568,31 @@ impl Render for SettingsView {
                             .border_color(rgb(colors::ACCENT.to_rgb_u32()))
                     })
                     .bg(rgb(if selected {
-                        colors::SELECTED
+                        colors::ACCENT_SOFT.to_rgb_u32()
                     } else {
-                        colors::SIDEBAR
-                    }
-                    .to_rgb_u32()))
-                    .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                        colors::SIDEBAR.to_rgb_u32()
+                    }))
+                    .text_color(rgb(foreground.to_rgb_u32()))
+                    .when(!selected, |this| {
+                        this.hover(|style| style.bg(rgb(colors::HOVER.to_rgb_u32())))
+                    })
+                    .when(selected, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .left(px(-1.))
+                                .top(px(10.))
+                                .w(px(3.))
+                                .h(px(24.))
+                                .rounded_r(px(2.))
+                                .bg(rgb(colors::ACCENT.to_rgb_u32())),
+                        )
+                    })
+                    .child(ui_kit::icon(
+                        page_icon(page),
+                        16.,
+                        rgb(foreground.to_rgb_u32()),
+                    ))
                     .on_click(cx.listener(move |view, _, window, cx| {
                         window.focus(&focus, cx);
                         view.navigate_to(page, cx);
@@ -517,18 +614,32 @@ impl Render for SettingsView {
         sidebar = sidebar.child(
             div()
                 .id("settings-quit")
-                .h_10()
+                .h(px(44.))
                 .px_3()
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .rounded(px(layout::RADIUS_SMALL))
+                .gap_3()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(rgba(0x0000_0000))
                 .cursor_pointer()
-                .bg(rgb(colors::CARD.to_rgb_u32()))
-                .text_color(rgb(DANGER_TEXT))
+                .text_size(px(typography::SETTINGS_NAV_SIZE))
+                .line_height(px(typography::SETTINGS_NAV_LINE))
+                .text_color(rgb(colors::DANGER_TEXT.to_rgb_u32()))
                 .track_focus(&quit_focus)
                 .tab_stop(true)
-                .focus(|style| style.border_1().border_color(rgb(DANGER_TEXT)))
+                .focus(|style| {
+                    style
+                        .border_1()
+                        .border_color(rgb(colors::DANGER_TEXT.to_rgb_u32()))
+                })
+                .hover(|style| style.bg(rgba(0xFF56_4C18)))
+                .child(ui_kit::icon(
+                    ui_kit::icons::POWER,
+                    16.,
+                    rgb(colors::DANGER_TEXT.to_rgb_u32()),
+                ))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     window.focus(&quit_focus, cx);
                     view.quit(cx);
@@ -542,70 +653,87 @@ impl Render for SettingsView {
                 }))
                 .child("退出 Tools3000"),
         );
-
         let mut content = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex_col()
-            .p_4()
+            .p(px(CONTENT_PADDING))
             .gap_3()
             .child(
                 div()
-                    .text_color(rgb(colors::TEXT.to_rgb_u32()))
-                    .text_2xl()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(self.page.label()),
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(typography::SETTINGS_TITLE_SIZE))
+                            .line_height(px(typography::SETTINGS_TITLE_LINE))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                            .child(self.page.label()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(typography::SETTINGS_SUBTITLE_SIZE))
+                            .line_height(px(typography::SETTINGS_SUBTITLE_LINE))
+                            .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                            .child(page_description(self.page)),
+                    ),
             );
         if let Some(error) = &self.error {
-            content = content.child(
-                div()
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(layout::RADIUS_SMALL))
-                    .bg(rgb(0x4A_2628))
-                    .text_color(rgb(0xFF_D7_D5))
-                    .text_sm()
-                    .child(error.clone()),
-            );
+            content = content.child(error_banner(error));
         }
-        let mut body = div().flex_1().min_h_0().w_full().flex_col().gap_3().pr_1();
-        body.style().overflow.y = Some(gpui::Overflow::Scroll);
+        if let Some(error) = &self.hotkey_error {
+            content = content.child(error_banner(error));
+        }
+        let mut page_body = div().w_full().flex_col().gap_4();
         if self.loading {
-            body = body.child(loading_panel(
+            page_body = page_body.child(loading_panel(
                 "正在读取宿主设置…",
                 "加载完成前不会展示可编辑的默认值。",
             ));
         } else if self.before.is_none() {
-            body = body.child(load_error_panel(self, cx));
+            page_body = page_body.child(load_error_panel(self, cx));
         } else {
             match self.page {
-                SettingsPage::General => body = general_page(body, self, disabled, window, cx),
-                SettingsPage::Clipboard => body = clipboard_page(body, self, disabled, window, cx),
-                SettingsPage::Search => body = search_page(body, self, disabled, window, cx),
-                SettingsPage::Capture => body = capture_page(body, self, disabled, window, cx),
+                SettingsPage::General => page_body = general_page(self, disabled, window, cx),
+                SettingsPage::Clipboard => page_body = clipboard_page(self, disabled, window, cx),
+                SettingsPage::Search => page_body = search_page(self, disabled, window, cx),
+                SettingsPage::Capture => page_body = capture_page(self, disabled, window, cx),
             }
         }
+        let translated_body = div()
+            .relative()
+            .w_full()
+            .flex_col()
+            .gap_4()
+            .top(px(-self.page_scroll))
+            .child(page_body);
+        let mut body = div()
+            .id("settings-page-viewport")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .child(translated_body);
+        if let Some(geometry) = scroll_geometry {
+            body = body.child(settings_scrollbar(
+                geometry,
+                viewport_height,
+                self.scroll_drag.is_some(),
+                content_height,
+                cx,
+            ));
+        }
         if self.saving {
-            content = content.child(
-                div()
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(layout::RADIUS_SMALL))
-                    .border_1()
-                    .border_color(rgb(colors::ACCENT.to_rgb_u32()))
-                    .bg(rgb(colors::FIELD.to_rgb_u32()))
-                    .text_color(rgb(colors::TEXT.to_rgb_u32()))
-                    .text_sm()
-                    .child("正在保存，控件暂时不可用…"),
-            );
+            content = content.child(saving_banner());
         }
         content = content.child(body).child(
             div()
                 .w_full()
-                .text_xs()
+                .text_size(px(typography::SETTINGS_CAPTION_SIZE))
+                .line_height(px(typography::SETTINGS_CAPTION_LINE))
                 .text_color(rgb(colors::MUTED.to_rgb_u32()))
                 .child(if self.saving {
                     "正在保存…"
@@ -618,7 +746,7 @@ impl Render for SettingsView {
                 }),
         );
         let (gradient_top, gradient_bottom) = crate::theme::glass_gradient();
-        div()
+        let root = div()
             .id("settings-root")
             .flex()
             .size_full()
@@ -637,17 +765,61 @@ impl Render for SettingsView {
             .track_focus(&self.focus)
             .tab_stop(false)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_scroll(cx.listener(Self::scroll_page))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|view, _, _, cx| {
+                    if view.scroll_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_down_out(cx.listener(|view, _, _, cx| {
                 if view.field.is_some() {
                     view.commit_hotkey(cx);
                     cx.notify();
                 }
+                if view.choice_popup.take().is_some() {
+                    cx.notify();
+                }
             }))
             .child(sidebar)
-            .child(content)
+            .child(content);
+        ui_kit::animate_show(self.show_generation, root)
     }
 }
 
+impl SettingsView {
+    fn scroll_page(
+        &mut self,
+        event: &gpui::ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let delta = match event.delta {
+            gpui::ScrollDelta::Pixels(delta) => delta.y,
+            gpui::ScrollDelta::Lines(delta) => px(delta.y * SCROLL_STEP),
+        };
+        let next = self.page_scroll + f32::from(delta);
+        let status_banners = usize::from(self.error.is_some())
+            + usize::from(self.hotkey_error.is_some())
+            + usize::from(self.saving);
+        let viewport_height = estimated_page_viewport_height(
+            f32::from(window.viewport_size().height),
+            status_banners,
+        );
+        let content_height = if self.loading || self.before.is_none() {
+            240.0
+        } else {
+            page_content_height(self.page)
+        };
+        let clamped = clamped_page_scroll(next, content_height, viewport_height);
+        if clamped != self.page_scroll {
+            self.page_scroll = clamped;
+            cx.notify();
+        }
+    }
+}
 impl SettingsView {
     fn on_key_down(
         &mut self,
@@ -911,6 +1083,200 @@ impl gpui::EntityInputHandler for SettingsView {
     }
 }
 
+fn page_description(page: SettingsPage) -> &'static str {
+    match page {
+        SettingsPage::General => "调整界面语言、启动方式与托盘行为。",
+        SettingsPage::Clipboard => "管理历史记录、粘贴行为与剪贴板窗口。",
+        SettingsPage::Search => "配置默认分类、搜索方式与唤起热键。",
+        SettingsPage::Capture => "设置截图输出、辅助功能与截图热键。",
+    }
+}
+
+fn page_icon(page: SettingsPage) -> &'static str {
+    match page {
+        SettingsPage::General => ui_kit::icons::SETTINGS,
+        SettingsPage::Clipboard => ui_kit::icons::CLIPBOARD,
+        SettingsPage::Search => ui_kit::icons::SEARCH,
+        SettingsPage::Capture => ui_kit::icons::CAMERA,
+    }
+}
+
+fn page_sections(page: SettingsPage) -> &'static [PageSectionSpec] {
+    match page {
+        SettingsPage::General => &[
+            PageSectionSpec {
+                title: "外观与启动",
+                rows: 3,
+            },
+            PageSectionSpec {
+                title: "托盘与诊断",
+                rows: 2,
+            },
+        ],
+        SettingsPage::Clipboard => &[
+            PageSectionSpec {
+                title: "剪贴板行为",
+                rows: 7,
+            },
+            PageSectionSpec {
+                title: "存储限制",
+                rows: 2,
+            },
+            PageSectionSpec {
+                title: "窗口与快捷键",
+                rows: 3,
+            },
+        ],
+        SettingsPage::Search => &[
+            PageSectionSpec {
+                title: "搜索行为",
+                rows: 3,
+            },
+            PageSectionSpec {
+                title: "快捷键",
+                rows: 1,
+            },
+        ],
+        SettingsPage::Capture => &[
+            PageSectionSpec {
+                title: "截图行为",
+                rows: 4,
+            },
+            PageSectionSpec {
+                title: "快捷键",
+                rows: 1,
+            },
+        ],
+    }
+}
+
+fn page_content_height(page: SettingsPage) -> f32 {
+    let sections = page_sections(page);
+    let rows: usize = sections.iter().map(|section| section.rows).sum();
+    let section_chrome =
+        sections.len() as f32 * (typography::SETTINGS_SECTION_LINE + layout::SPACE_SM + 2.0);
+    let section_gaps = sections.len().saturating_sub(1) as f32 * layout::SPACE_LG;
+    rows as f32 * layout::SETTINGS_ROW_HEIGHT + section_chrome + section_gaps
+}
+
+fn estimated_page_viewport_height(window_height: f32, status_banners: usize) -> f32 {
+    let banners = status_banners as f32 * 48.0;
+    (window_height
+        - CONTENT_PADDING * 2.0
+        - PAGE_HEADER_HEIGHT
+        - PAGE_FOOTER_HEIGHT
+        - layout::SPACE_MD * 2.0
+        - banners)
+        .max(160.0)
+}
+
+fn clamped_page_scroll(offset: f32, content_height: f32, viewport_height: f32) -> f32 {
+    offset.clamp(0.0, (content_height - viewport_height).max(0.0))
+}
+
+fn error_banner(message: &str) -> gpui::Div {
+    div()
+        .w_full()
+        .px_3()
+        .py_2()
+        .flex()
+        .items_start()
+        .gap_2()
+        .rounded(px(layout::RADIUS_SMALL))
+        .border_1()
+        .border_color(rgb(0x8A_3D42))
+        .bg(rgb(0x4A_2628))
+        .text_size(px(typography::SETTINGS_BODY_SIZE))
+        .line_height(px(typography::SETTINGS_BODY_LINE))
+        .text_color(rgb(0xFF_D7_D5))
+        .child(ui_kit::icon(
+            ui_kit::icons::WARNING,
+            16.,
+            rgb(colors::DANGER_TEXT.to_rgb_u32()),
+        ))
+        .child(message.to_owned())
+}
+
+fn saving_banner() -> gpui::Div {
+    div()
+        .w_full()
+        .px_3()
+        .py_2()
+        .flex()
+        .items_center()
+        .gap_3()
+        .rounded(px(layout::RADIUS_SMALL))
+        .border_1()
+        .border_color(rgb(colors::ACCENT.to_rgb_u32()))
+        .bg(rgb(colors::FIELD.to_rgb_u32()))
+        .text_size(px(typography::SETTINGS_BODY_SIZE))
+        .line_height(px(typography::SETTINGS_BODY_LINE))
+        .text_color(rgb(colors::TEXT.to_rgb_u32()))
+        .child(ui_kit::spinner(18.))
+        .child("正在保存，控件暂时不可用…")
+}
+
+struct ScrollbarDrag;
+
+impl Render for ScrollbarDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w_0().h_0()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settings_scrollbar(
+    geometry: ui_kit::ScrollbarGeometry,
+    track_height: f32,
+    active: bool,
+    content_height: f32,
+    cx: &mut Context<SettingsView>,
+) -> AnyElement {
+    let viewport_height = track_height;
+    div()
+        .id("settings-scrollbar-hit")
+        .absolute()
+        .top_0()
+        .right_0()
+        .w(px(ui_kit::SCROLLBAR_HIT_WIDTH))
+        .h(px(track_height))
+        .cursor_default()
+        .child(ui_kit::render_scrollbar(
+            "settings-scrollbar",
+            geometry,
+            track_height,
+            active,
+        ))
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
+                if event.button == gpui::MouseButton::Left {
+                    view.scroll_drag = Some(0.0);
+                    cx.notify();
+                }
+            }),
+        )
+        .on_drag(ScrollbarDrag, |_, _, _, cx| cx.new(|_| ScrollbarDrag))
+        .on_drag_move(cx.listener(
+            move |view, event: &gpui::DragMoveEvent<ScrollbarDrag>, _, cx| {
+                let Some(grab_offset) = view.scroll_drag else {
+                    return;
+                };
+                let pointer_y = f32::from(event.event.position.y - event.bounds.top());
+                view.page_scroll = ui_kit::scrollbar_drag_offset(
+                    pointer_y,
+                    grab_offset,
+                    track_height,
+                    geometry.thumb_height,
+                    geometry.max_scroll,
+                )
+                .clamp(0.0, (content_height - viewport_height).max(0.0));
+                cx.notify();
+            },
+        ))
+        .into_any_element()
+}
+
 fn loading_panel(title: &str, detail: &str) -> gpui::Div {
     div()
         .w_full()
@@ -919,21 +1285,24 @@ fn loading_panel(title: &str, detail: &str) -> gpui::Div {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_2()
+        .gap_3()
         .rounded(px(layout::RADIUS_MEDIUM))
         .border_1()
         .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
         .bg(rgb(colors::CARD.to_rgb_u32()))
+        .child(ui_kit::spinner(24.))
         .child(
             div()
-                .text_base()
+                .text_size(px(typography::SETTINGS_BODY_SIZE))
+                .line_height(px(typography::SETTINGS_BODY_LINE))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(rgb(colors::TEXT.to_rgb_u32()))
                 .child(title.to_owned()),
         )
         .child(
             div()
-                .text_sm()
+                .text_size(px(typography::SETTINGS_CAPTION_SIZE))
+                .line_height(px(typography::SETTINGS_CAPTION_LINE))
                 .text_color(rgb(colors::MUTED.to_rgb_u32()))
                 .child(detail.to_owned()),
         )
@@ -945,8 +1314,10 @@ fn load_error_panel(view: &mut SettingsView, cx: &mut Context<SettingsView>) -> 
         div()
             .id("settings-retry")
             .mt_3()
+            .h(px(36.))
             .px_4()
-            .py_2()
+            .flex()
+            .items_center()
             .rounded(px(layout::RADIUS_SMALL))
             .border_1()
             .border_color(rgb(colors::ACCENT.to_rgb_u32()))
@@ -977,344 +1348,453 @@ fn load_error_panel(view: &mut SettingsView, cx: &mut Context<SettingsView>) -> 
     )
 }
 
+fn settings_section(title: &str, rows: Vec<gpui::Div>) -> gpui::Div {
+    let card = div()
+        .w_full()
+        .rounded(px(layout::RADIUS_MEDIUM))
+        .border_1()
+        .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+        .bg(rgb(colors::CARD.to_rgb_u32()))
+        .overflow_hidden()
+        .children(rows.into_iter().enumerate().map(|(index, row)| {
+            if index == 0 {
+                row
+            } else {
+                row.border_t_1()
+                    .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+            }
+        }));
+    div()
+        .w_full()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(typography::SETTINGS_SECTION_SIZE))
+                .line_height(px(typography::SETTINGS_SECTION_LINE))
+                .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                .child(title.to_owned()),
+        )
+        .child(card)
+}
+
+fn setting_row(
+    title: &str,
+    description: impl Into<SharedString>,
+    control: impl IntoElement,
+) -> gpui::Div {
+    div()
+        .w_full()
+        .h(px(layout::SETTINGS_ROW_HEIGHT))
+        .px_4()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_6()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_size(px(typography::SETTINGS_BODY_SIZE))
+                        .line_height(px(typography::SETTINGS_BODY_LINE))
+                        .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(title.to_owned()),
+                )
+                .child(
+                    div()
+                        .text_size(px(typography::SETTINGS_CAPTION_SIZE))
+                        .line_height(px(typography::SETTINGS_CAPTION_LINE))
+                        .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(description.into()),
+                ),
+        )
+        .child(div().flex_shrink_0().child(control))
+}
+
 fn general_page(
-    mut element: gpui::Div,
     view: &mut SettingsView,
     disabled: bool,
     _window: &Window,
     cx: &mut Context<SettingsView>,
 ) -> gpui::Div {
     let g = view.draft.general.clone();
-    let mut control_index = 0;
-    element = row(
-        element,
-        "语言",
-        choice_row(
-            cx,
-            view,
-            control_index,
-            "language",
-            &language_label(g.language),
-            language_options(),
-            g.language,
-            disabled,
-            |language: Language, view, cx| view.change(|s| s.general.language = language, cx),
+    div().w_full().flex_col().gap_4().children([
+        settings_section(
+            "外观与启动",
+            vec![
+                setting_row(
+                    "语言",
+                    "界面与托盘菜单语言",
+                    choice_row(
+                        cx,
+                        view,
+                        0,
+                        "language",
+                        &language_label(g.language),
+                        language_options(),
+                        g.language,
+                        disabled,
+                        |language: Language, view, cx| {
+                            view.change(|s| s.general.language = language, cx)
+                        },
+                    ),
+                ),
+                setting_row(
+                    "开机自动启动",
+                    "登录 Windows 后自动启动",
+                    toggle(
+                        cx,
+                        view,
+                        ("general.autoStart", 0),
+                        1,
+                        g.auto_start,
+                        disabled,
+                        |value, view, cx| view.change(|s| s.general.auto_start = value, cx),
+                    ),
+                ),
+                setting_row(
+                    "隐藏托盘图标",
+                    "在系统托盘中隐藏 Tools3000 图标",
+                    toggle(
+                        cx,
+                        view,
+                        ("general.hideTrayIcon", 0),
+                        2,
+                        g.hide_tray_icon,
+                        disabled,
+                        |value, view, cx| view.change(|s| s.general.hide_tray_icon = value, cx),
+                    ),
+                ),
+            ],
         ),
-    );
-    control_index += 1;
-    element = row(
-        element,
-        "开机自动启动",
-        toggle(
-            cx,
-            view,
-            ("general.autoStart", 0),
-            control_index,
-            g.auto_start,
-            disabled,
-            |value, view, cx| view.change(|s| s.general.auto_start = value, cx),
+        settings_section(
+            "托盘与诊断",
+            vec![
+                setting_row(
+                    "托盘左键动作",
+                    "单击托盘图标时执行的操作",
+                    choice_row(
+                        cx,
+                        view,
+                        3,
+                        "tray-action",
+                        &tray_label(g.tray_left_click_action),
+                        tray_options(),
+                        g.tray_left_click_action,
+                        disabled,
+                        |action, view, cx| {
+                            view.change(|s| s.general.tray_left_click_action = action, cx)
+                        },
+                    ),
+                ),
+                setting_row(
+                    "日志级别",
+                    "控制写入日志文件的详细程度",
+                    choice_row(
+                        cx,
+                        view,
+                        4,
+                        "log-level",
+                        &log_label(g.log_level),
+                        log_options(),
+                        g.log_level,
+                        disabled,
+                        |level, view, cx| view.change(|s| s.general.log_level = level, cx),
+                    ),
+                ),
+            ],
         ),
-    );
-    control_index += 1;
-    element = row(
-        element,
-        "隐藏托盘图标",
-        toggle(
-            cx,
-            view,
-            ("general.hideTrayIcon", 0),
-            control_index,
-            g.hide_tray_icon,
-            disabled,
-            |value, view, cx| view.change(|s| s.general.hide_tray_icon = value, cx),
-        ),
-    );
-    control_index += 1;
-    element = row(
-        element,
-        "托盘左键动作",
-        choice_row(
-            cx,
-            view,
-            control_index,
-            "tray-action",
-            &tray_label(g.tray_left_click_action),
-            tray_options(),
-            g.tray_left_click_action,
-            disabled,
-            |action, view, cx| view.change(|s| s.general.tray_left_click_action = action, cx),
-        ),
-    );
-    control_index += 1;
-    row(
-        element,
-        "日志级别",
-        choice_row(
-            cx,
-            view,
-            control_index,
-            "log-level",
-            &log_label(g.log_level),
-            log_options(),
-            g.log_level,
-            disabled,
-            |level, view, cx| view.change(|s| s.general.log_level = level, cx),
-        ),
-    )
+    ])
 }
 
 fn clipboard_page(
-    mut element: gpui::Div,
     view: &mut SettingsView,
     disabled: bool,
     window: &Window,
     cx: &mut Context<SettingsView>,
 ) -> gpui::Div {
     let c = view.draft.clipboard.clone();
-    let mut control_index = 0;
-    for (label, enabled, edit) in [
-        ("启用历史", c.enabled, 0),
-        ("记录图片", c.capture_images, 1),
-        ("记录文件", c.capture_files, 2),
-        ("选中后自动粘贴", c.auto_paste, 3),
-        ("单击即粘贴", c.single_click_paste, 4),
-        ("粘贴后关闭", c.hide_on_paste, 5),
-        ("失焦后关闭", c.hide_on_blur, 6usize),
-    ] {
-        element = row(
-            element,
-            label,
-            toggle(
+    let behavior = [
+        ("启用历史", "保存复制过的文本、图片和文件历史", c.enabled, 0),
+        (
+            "记录图片",
+            "将复制的图片写入剪贴板历史",
+            c.capture_images,
+            1,
+        ),
+        ("记录文件", "将复制的文件路径写入历史", c.capture_files, 2),
+        (
+            "选中后自动粘贴",
+            "选择历史项后自动粘贴到前台应用",
+            c.auto_paste,
+            3,
+        ),
+        (
+            "单击即粘贴",
+            "单击历史项时直接粘贴",
+            c.single_click_paste,
+            4,
+        ),
+        ("粘贴后关闭", "完成粘贴后隐藏剪贴板窗口", c.hide_on_paste, 5),
+        (
+            "失焦后关闭",
+            "切换到其他窗口时隐藏剪贴板窗口",
+            c.hide_on_blur,
+            6,
+        ),
+    ];
+    let behavior_rows = behavior
+        .into_iter()
+        .enumerate()
+        .map(|(control_index, (title, description, enabled, edit))| {
+            setting_row(
+                title,
+                description,
+                toggle(
+                    cx,
+                    view,
+                    ("clipboard.toggle", edit),
+                    control_index,
+                    enabled,
+                    disabled,
+                    move |value, view, cx| {
+                        view.change(
+                            |s| match edit {
+                                0 => s.clipboard.enabled = value,
+                                1 => s.clipboard.capture_images = value,
+                                2 => s.clipboard.capture_files = value,
+                                3 => s.clipboard.auto_paste = value,
+                                4 => s.clipboard.single_click_paste = value,
+                                5 => s.clipboard.hide_on_paste = value,
+                                _ => s.clipboard.hide_on_blur = value,
+                            },
+                            cx,
+                        )
+                    },
+                ),
+            )
+        })
+        .collect();
+    let limits = vec![
+        setting_row(
+            "最多条数",
+            format!("限制历史记录数量（{MIN_CLIPBOARD_MAX_ITEMS}–{MAX_CLIPBOARD_MAX_ITEMS}）"),
+            number_stepper(
                 cx,
                 view,
-                ("clipboard.toggle", edit),
-                control_index,
-                enabled,
+                ("clipboard.maxItems", 0),
+                7,
+                c.max_items,
+                MIN_CLIPBOARD_MAX_ITEMS,
+                MAX_CLIPBOARD_MAX_ITEMS,
                 disabled,
-                move |value, view, cx| {
-                    view.change(
-                        |s| match edit {
-                            0 => s.clipboard.enabled = value,
-                            1 => s.clipboard.capture_images = value,
-                            2 => s.clipboard.capture_files = value,
-                            3 => s.clipboard.auto_paste = value,
-                            4 => s.clipboard.single_click_paste = value,
-                            5 => s.clipboard.hide_on_paste = value,
-                            _ => s.clipboard.hide_on_blur = value,
-                        },
-                        cx,
-                    )
-                },
+                |value, view, cx| view.change(|s| s.clipboard.max_items = value, cx),
             ),
-        );
-        control_index += 1;
-    }
-    element = row(
-        element,
-        "最多条数",
-        number_stepper(
-            cx,
-            view,
-            ("clipboard.maxItems", 0),
-            control_index,
-            c.max_items,
-            MIN_CLIPBOARD_MAX_ITEMS,
-            MAX_CLIPBOARD_MAX_ITEMS,
-            disabled,
-            |value, view, cx| view.change(|s| s.clipboard.max_items = value, cx),
         ),
-    );
-    control_index += 1;
-    element = row(
-        element,
-        "最多天数",
-        number_stepper(
-            cx,
-            view,
-            ("clipboard.maxDays", 0),
-            control_index,
-            c.max_days,
-            MIN_CLIPBOARD_MAX_DAYS,
-            MAX_CLIPBOARD_MAX_DAYS,
-            disabled,
-            |value, view, cx| view.change(|s| s.clipboard.max_days = value, cx),
+        setting_row(
+            "最多天数",
+            format!("历史记录保留天数（{MIN_CLIPBOARD_MAX_DAYS}–{MAX_CLIPBOARD_MAX_DAYS}）"),
+            number_stepper(
+                cx,
+                view,
+                ("clipboard.maxDays", 0),
+                9,
+                c.max_days,
+                MIN_CLIPBOARD_MAX_DAYS,
+                MAX_CLIPBOARD_MAX_DAYS,
+                disabled,
+                |value, view, cx| view.change(|s| s.clipboard.max_days = value, cx),
+            ),
         ),
-    );
-    control_index += 1;
-    element = row(
-        element,
-        "剪贴板窗口宽度 (dip)",
-        number_stepper(
-            cx,
-            view,
-            ("clipboard.windowWidthDip", 0),
-            control_index,
-            c.window_width_dip,
-            MIN_CLIPBOARD_WINDOW_WIDTH,
-            MAX_CLIPBOARD_WINDOW_WIDTH,
-            disabled,
-            |value, view, cx| view.change(|s| s.clipboard.window_width_dip = value, cx),
+    ];
+    let window_rows = vec![
+        setting_row(
+            "剪贴板窗口宽度",
+            format!("窗口宽度（{MIN_CLIPBOARD_WINDOW_WIDTH}–{MAX_CLIPBOARD_WINDOW_WIDTH} dip）"),
+            number_stepper(
+                cx,
+                view,
+                ("clipboard.windowWidthDip", 0),
+                11,
+                c.window_width_dip,
+                MIN_CLIPBOARD_WINDOW_WIDTH,
+                MAX_CLIPBOARD_WINDOW_WIDTH,
+                disabled,
+                |value, view, cx| view.change(|s| s.clipboard.window_width_dip = value, cx),
+            ),
         ),
-    );
-    control_index += 1;
-    element = row(
-        element,
-        "剪贴板窗口高度 (dip)",
-        number_stepper(
-            cx,
-            view,
-            ("clipboard.windowHeightDip", 0),
-            control_index,
-            c.window_height_dip,
-            MIN_CLIPBOARD_WINDOW_HEIGHT,
-            MAX_CLIPBOARD_WINDOW_HEIGHT,
-            disabled,
-            |value, view, cx| view.change(|s| s.clipboard.window_height_dip = value, cx),
+        setting_row(
+            "剪贴板窗口高度",
+            format!("窗口高度（{MIN_CLIPBOARD_WINDOW_HEIGHT}–{MAX_CLIPBOARD_WINDOW_HEIGHT} dip）"),
+            number_stepper(
+                cx,
+                view,
+                ("clipboard.windowHeightDip", 0),
+                13,
+                c.window_height_dip,
+                MIN_CLIPBOARD_WINDOW_HEIGHT,
+                MAX_CLIPBOARD_WINDOW_HEIGHT,
+                disabled,
+                |value, view, cx| view.change(|s| s.clipboard.window_height_dip = value, cx),
+            ),
         ),
-    );
-    row(
-        element,
-        "Toggle Clipboard",
-        hotkey_input(view, cx, disabled, window),
-    )
+        setting_row(
+            "打开剪贴板热键",
+            "用于唤起或隐藏剪贴板窗口",
+            hotkey_input(view, cx, disabled, window),
+        ),
+    ];
+    div().w_full().flex_col().gap_4().children([
+        settings_section("剪贴板行为", behavior_rows),
+        settings_section("存储限制", limits),
+        settings_section("窗口与快捷键", window_rows),
+    ])
 }
 
 fn search_page(
-    mut element: gpui::Div,
     view: &mut SettingsView,
     disabled: bool,
     window: &Window,
     cx: &mut Context<SettingsView>,
 ) -> gpui::Div {
     let s = view.draft.search.clone();
-    let mut control_index = 0;
-    element = row(
-        element,
-        "默认分类",
-        choice_row(
-            cx,
-            view,
-            control_index,
-            "search-category",
-            &category_label(s.default_category),
-            category_options(),
-            s.default_category,
-            disabled,
-            |category: SearchCategory, view, cx| {
-                view.change(|s| s.search.default_category = category, cx)
-            },
+    div().w_full().flex_col().gap_4().children([
+        settings_section(
+            "搜索行为",
+            vec![
+                setting_row(
+                    "默认分类",
+                    "打开搜索窗口时选择的分类",
+                    choice_row(
+                        cx,
+                        view,
+                        0,
+                        "search-category",
+                        &category_label(s.default_category),
+                        category_options(),
+                        s.default_category,
+                        disabled,
+                        |category: SearchCategory, view, cx| {
+                            view.change(|s| s.search.default_category = category, cx)
+                        },
+                    ),
+                ),
+                setting_row(
+                    "启用拼音搜索",
+                    "支持使用拼音首字母查找应用",
+                    toggle(
+                        cx,
+                        view,
+                        ("search.pinyinEnabled", 0),
+                        1,
+                        s.pinyin_enabled,
+                        disabled,
+                        |value, view, cx| view.change(|s| s.search.pinyin_enabled = value, cx),
+                    ),
+                ),
+                setting_row(
+                    "失焦后关闭",
+                    "切换到其他窗口时隐藏搜索窗口",
+                    toggle(
+                        cx,
+                        view,
+                        ("search.hideOnBlur", 0),
+                        2,
+                        s.hide_on_blur,
+                        disabled,
+                        |value, view, cx| view.change(|s| s.search.hide_on_blur = value, cx),
+                    ),
+                ),
+            ],
         ),
-    );
-    control_index += 1;
-    element = row(
-        element,
-        "启用拼音搜索",
-        toggle(
-            cx,
-            view,
-            ("search.pinyinEnabled", 0),
-            control_index,
-            s.pinyin_enabled,
-            disabled,
-            |value, view, cx| view.change(|s| s.search.pinyin_enabled = value, cx),
+        settings_section(
+            "快捷键",
+            vec![setting_row(
+                "打开搜索热键",
+                "用于唤起或隐藏搜索窗口",
+                hotkey_input(view, cx, disabled, window),
+            )],
         ),
-    );
-    control_index += 1;
-    element = row(
-        element,
-        "失焦后关闭",
-        toggle(
-            cx,
-            view,
-            ("search.hideOnBlur", 0),
-            control_index,
-            s.hide_on_blur,
-            disabled,
-            |value, view, cx| view.change(|s| s.search.hide_on_blur = value, cx),
-        ),
-    );
-    row(
-        element,
-        "Toggle Search",
-        hotkey_input(view, cx, disabled, window),
-    )
+    ])
 }
 
 fn capture_page(
-    mut element: gpui::Div,
     view: &mut SettingsView,
     disabled: bool,
     window: &Window,
     cx: &mut Context<SettingsView>,
 ) -> gpui::Div {
     let c = view.draft.capture.clone();
-    let mut control_index = 0;
-    for (label, enabled, edit) in [
-        ("复制到剪贴板", c.copy_to_clipboard, 0),
-        ("保存到文件", c.save_to_file, 1),
-        ("包含鼠标指针", c.include_cursor, 2),
-        ("自动识别窗口", c.auto_detect_window, 3usize),
-    ] {
-        element = row(
-            element,
-            label,
-            toggle(
-                cx,
-                view,
-                ("capture.toggle", edit),
-                control_index,
-                enabled,
-                disabled,
-                move |value, view, cx| {
-                    view.change(
-                        |s| match edit {
-                            0 => s.capture.copy_to_clipboard = value,
-                            1 => s.capture.save_to_file = value,
-                            2 => s.capture.include_cursor = value,
-                            _ => s.capture.auto_detect_window = value,
-                        },
-                        cx,
-                    )
-                },
-            ),
-        );
-        control_index += 1;
-    }
-    row(
-        element,
-        "Screenshot",
-        hotkey_input(view, cx, disabled, window),
-    )
-}
-
-fn row(element: gpui::Div, label: &str, control: impl IntoElement) -> gpui::Div {
-    element.child(
-        div()
-            .w_full()
-            .min_h(px(64.))
-            .px_4()
-            .py_3()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_4()
-            .rounded(px(layout::RADIUS_SMALL))
-            .border_1()
-            .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-            .bg(rgb(colors::CARD.to_rgb_u32()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(120.))
-                    .text_sm()
-                    .text_color(rgb(colors::TEXT.to_rgb_u32()))
-                    .child(label.to_owned()),
+    let behavior = [
+        (
+            "复制到剪贴板",
+            "截图完成后自动复制到剪贴板",
+            c.copy_to_clipboard,
+            0,
+        ),
+        ("保存到文件", "截图完成后保存为图片文件", c.save_to_file, 1),
+        (
+            "包含鼠标指针",
+            "在截图中包含当前鼠标指针",
+            c.include_cursor,
+            2,
+        ),
+        (
+            "自动识别窗口",
+            "截图时自动识别指针下的窗口",
+            c.auto_detect_window,
+            3,
+        ),
+    ];
+    let behavior_rows = behavior
+        .into_iter()
+        .enumerate()
+        .map(|(control_index, (title, description, enabled, edit))| {
+            setting_row(
+                title,
+                description,
+                toggle(
+                    cx,
+                    view,
+                    ("capture.toggle", edit),
+                    control_index,
+                    enabled,
+                    disabled,
+                    move |value, view, cx| {
+                        view.change(
+                            |s| match edit {
+                                0 => s.capture.copy_to_clipboard = value,
+                                1 => s.capture.save_to_file = value,
+                                2 => s.capture.include_cursor = value,
+                                _ => s.capture.auto_detect_window = value,
+                            },
+                            cx,
+                        )
+                    },
+                ),
             )
-            .child(control),
-    )
+        })
+        .collect();
+    div().w_full().flex_col().gap_4().children([
+        settings_section("截图行为", behavior_rows),
+        settings_section(
+            "快捷键",
+            vec![setting_row(
+                "截图热键",
+                "用于启动区域截图",
+                hotkey_input(view, cx, disabled, window),
+            )],
+        ),
+    ])
 }
-
 fn toggle<T>(
     cx: &mut Context<SettingsView>,
     view: &mut SettingsView,
@@ -1327,6 +1807,7 @@ fn toggle<T>(
 where
     T: Fn(bool, &mut SettingsView, &mut Context<SettingsView>) + 'static,
 {
+    let animation_id = id;
     let id: gpui::ElementId = id.into();
     let focus = view.focus_handle(FocusKey::Control(view.page, control_index), cx);
     let track = if enabled {
@@ -1334,16 +1815,22 @@ where
     } else {
         colors::TRACK
     };
-    let knob_x = if enabled { px(22.) } else { px(4.) };
+    let border = if enabled {
+        colors::ACCENT
+    } else {
+        colors::HAIRLINE
+    };
     let click_edit = std::rc::Rc::new(edit);
     let key_edit = click_edit.clone();
     div()
         .id(id)
-        .w(px(42.))
+        .w(px(40.))
         .h(px(24.))
         .flex_shrink_0()
         .rounded_full()
         .relative()
+        .border_1()
+        .border_color(rgb(border.to_rgb_u32()))
         .cursor_pointer()
         .track_focus(&focus)
         .tab_stop(!disabled)
@@ -1372,12 +1859,22 @@ where
         .child(
             div()
                 .absolute()
-                .left(knob_x)
-                .top(px(3.))
+                .top(px(2.))
                 .w(px(18.))
                 .h(px(18.))
                 .rounded_full()
-                .bg(rgb(colors::TEXT.to_rgb_u32())),
+                .bg(rgb(0xFF_FF_FF))
+                .with_animation(
+                    (
+                        gpui::ElementId::from((animation_id.0, animation_id.1)),
+                        if enabled { "on" } else { "off" },
+                    ),
+                    ui_kit::toggle_animation(),
+                    move |knob, delta| {
+                        let progress = if enabled { delta } else { 1.0 - delta };
+                        knob.left(px(3.0 + progress * 16.0))
+                    },
+                ),
         )
 }
 
@@ -1401,25 +1898,37 @@ where
         .unwrap_or(0);
     let next = options[(index + 1) % options.len()].1;
     let previous = options[(index + options.len() - 1) % options.len()].1;
+    let control = (view.page, control_index);
     let id: gpui::ElementId = id.to_owned().into();
     let label: SharedString = label.to_owned().into();
     let focus = view.focus_handle(FocusKey::Control(view.page, control_index), cx);
+    let popup_focus = view.focus_handle(FocusKey::ChoicePopup(view.page, control_index), cx);
     let click_edit = std::rc::Rc::new(edit);
     let key_edit = click_edit.clone();
+    let focus_for_click = focus.clone();
+    let popup_focus_for_click = popup_focus.clone();
+    let popup_focus_for_key = popup_focus.clone();
     let mut button = div()
         .id(id)
-        .w(px(180.))
+        .relative()
+        .w(px(200.))
         .max_w_full()
         .flex_shrink_0()
-        .h_9()
+        .h(px(36.))
         .px_3()
         .flex()
         .items_center()
         .justify_between()
         .gap_3()
         .rounded(px(layout::RADIUS_SMALL))
+        .border_1()
+        .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
         .bg(rgb(colors::FIELD.to_rgb_u32()))
+        .text_size(px(typography::SETTINGS_BODY_SIZE))
+        .line_height(px(typography::SETTINGS_BODY_LINE))
+        .text_color(rgb(colors::TEXT.to_rgb_u32()))
         .cursor_pointer()
+        .hover(|style| style.bg(rgb(colors::FIELD_HOVER.to_rgb_u32())))
         .track_focus(&focus)
         .tab_stop(!disabled)
         .focus(|style| {
@@ -1428,36 +1937,218 @@ where
                 .border_color(rgb(colors::ACCENT.to_rgb_u32()))
         })
         .when(disabled, |this| this.opacity(0.55).cursor_default())
-        .child(div().text_sm().child(label))
         .child(
             div()
-                .text_xs()
-                .text_color(rgb(colors::MUTED.to_rgb_u32()))
-                .child("▾"),
-        );
+                .min_w_0()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label),
+        )
+        .child(ui_kit::icon(
+            ui_kit::icons::CHEVRON_DOWN,
+            14.,
+            rgb(colors::MUTED.to_rgb_u32()),
+        ));
     if !disabled {
         button = button
             .on_click(cx.listener(move |view, _, window, cx| {
-                window.focus(&focus, cx);
-                click_edit(next, view, cx);
+                if view
+                    .choice_popup
+                    .is_some_and(|popup| popup.control == control)
+                {
+                    view.choice_popup = None;
+                    window.focus(&focus_for_click, cx);
+                } else {
+                    view.choice_popup = Some(ChoicePopupState {
+                        control,
+                        active: index,
+                    });
+                    window.focus(&popup_focus_for_click, cx);
+                }
+                cx.notify();
             }))
             .on_key_down(
                 cx.listener(move |view, event: &gpui::KeyDownEvent, window, cx| {
-                    let value = match event.keystroke.key.as_str() {
-                        "enter" | "space" => next,
-                        "left" | "up" => previous,
-                        "right" | "down" => next,
-                        _ => return,
-                    };
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    key_edit(value, view, cx);
+                    match event.keystroke.key.as_str() {
+                        "enter" | "space" => {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            view.choice_popup = Some(ChoicePopupState {
+                                control,
+                                active: index,
+                            });
+                            window.focus(&popup_focus_for_key, cx);
+                            cx.notify();
+                        }
+                        "left" | "up" | "right" | "down" => {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            let value = if matches!(event.keystroke.key.as_str(), "left" | "up") {
+                                previous
+                            } else {
+                                next
+                            };
+                            key_edit(value, view, cx);
+                        }
+                        _ => {}
+                    }
                 }),
             );
     }
+
+    let popup_open = view
+        .choice_popup
+        .is_some_and(|popup| popup.control == control);
+    if popup_open {
+        let active = view
+            .choice_popup
+            .map(|popup| popup.active)
+            .unwrap_or(index)
+            .min(options.len() - 1);
+        let popup_edit = click_edit.clone();
+        let key_popup_edit = click_edit.clone();
+        let key_options = options.clone();
+        let focus_for_popup_key = focus.clone();
+        let popup =
+            div()
+                .id((
+                    "settings-choice-popup",
+                    view.page.index() * 100 + control_index,
+                ))
+                .w(px(200.))
+                .p_1()
+                .flex_col()
+                .rounded(px(layout::RADIUS_SMALL))
+                .border_1()
+                .border_color(rgb(colors::HAIRLINE_STRONG.to_rgb_u32()))
+                .bg(rgb(colors::CARD.to_rgb_u32()))
+                .shadow_lg()
+                .text_size(px(typography::SETTINGS_BODY_SIZE))
+                .line_height(px(typography::SETTINGS_BODY_LINE))
+                .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                .track_focus(&popup_focus)
+                .tab_stop(true)
+                .focus(|style| {
+                    style
+                        .border_1()
+                        .border_color(rgb(colors::ACCENT.to_rgb_u32()))
+                })
+                .on_mouse_down_out(cx.listener(|view, _, _, cx| {
+                    if view.choice_popup.take().is_some() {
+                        cx.notify();
+                    }
+                }))
+                .on_key_down(
+                    cx.listener(move |view, event: &gpui::KeyDownEvent, window, cx| {
+                        match event.keystroke.key.as_str() {
+                            "up" | "down" => {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                if let Some(popup) = view.choice_popup.as_mut() {
+                                    let count = key_options.len() as isize;
+                                    let delta = if event.keystroke.key == "up" { -1 } else { 1 };
+                                    popup.active =
+                                        (popup.active as isize + delta).rem_euclid(count) as usize;
+                                    cx.notify();
+                                }
+                            }
+                            "enter" | "space" => {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                let selected = view
+                                    .choice_popup
+                                    .map(|popup| popup.active)
+                                    .unwrap_or(0)
+                                    .min(key_options.len() - 1);
+                                view.choice_popup = None;
+                                window.focus(&focus_for_popup_key, cx);
+                                key_popup_edit(key_options[selected].1, view, cx);
+                            }
+                            "escape" => {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                view.choice_popup = None;
+                                window.focus(&focus_for_popup_key, cx);
+                                cx.notify();
+                            }
+                            "tab" => {
+                                view.choice_popup = None;
+                                cx.notify();
+                            }
+                            _ => {}
+                        }
+                    }),
+                )
+                .children(options.iter().enumerate().map(
+                    |(option_index, (option_label, value))| {
+                        let selected = *value == current;
+                        let focused = option_index == active;
+                        let option_control = control;
+                        let option_focus = focus.clone();
+                        let option_edit = popup_edit.clone();
+                        let option_value = *value;
+                        div()
+                            .id((
+                                "settings-choice-option",
+                                view.page.index() * 1000 + control_index * 20 + option_index,
+                            ))
+                            .h(px(36.))
+                            .px_3()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .when(selected, |this| {
+                                this.bg(rgb(colors::ACCENT_SOFT.to_rgb_u32()))
+                                    .text_color(rgb(colors::ACCENT_TEXT.to_rgb_u32()))
+                            })
+                            .when(!selected && focused, |this| {
+                                this.bg(rgb(colors::HOVER.to_rgb_u32()))
+                            })
+                            .on_hover(cx.listener(move |view, hovered, _, cx| {
+                                if *hovered
+                                    && view.choice_popup.is_some_and(|popup| {
+                                        popup.control == option_control
+                                            && popup.active != option_index
+                                    })
+                                {
+                                    if let Some(popup) = view.choice_popup.as_mut() {
+                                        popup.active = option_index;
+                                    }
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.choice_popup = None;
+                                window.focus(&option_focus, cx);
+                                option_edit(option_value, view, cx);
+                            }))
+                            .child(*option_label)
+                            .when(selected, |this| {
+                                this.child(ui_kit::icon(
+                                    ui_kit::icons::CHECK,
+                                    14.,
+                                    rgb(colors::ACCENT_TEXT.to_rgb_u32()),
+                                ))
+                            })
+                    },
+                ));
+        button = button.child(
+            deferred(
+                anchored()
+                    .anchor(Anchor::TopLeft)
+                    .position_mode(AnchoredPositionMode::Local)
+                    .snap_to_window_with_margin(px(8.))
+                    .offset(point(px(0.), px(42.)))
+                    .child(popup),
+            )
+            .with_priority(1),
+        );
+    }
     button
 }
-
 fn number_stepper<T>(
     cx: &mut Context<SettingsView>,
     view: &mut SettingsView,
@@ -1479,12 +2170,18 @@ where
     let plus_focus = view.focus_handle(FocusKey::Control(view.page, control_index + 1), cx);
     let mut minus = div()
         .id(decrement_id)
-        .w_8()
-        .h_8()
+        .w(px(32.))
+        .h(px(32.))
         .flex()
         .items_center()
         .justify_center()
+        .border_1()
+        .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+        .text_size(px(18.))
+        .line_height(px(20.))
+        .text_color(rgb(colors::TEXT.to_rgb_u32()))
         .cursor_pointer()
+        .hover(|style| style.bg(rgb(colors::FIELD_HOVER.to_rgb_u32())))
         .rounded(px(layout::RADIUS_SMALL))
         .bg(rgb(colors::FIELD.to_rgb_u32()))
         .track_focus(&minus_focus)
@@ -1498,12 +2195,18 @@ where
         .child("−");
     let mut plus = div()
         .id(increment_id)
-        .w_8()
-        .h_8()
+        .w(px(32.))
+        .h(px(32.))
         .flex()
         .items_center()
         .justify_center()
+        .border_1()
+        .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+        .text_size(px(18.))
+        .line_height(px(20.))
+        .text_color(rgb(colors::TEXT.to_rgb_u32()))
         .cursor_pointer()
+        .hover(|style| style.bg(rgb(colors::FIELD_HOVER.to_rgb_u32())))
         .rounded(px(layout::RADIUS_SMALL))
         .bg(rgb(colors::FIELD.to_rgb_u32()))
         .track_focus(&plus_focus)
@@ -1577,7 +2280,6 @@ where
     }
     div()
         .flex()
-        .flex_wrap()
         .items_center()
         .justify_end()
         .gap_2()
@@ -1585,7 +2287,9 @@ where
         .child(minus)
         .child(
             div()
-                .w_16()
+                .w(px(64.))
+                .text_size(px(typography::SETTINGS_BODY_SIZE))
+                .line_height(px(typography::SETTINGS_BODY_LINE))
                 .text_center()
                 .font(typography::font_for_family(
                     "Consolas",
@@ -1594,14 +2298,6 @@ where
                 .child(value.to_string()),
         )
         .child(plus)
-        .child(
-            div()
-                .w_full()
-                .text_right()
-                .text_xs()
-                .text_color(rgb(colors::MUTED.to_rgb_u32()))
-                .child(format!("{min}–{max} · ±10 / Shift ±100")),
-        )
 }
 
 fn numeric_step(shift: bool) -> u32 {
@@ -1630,59 +2326,58 @@ fn hotkey_input(
         has_error: view.hotkey_error.is_some(),
         focus: view.hotkey_focus.clone(),
     };
-    let mut field = div()
-        .w(px(240.))
+    div()
+        .w(px(260.))
         .max_w_full()
         .flex_shrink_0()
-        .flex_col()
-        .gap_1()
-        .child(input);
-    if let Some(error) = &view.hotkey_error {
-        field = field.child(
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(input)
+        .child(
             div()
-                .w_full()
-                .text_xs()
-                .text_color(rgb(ERROR_TEXT))
-                .child(error.clone()),
-        );
-    }
-    field.child(
-        div()
-            .id(("settings-hotkey-reset", view.page.index()))
-            .px_2()
-            .py_1()
-            .self_end()
-            .rounded(px(layout::RADIUS_SMALL))
-            .border_1()
-            .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-            .text_xs()
-            .text_color(rgb(colors::TEXT.to_rgb_u32()))
-            .cursor_pointer()
-            .track_focus(&reset_focus)
-            .tab_stop(!disabled)
-            .focus(|style| {
-                style
-                    .border_1()
-                    .border_color(rgb(colors::ACCENT.to_rgb_u32()))
-            })
-            .when(disabled, |this| this.opacity(0.55).cursor_default())
-            .on_click(cx.listener(move |view, _, window, cx| {
-                if !disabled {
-                    window.focus(&reset_focus, cx);
-                    view.restore_default_hotkey(cx);
-                }
-            }))
-            .on_key_down(
-                cx.listener(move |view, event: &gpui::KeyDownEvent, window, cx| {
-                    if !disabled && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        window.prevent_default();
-                        cx.stop_propagation();
+                .id(("settings-hotkey-reset", view.page.index()))
+                .w(px(32.))
+                .h(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(layout::RADIUS_SMALL))
+                .border_1()
+                .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                .bg(rgb(colors::FIELD.to_rgb_u32()))
+                .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(colors::FIELD_HOVER.to_rgb_u32())))
+                .track_focus(&reset_focus)
+                .tab_stop(!disabled)
+                .focus(|style| {
+                    style
+                        .border_1()
+                        .border_color(rgb(colors::ACCENT.to_rgb_u32()))
+                })
+                .when(disabled, |this| this.opacity(0.55).cursor_default())
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    if !disabled {
+                        window.focus(&reset_focus, cx);
                         view.restore_default_hotkey(cx);
                     }
-                }),
-            )
-            .child("恢复默认"),
-    )
+                }))
+                .on_key_down(
+                    cx.listener(move |view, event: &gpui::KeyDownEvent, window, cx| {
+                        if !disabled && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            view.restore_default_hotkey(cx);
+                        }
+                    }),
+                )
+                .child(ui_kit::icon(
+                    ui_kit::icons::REFRESH,
+                    14.,
+                    rgb(colors::MUTED.to_rgb_u32()),
+                )),
+        )
 }
 
 fn field_for_page(page: SettingsPage) -> Option<InputField> {
@@ -2507,6 +3202,35 @@ mod tests {
         assert!(should_defer_key_to_composition(true, "escape"));
         assert!(!should_defer_key_to_composition(true, "backspace"));
         assert!(!should_defer_key_to_composition(false, "enter"));
+    }
+
+    #[test]
+    fn every_settings_page_keeps_its_control_count() {
+        for (page, expected) in [
+            (SettingsPage::General, 5),
+            (SettingsPage::Clipboard, 12),
+            (SettingsPage::Search, 4),
+            (SettingsPage::Capture, 5),
+        ] {
+            let actual: usize = page_sections(page).iter().map(|section| section.rows).sum();
+            assert_eq!(actual, expected, "{page:?}");
+            assert!(!page_description(page).is_empty(), "{page:?}");
+            for section in page_sections(page) {
+                assert!(!section.title.is_empty(), "{page:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn clipboard_page_scroll_reaches_the_last_control_at_default_height() {
+        let viewport = estimated_page_viewport_height(layout::SETTINGS_DEFAULT_HEIGHT, 0);
+        let content = page_content_height(SettingsPage::Clipboard);
+        assert!(content > viewport);
+        let max_scroll = clamped_page_scroll(f32::MAX, content, viewport);
+        assert!(max_scroll > 0.0);
+        assert_eq!(max_scroll + viewport, content);
+        assert_eq!(clamped_page_scroll(-100.0, content, viewport), 0.0);
+        assert_eq!(clamped_page_scroll(20.0, viewport, viewport), 0.0);
     }
 
     #[test]

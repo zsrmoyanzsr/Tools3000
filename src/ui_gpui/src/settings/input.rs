@@ -2,13 +2,14 @@ use std::ops::Range;
 
 use gpui::{
     div, fill, point, prelude::FluentBuilder, px, rgb, rgba, App, Bounds, Element, ElementId,
-    EntityInputHandler, InteractiveElement, LayoutId, Pixels, ShapedLine, Styled, TextAlign,
-    TextRun, UnderlineStyle, Window,
+    EntityInputHandler, InteractiveElement, LayoutId, ParentElement, Pixels, ShapedLine, Styled,
+    TextAlign, TextRun, UnderlineStyle, Window,
 };
 
-use super::window::{SettingsView, DANGER_TEXT, INPUT_PADDING};
+use super::window::{SettingsView, HOTKEY_TEXT_INSET, INPUT_PADDING};
 use crate::settings_model::SettingsPage;
 use crate::theme::{colors, layout, typography};
+use crate::ui_kit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum InputField {
@@ -48,21 +49,24 @@ impl Element for HotkeyInput {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut field = div()
             .w_full()
-            .h_9()
+            .h(px(36.))
             .px_3()
+            .relative()
             .flex()
             .items_center()
             .overflow_hidden()
             .rounded(px(layout::RADIUS_SMALL))
             .border_1()
             .border_color(rgb(if self.has_error {
-                DANGER_TEXT
+                colors::DANGER_TEXT.to_rgb_u32()
             } else {
                 colors::HAIRLINE.to_rgb_u32()
             }))
             .bg(rgb(colors::FIELD.to_rgb_u32()))
             .text_color(rgb(colors::TEXT.to_rgb_u32()))
-            .text_sm()
+            .text_size(px(15.))
+            .line_height(px(20.))
+            .hover(|style| style.bg(rgb(colors::FIELD_HOVER.to_rgb_u32())))
             .track_focus(&self.focus)
             .tab_stop(!self.disabled)
             .focus(|style| {
@@ -93,22 +97,24 @@ impl Element for HotkeyInput {
                     .on_scroll(move |event: &gpui::ScrollEvent, _, cx| {
                         if let Some(view) = scroll_view.upgrade() {
                             let delta = match event.delta {
-                                gpui::ScrollDelta::Pixels(delta) => {
-                                    if delta.x == px(0.0) {
-                                        delta.y
-                                    } else {
-                                        delta.x
-                                    }
-                                }
-                                gpui::ScrollDelta::Lines(delta) => {
-                                    px(if delta.x == 0.0 { delta.y } else { delta.x } * 24.0)
-                                }
+                                gpui::ScrollDelta::Pixels(delta) => delta.x,
+                                gpui::ScrollDelta::Lines(delta) => px(delta.x * 24.0),
                             };
-                            let _ = view.update(cx, |view, cx| view.scroll_input(delta, cx));
+                            if delta != px(0.0) {
+                                cx.stop_propagation();
+                                let _ = view.update(cx, |view, cx| view.scroll_input(delta, cx));
+                            }
                         }
                     });
             }
         }
+        field = field.child(div().absolute().left(px(INPUT_PADDING)).top(px(10.)).child(
+            ui_kit::icon(
+                ui_kit::icons::KEYBOARD,
+                16.,
+                rgb(colors::MUTED.to_rgb_u32()),
+            ),
+        ));
         let (id, frame) =
             <gpui::Div as Element>::request_layout(&mut field, global_id, inspector_id, window, cx);
         (id, (field, frame))
@@ -141,9 +147,9 @@ impl Element for HotkeyInput {
         };
         let line = shape_input(window, &self.text, marked);
         let text_bounds = Bounds::new(
-            point(bounds.left() + px(INPUT_PADDING), bounds.top()),
+            point(bounds.left() + px(HOTKEY_TEXT_INSET), bounds.top()),
             gpui::size(
-                (bounds.size.width - px(INPUT_PADDING * 2.0)).max(px(1.0)),
+                (bounds.size.width - px(HOTKEY_TEXT_INSET + INPUT_PADDING)).max(px(1.0)),
                 bounds.size.height,
             ),
         );
@@ -180,9 +186,9 @@ impl Element for HotkeyInput {
         };
         let Some(line) = line.take() else { return };
         let text_bounds = Bounds::new(
-            point(bounds.left() + px(INPUT_PADDING), bounds.top()),
+            point(bounds.left() + px(HOTKEY_TEXT_INSET), bounds.top()),
             gpui::size(
-                (bounds.size.width - px(INPUT_PADDING * 2.0)).max(px(1.0)),
+                (bounds.size.width - px(HOTKEY_TEXT_INSET + INPUT_PADDING)).max(px(1.0)),
                 bounds.size.height,
             ),
         );
@@ -277,10 +283,7 @@ fn shape_input(window: &Window, text: &str, marked: Option<Range<usize>>) -> Sha
             })
         })
         .unwrap_or_else(|| vec![run]);
-    window.text_system().shape_line(
-        text.to_owned().into(),
-        px(typography::SETTINGS_BODY_SIZE),
-        &runs,
-        None,
-    )
+    window
+        .text_system()
+        .shape_line(text.to_owned().into(), px(15.), &runs, None)
 }
