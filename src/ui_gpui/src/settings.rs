@@ -1,17 +1,61 @@
-use gpui::AsyncApp;
+//! Lazy native GPUI settings window and host command routing.
+
+use std::cell::{Cell, RefCell};
+
+use gpui::{
+    px, size, AppContext, AsyncApp, Bounds, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions,
+};
+use serde_json::{json, Value};
 
 use crate::bridge::{Bridge, HostMessage};
+use crate::settings_model::SettingsPage;
+use crate::theme::layout;
+
+mod input;
+mod window;
 
 /// Capability bit enabled by the settings UI PR.
-pub(crate) const CAPABILITY: u32 = 0;
+pub(crate) const CAPABILITY: u32 = 1 << 2;
 
-/// Settings UI module skeleton. Window/entity creation belongs to the settings UI PR.
-pub(crate) fn handle_command(
-    message: &HostMessage,
-    _bridge: &Bridge,
-    _cx: &mut AsyncApp,
-) -> bool {
-    recognizes_command(&message.name)
+// GPUI entities and handles are confined to the UI thread. In particular, do
+// not replace this with a static Mutex/OnceLock containing a GPUI handle.
+thread_local! {
+    static SETTINGS_WINDOW: RefCell<Option<WindowHandle<window::SettingsView>>> = const { RefCell::new(None) };
+    static SETTINGS_OPENING: Cell<bool> = const { Cell::new(false) };
+    static SETTINGS_VISIBLE: Cell<bool> = const { Cell::new(false) };
+    static SETTINGS_PENDING_PAGE: std::cell::Cell<Option<SettingsPage>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn handle_command(message: &HostMessage, bridge: &Bridge, cx: &mut AsyncApp) -> bool {
+    match message.name.as_str() {
+        "settings.show" => show(bridge, cx, None, true),
+        "settings.hide" => hide(bridge, cx),
+        "settings.navigate" => show(
+            bridge,
+            cx,
+            page_from_navigation(message.params.get("page").and_then(Value::as_str)),
+            true,
+        ),
+        "appearance.changed" => {
+            // The current theme is deliberately dark. Acknowledge valid host
+            // appearance payloads without pretending to switch palettes yet.
+            SETTINGS_WINDOW.with(|slot| {
+                if let Some(handle) = *slot.borrow() {
+                    if let Ok(()) = handle.update(cx, |view, _, cx| {
+                        view.set_appearance(message.params.get("appearance"));
+                        cx.notify();
+                    }) {
+                        return;
+                    }
+                    slot.borrow_mut().take();
+                }
+            });
+            ()
+        }
+        _ => return false,
+    }
+    true
 }
 
 pub(crate) fn recognizes_command(name: &str) -> bool {
@@ -19,6 +63,142 @@ pub(crate) fn recognizes_command(name: &str) -> bool {
         name,
         "settings.show" | "settings.hide" | "settings.navigate" | "appearance.changed"
     )
+}
+
+fn show(bridge: &Bridge, cx: &mut AsyncApp, page: Option<SettingsPage>, reload: bool) {
+    SETTINGS_VISIBLE.with(|visible| visible.set(true));
+    SETTINGS_WINDOW.with(|slot| {
+        if let Some(handle) = *slot.borrow() {
+            let result = handle.update(cx, |view, window, cx| {
+                if let Some(page) = page {
+                    view.navigate_to(page, cx);
+                }
+                crate::window_shell::show_window(window);
+                window.activate_window();
+                emit_visibility(bridge, true);
+                if reload {
+                    view.load(bridge, cx);
+                }
+                cx.notify();
+            });
+            if result.is_ok() {
+                return;
+            }
+            // A closed handle must not permanently suppress future settings.
+            slot.borrow_mut().take();
+        }
+        if SETTINGS_OPENING.with(|opening| opening.replace(true)) {
+            if let Some(page) = page {
+                SETTINGS_PENDING_PAGE.with(|pending| pending.set(Some(page)));
+            }
+            return;
+        }
+
+        let window_size = size(
+            px(layout::SETTINGS_DEFAULT_WIDTH),
+            px(layout::SETTINGS_DEFAULT_HEIGHT),
+        );
+        let bounds = cx.update(|cx| Bounds::centered(None, window_size, cx));
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Tools3000 设置".into()),
+                ..Default::default()
+            }),
+            kind: WindowKind::Normal,
+            window_min_size: Some(size(px(720.), px(540.))),
+            ..Default::default()
+        };
+        let initial_page = page.unwrap_or(SettingsPage::General);
+        let owned_bridge = bridge.clone();
+        let task = cx.open_window(options, move |window, cx| {
+            let view =
+                cx.new(|cx| window::SettingsView::new(initial_page, owned_bridge.clone(), cx));
+            let handle = window.window_handle();
+            window.on_window_should_close(cx, {
+                let bridge = owned_bridge.clone();
+                move |window, _cx| {
+                    SETTINGS_VISIBLE.with(|visible| visible.set(false));
+                    crate::window_shell::hide_window(window);
+                    emit_visibility(&bridge, false);
+                    if handle.downcast::<window::SettingsView>().is_none() {
+                        return true;
+                    }
+                    false
+                }
+            });
+            view
+        });
+        cx.spawn({
+            let bridge = bridge.clone();
+            async move |cx| {
+                let Ok(handle) = task.await else {
+                    SETTINGS_OPENING.with(|opening| opening.set(false));
+                    return;
+                };
+                SETTINGS_WINDOW.with(|slot| *slot.borrow_mut() = Some(handle));
+                SETTINGS_OPENING.with(|opening| opening.set(false));
+                let visible = SETTINGS_VISIBLE.with(|visible| visible.get());
+                let pending_page = SETTINGS_PENDING_PAGE.with(|pending| pending.take());
+                let _ = handle.update(cx, |view, window, cx| {
+                    if let Some(page) = pending_page {
+                        view.navigate_to(page, cx);
+                    }
+                    if visible {
+                        crate::window_shell::show_window(window);
+                    } else {
+                        crate::window_shell::hide_window(window);
+                    }
+                    view.load(&bridge, cx);
+                    cx.notify();
+                });
+                emit_visibility(&bridge, visible);
+            }
+        })
+        .detach();
+    });
+}
+
+fn hide(bridge: &Bridge, cx: &mut AsyncApp) {
+    SETTINGS_VISIBLE.with(|visible| visible.set(false));
+    SETTINGS_WINDOW.with(|slot| {
+        if let Some(handle) = *slot.borrow() {
+            if handle
+                .update(cx, |_, window, cx| {
+                    crate::window_shell::hide_window(window);
+                    cx.notify();
+                })
+                .is_err()
+            {
+                slot.borrow_mut().take();
+                return;
+            }
+        }
+        emit_visibility(bridge, false);
+    });
+}
+
+fn emit_visibility(bridge: &Bridge, visible: bool) {
+    let _ = bridge.emit_event(
+        "window.visibility",
+        json!({"kind": 2, "windowId": "settings", "visible": visible}),
+    );
+}
+
+fn page_from_navigation(value: Option<&str>) -> Option<SettingsPage> {
+    let value = value?.to_ascii_lowercase();
+    Some(if value.contains("clipboard") || value.contains("剪贴板") {
+        SettingsPage::Clipboard
+    } else if value.contains("search") || value.contains("搜索") {
+        SettingsPage::Search
+    } else if value.contains("capture") || value.contains("screenshot") || value.contains("截图")
+    {
+        SettingsPage::Capture
+    } else if value.contains("general") || value.contains("常规") {
+        SettingsPage::General
+    } else {
+        return None;
+    })
 }
 
 #[cfg(test)]
@@ -36,5 +216,29 @@ mod tests {
             assert!(recognizes_command(name));
         }
         assert!(!recognizes_command("clipboard.show"));
+    }
+
+    #[test]
+    fn advertises_settings_capability() {
+        assert_eq!(CAPABILITY, 1 << 2);
+    }
+
+    #[test]
+    fn navigation_accepts_keys_paths_and_chinese_labels() {
+        for (value, expected) in [
+            ("general", SettingsPage::General),
+            ("/settings/clipboard", SettingsPage::Clipboard),
+            ("search", SettingsPage::Search),
+            ("/capture", SettingsPage::Capture),
+            ("/screenshot", SettingsPage::Capture),
+            ("剪贴板", SettingsPage::Clipboard),
+            ("搜索", SettingsPage::Search),
+            ("截图", SettingsPage::Capture),
+            ("常规", SettingsPage::General),
+        ] {
+            assert_eq!(page_from_navigation(Some(value)), Some(expected));
+        }
+        assert_eq!(page_from_navigation(Some("unknown")), None);
+        assert_eq!(page_from_navigation(None), None);
     }
 }
