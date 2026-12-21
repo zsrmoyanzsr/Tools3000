@@ -74,6 +74,7 @@ fn show(bridge: &Bridge, cx: &mut AsyncApp, page: Option<SettingsPage>, reload: 
                 if let Some(page) = page {
                     view.navigate_to(page, cx);
                 }
+                view.mark_shown();
                 crate::window_shell::show_window(window);
                 window.activate_window();
                 emit_visibility(bridge, true);
@@ -148,6 +149,7 @@ fn show(bridge: &Bridge, cx: &mut AsyncApp, page: Option<SettingsPage>, reload: 
                     if let Some(page) = pending_page {
                         view.navigate_to(page, cx);
                     }
+                    view.mark_shown();
                     // Keep the first frame hidden until settings.get resolves
                     // and the saved DPI-aware placement has been applied.
                     if !visible {
@@ -189,7 +191,8 @@ pub(crate) fn show_loaded_window(bridge: &Bridge, cx: &mut AsyncApp) {
     SETTINGS_WINDOW.with(|slot| {
         if let Some(handle) = *slot.borrow() {
             if handle
-                .update(cx, |_, window, cx| {
+                .update(cx, |view, window, cx| {
+                    view.mark_shown();
                     crate::window_shell::show_window(window);
                     cx.notify();
                 })
