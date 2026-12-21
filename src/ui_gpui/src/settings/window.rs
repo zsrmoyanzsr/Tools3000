@@ -91,7 +91,7 @@ impl SettingsView {
                     .recv()
                     .await
                     .map_err(|_| "设置请求已中断".to_owned())?;
-                parse_settings_response(&response.body)
+                parse_settings_response_with_status(response.status, &response.body)
             }
             .await;
             let _ = view.update(cx, |view, cx| {
@@ -139,6 +139,7 @@ impl SettingsView {
         self.error = None;
         let bridge = self.bridge.clone();
         let page = self.page;
+        let generation = self.load_generation;
         cx.spawn(async move |view, cx| {
             let result = async {
                 for call in calls {
@@ -152,42 +153,41 @@ impl SettingsView {
                         .recv()
                         .await
                         .map_err(|_| "保存设置时连接中断".to_owned())?;
-                    check_patch_response(&response.body)?;
+                    check_patch_response(response.status, &response.body)?;
                 }
                 Ok::<_, String>(())
             }
             .await;
+            let (result, refreshed) = match result {
+                Ok(()) => (Ok(()), None),
+                Err(error) => {
+                    let refreshed = async {
+                        let (_, receiver) = bridge
+                            .request("settings.get", json!({}))
+                            .map_err(|_| "宿主未连接".to_owned())?;
+                        let response = receiver
+                            .recv()
+                            .await
+                            .map_err(|_| "设置请求已中断".to_owned())?;
+                        parse_settings_response_with_status(response.status, &response.body)
+                    }
+                    .await;
+                    (Err(error), Some(refreshed))
+                }
+            };
             let _ = view.update(cx, |view, cx| {
                 view.saving = false;
-                match result {
-                    Ok(()) => {
-                        // Controls are disabled during save, so no newer draft can
-                        // be acknowledged accidentally by this request batch.
-                        if let Some(before) = &mut view.before {
-                            match page {
-                                SettingsPage::General => {
-                                    before.general = view.draft.general.clone()
-                                }
-                                SettingsPage::Clipboard => {
-                                    before.clipboard = view.draft.clipboard.clone();
-                                    before.hotkeys.toggle_clipboard =
-                                        view.draft.hotkeys.toggle_clipboard.clone();
-                                }
-                                SettingsPage::Search => {
-                                    before.search = view.draft.search.clone();
-                                    before.hotkeys.toggle_search =
-                                        view.draft.hotkeys.toggle_search.clone();
-                                }
-                                SettingsPage::Capture => {
-                                    before.capture = view.draft.capture.clone();
-                                    before.hotkeys.screenshot =
-                                        view.draft.hotkeys.screenshot.clone();
-                                }
-                            }
-                        }
-                    }
-                    Err(error) => view.error = Some(error),
+                if generation != view.load_generation {
+                    cx.notify();
+                    return;
                 }
+                let outcome =
+                    complete_save(page, &mut view.before, &mut view.draft, result, refreshed);
+                if outcome.draft_replaced {
+                    view.text = hotkey_for_page(view.page, &view.draft.hotkeys).to_owned();
+                    view.selection = 0..0;
+                }
+                view.error = outcome.error;
                 cx.notify();
             });
         })
@@ -1181,19 +1181,106 @@ fn parse_settings_response(body: &Value) -> Result<(SettingsState, Vec<String>),
     ))
 }
 
-fn check_patch_response(body: &Value) -> Result<(), String> {
-    if let Some(object) = body.as_object() {
-        if object.get("ok").and_then(Value::as_bool) == Some(false)
-            || object.get("success").and_then(Value::as_bool) == Some(false)
-        {
-            return Err(object
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("宿主拒绝设置更新")
-                .to_owned());
-        }
+fn parse_settings_response_with_status(
+    status: i32,
+    body: &Value,
+) -> Result<(SettingsState, Vec<String>), String> {
+    if let Some(error) = response_error(status, body, "宿主拒绝设置请求") {
+        return Err(error);
+    }
+    parse_settings_response(body)
+}
+
+fn check_patch_response(status: i32, body: &Value) -> Result<(), String> {
+    if let Some(error) = response_error(status, body, "宿主拒绝设置更新") {
+        return Err(error);
     }
     Ok(())
+}
+
+fn response_error(status: i32, body: &Value, rejection_message: &str) -> Option<String> {
+    let body_error = body
+        .as_object()
+        .and_then(|object| object.get("error"))
+        .and_then(Value::as_str)
+        .filter(|error| !error.is_empty())
+        .map(str::to_owned);
+    if status != 0 {
+        return Some(body_error.unwrap_or_else(|| format!("宿主请求失败（status {status}）")));
+    }
+    if body.as_object().is_some_and(|object| {
+        object.get("ok").and_then(Value::as_bool) == Some(false)
+            || object.get("success").and_then(Value::as_bool) == Some(false)
+    }) {
+        return Some(body_error.unwrap_or_else(|| rejection_message.to_owned()));
+    }
+    None
+}
+
+struct SaveOutcome {
+    error: Option<String>,
+    draft_replaced: bool,
+}
+
+fn complete_save(
+    page: SettingsPage,
+    before: &mut Option<SettingsState>,
+    draft: &mut SettingsState,
+    result: Result<(), String>,
+    refreshed: Option<Result<(SettingsState, Vec<String>), String>>,
+) -> SaveOutcome {
+    match result {
+        Ok(()) => {
+            // Controls are disabled during save, so no newer draft can be
+            // acknowledged accidentally by this request batch.
+            if let Some(before) = before {
+                match page {
+                    SettingsPage::General => before.general = draft.general.clone(),
+                    SettingsPage::Clipboard => {
+                        before.clipboard = draft.clipboard.clone();
+                        before.hotkeys.toggle_clipboard = draft.hotkeys.toggle_clipboard.clone();
+                    }
+                    SettingsPage::Search => {
+                        before.search = draft.search.clone();
+                        before.hotkeys.toggle_search = draft.hotkeys.toggle_search.clone();
+                    }
+                    SettingsPage::Capture => {
+                        before.capture = draft.capture.clone();
+                        before.hotkeys.screenshot = draft.hotkeys.screenshot.clone();
+                    }
+                }
+            }
+            SaveOutcome {
+                error: None,
+                draft_replaced: false,
+            }
+        }
+        Err(error) => match refreshed {
+            Some(Ok((state, warnings))) => {
+                let mut message = format!("{error}；已重新读取宿主设置以同步实际状态");
+                if let Some(warning) = validation_message(warnings) {
+                    message.push_str("；");
+                    message.push_str(&warning);
+                }
+                *before = Some(state.clone());
+                *draft = state;
+                SaveOutcome {
+                    error: Some(message),
+                    draft_replaced: true,
+                }
+            }
+            Some(Err(refresh_error)) => SaveOutcome {
+                error: Some(format!(
+                    "{error}；重新读取宿主设置失败：{refresh_error}。当前草稿未修改"
+                )),
+                draft_replaced: false,
+            },
+            None => SaveOutcome {
+                error: Some(error),
+                draft_replaced: false,
+            },
+        },
+    }
 }
 
 fn validation_message(errors: Vec<String>) -> Option<String> {
@@ -1362,6 +1449,83 @@ mod tests {
     fn invalid_response_is_a_readable_error() {
         assert!(parse_settings_response(&json!([])).is_err());
         assert!(parse_settings_response(&json!({"ok": false, "error": "denied"})).is_err());
+    }
+
+    #[test]
+    fn patch_response_rejects_nonzero_status() {
+        let error = check_patch_response(17, &json!({"success": true})).unwrap_err();
+        assert!(error.contains("17"), "{error}");
+        assert_eq!(
+            check_patch_response(17, &json!({"error": "host failure"})).unwrap_err(),
+            "host failure"
+        );
+    }
+
+    #[test]
+    fn patch_response_rejects_false_body_flags() {
+        assert_eq!(
+            check_patch_response(0, &json!({"success": false, "error": "denied"})).unwrap_err(),
+            "denied"
+        );
+        assert_eq!(
+            check_patch_response(0, &json!({"ok": false})).unwrap_err(),
+            "宿主拒绝设置更新"
+        );
+    }
+
+    #[test]
+    fn patch_response_accepts_success() {
+        assert!(check_patch_response(0, &json!({"ok": true, "success": true})).is_ok());
+        assert!(check_patch_response(0, &json!({})).is_ok());
+    }
+
+    #[test]
+    fn failed_batch_uses_authoritative_state_instead_of_acknowledging_draft() {
+        let before = SettingsState::default();
+        let mut draft = before.clone();
+        draft.clipboard.enabled = false;
+        draft.hotkeys.toggle_clipboard = "Ctrl+Shift+V".to_owned();
+        let calls = build_page_patch(SettingsPage::Clipboard, &before, &draft);
+        assert_eq!(calls.len(), 2);
+
+        let mut authoritative = before.clone();
+        authoritative.clipboard.enabled = false;
+        let mut saved_before = Some(before);
+        let outcome = complete_save(
+            SettingsPage::Clipboard,
+            &mut saved_before,
+            &mut draft,
+            Err("hotkey rebind failed".to_owned()),
+            Some(Ok((authoritative.clone(), Vec::new()))),
+        );
+
+        assert!(outcome.draft_replaced);
+        assert!(outcome.error.unwrap().contains("hotkey rebind failed"));
+        assert_eq!(saved_before, Some(authoritative.clone()));
+        assert_eq!(draft, authoritative.clone());
+        assert!(build_page_patch(SettingsPage::Clipboard, &authoritative, &draft).is_empty());
+    }
+
+    #[test]
+    fn failed_refresh_preserves_error_and_current_draft() {
+        let before = SettingsState::default();
+        let mut draft = before.clone();
+        draft.clipboard.enabled = false;
+        let mut saved_before = Some(before.clone());
+        let outcome = complete_save(
+            SettingsPage::Clipboard,
+            &mut saved_before,
+            &mut draft,
+            Err("update failed".to_owned()),
+            Some(Err("host disconnected".to_owned())),
+        );
+
+        assert!(!outcome.draft_replaced);
+        let error = outcome.error.unwrap();
+        assert!(error.contains("update failed"), "{error}");
+        assert!(error.contains("host disconnected"), "{error}");
+        assert_eq!(saved_before, Some(before));
+        assert!(!draft.clipboard.enabled);
     }
 
     #[test]
