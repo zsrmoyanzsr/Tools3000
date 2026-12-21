@@ -380,9 +380,62 @@ function Test-CMakeGpuiBuildIntegration {
     }
 }
 
+function Test-LinkSuppressionFlags {
+    # These flags can hide the duplicate Rust std symbols that the shared
+    # nightly toolchain is meant to prevent. Scan build paths, not documentation.
+    $files = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
+    $rootCmake = Join-Path $ProjectRoot "CMakeLists.txt"
+    if (Test-Path -LiteralPath $rootCmake -PathType Leaf) {
+        $files.Add((Get-Item -LiteralPath $rootCmake))
+    }
+    foreach ($relativeRoot in @("scripts", "tests")) {
+        $directory = Join-Path $ProjectRoot $relativeRoot
+        if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
+            continue
+        }
+        foreach ($file in Get-ChildItem -LiteralPath $directory -Recurse -File) {
+            $relative = Get-RelativePath $file.FullName
+            # The guard tests and their negative fixtures contain the forbidden
+            # tokens as data; the guard itself must not flag its rule definitions.
+            if ($relative -in @("scripts/verify-gpui-guards.ps1", "scripts/test-gpui-guards.ps1") -or
+                $relative.StartsWith("tests/fixtures/gpui-guards/", [System.StringComparison]::OrdinalIgnoreCase)) {
+                continue
+            }
+            $isCmake = $file.Name -eq "CMakeLists.txt"
+            if ($isCmake -or $file.Extension.ToLowerInvariant() -in $SourceExtensions -or
+                $file.Extension.ToLowerInvariant() -eq ".cmake") {
+                $files.Add($file)
+            }
+        }
+    }
+
+    $rules = @(
+        [pscustomobject]@{ Name = "link suppression"; Pattern = '(?i)/FORCE:MULTIPLE\b' },
+        [pscustomobject]@{ Name = "link suppression"; Pattern = '(?i)/NODEFAULTLIB\b' },
+        [pscustomobject]@{ Name = "link suppression"; Pattern = '(?i)--allow-multiple-definition\b' }
+    )
+    foreach ($file in $files) {
+        $lines = @(Get-Content -LiteralPath $file.FullName)
+        $extension = $file.Extension.ToLowerInvariant()
+        $isCmake = $file.Name -eq "CMakeLists.txt"
+        $hashComments = $isCmake -or $extension -in @(".ps1", ".cmd", ".bat", ".toml", ".yml", ".yaml")
+        $inBlockComment = $false
+        for ($index = 0; $index -lt $lines.Count; $index++) {
+            $codeLine = Remove-CommentsForScan $lines[$index] $extension $hashComments ([ref]$inBlockComment)
+            foreach ($rule in $rules) {
+                if ($codeLine -match $rule.Pattern) {
+                    Add-Violation "GPUI link" $file.FullName ($index + 1) $rule.Name $lines[$index]
+                }
+            }
+        }
+    }
+    Write-Host "[INFO] Scanned $($files.Count) GPUI build files for link suppression flags."
+}
+
 Test-SourceBoundaries
 Test-DeploymentBoundaries
 Test-CMakeGpuiBuildIntegration
+Test-LinkSuppressionFlags
 
 if ($Violations.Count -gt 0) {
     Write-Host "[FAIL] GPUI migration guard violations:" -ForegroundColor Red

@@ -87,6 +87,10 @@ pwsh -NoProfile -File ./scripts/verify-gpui-guards.ps1
 pwsh -NoProfile -File ./scripts/test-gpui-guards.ps1
 ```
 
+后续 CI 补充见 `handoff/24-gpui-cmake-link-ci.md`：禁止链接器掩盖重复 Rust std
+符号的选项，并让 GPUI CI 使用 nightly direct-rustc 极小静态库实际执行 CMake
+链接冒烟（只构建、不运行 exe）。该 fixture 不依赖 vcpkg 或完整产品 CMake 构建。
+
 ## 5. 验证结果与限制
 
 - 静态守卫：通过；7 个 fixture 全部通过。
