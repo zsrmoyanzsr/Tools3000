@@ -53,30 +53,24 @@ namespace {
 
 using json = nlohmann::json;
 constexpr size_t MaxBridgeMessageBytes = 1024 * 1024;
-constexpr size_t MaxFeedbackBridgeMessageBytes = 12 * 1024 * 1024;
+constexpr const char* kDroppedFeatureError = "feature disabled by GPUI migration policy";
 
-size_t resolveBridgeMessageSizeLimit(std::string_view messageJson) noexcept {
-    const std::string_view head = messageJson.substr(0, (messageJson.size() < 512u) ? messageJson.size() : 512u);
-    const size_t keyPos = head.find("\"method\"");
-    if (keyPos != std::string_view::npos) {
-        size_t pos = keyPos + 8;
-        while (pos < head.size() && (head[pos] == ' ' || head[pos] == '\t' || head[pos] == '\r' || head[pos] == '\n')) ++pos;
-        if (pos < head.size() && head[pos] == ':') {
-            ++pos;
-            while (pos < head.size() && (head[pos] == ' ' || head[pos] == '\t' || head[pos] == '\r' || head[pos] == '\n')) ++pos;
-            if (pos < head.size() && head[pos] == '"') {
-                ++pos;
-                const size_t endQuote = head.find('"', pos);
-                if (endQuote != std::string_view::npos) {
-                    const std::string_view method = head.substr(pos, endQuote - pos);
-                    if (method == "feedback.submit" || method == "feedback.preview") {
-                        return MaxFeedbackBridgeMessageBytes;
-                    }
-                }
-            }
-        }
+bool isDroppedIpcMethod(std::string_view method) {
+    std::string normalized(method);
+    std::transform(normalized.begin(), normalized.end(), normalized.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    for (const std::string_view prefix : {
+             "feedback.", "windowmanager.", "windowkit.", "textexpander.",
+             "keyboardremapper.", "remote.", "picasa.", "picasaviewer.",
+             "quicklook.", "quick_look.", "keycast.", "gesture.", "hotcorner.",
+             "filelocksmith.", "file_locksmith."}) {
+        if (normalized.starts_with(prefix)) return true;
     }
-    return MaxBridgeMessageBytes;
+    return normalized == "system.openfilelocksmith" ||
+           normalized == "system.browsefilelocksmithtarget" ||
+           normalized == "system.getshellmenuconfig" ||
+           normalized == "system.updateshellmenuconfig" ||
+           normalized == "search.quicklook";
 }
 
 int extractFallbackRequestId(std::string_view messageJson) noexcept {
@@ -1063,7 +1057,7 @@ size_t MessageBridge::unregisterHandlersByPrefix(const std::string& prefix) {
 std::string MessageBridge::handleMessage(const std::string& messageJson) {
     TraceId::Scope scope;
     int id = 0;
-    const size_t maxBytes = resolveBridgeMessageSizeLimit(messageJson);
+    const size_t maxBytes = MaxBridgeMessageBytes;
     if (messageJson.size() > maxBytes) {
         id = extractFallbackRequestId(messageJson);
         LOG_WARN("拒绝过大的 IPC 消息: {} bytes", messageJson.size());
@@ -1076,6 +1070,9 @@ std::string MessageBridge::handleMessage(const std::string& messageJson) {
         json params = (request.contains("params") && !request["params"].is_null()) ? request["params"] : json::object();
 
         LOG_DEBUG("收到前端消息: id={}, method={}", id, method);
+        if (isDroppedIpcMethod(method)) {
+            return bridgeErrorResponse(id, -32001, kDroppedFeatureError);
+        }
 
         std::shared_ptr<HandlerSlot> slot;
         {
@@ -1516,7 +1513,7 @@ void MessageBridge::markMethodAsync(const std::string& method) {
 void MessageBridge::handleMessageAsync(const std::string& messageJson, AsyncResponder responder) {
     if (!responder) return;
 
-    const size_t maxBytes = resolveBridgeMessageSizeLimit(messageJson);
+    const size_t maxBytes = MaxBridgeMessageBytes;
     if (messageJson.size() > maxBytes) {
         const int rejectedId = extractFallbackRequestId(messageJson);
         LOG_WARN("拒绝过大的异步 IPC 消息: {} bytes", messageJson.size());
@@ -1599,6 +1596,9 @@ bool MessageBridge::hasHandler(const std::string& method) const {
 }
 
 json MessageBridge::invokeHandler(const std::string& method, const json& params) {
+    if (isDroppedIpcMethod(method)) {
+        return {{"success", false}, {"disabled", true}, {"error", kDroppedFeatureError}};
+    }
     std::shared_ptr<HandlerSlot> slot;
     {
         std::shared_lock lock(m_mutex);
@@ -2324,12 +2324,7 @@ void MessageBridge::registerBuiltinHandlers() {
         existingIds.insert("spotlight");
 
         // 内置核心模块：远程协助增强 (remote_boost)
-        const auto remoteSettings = tools3000::core::RemoteMasterEngine::instance().getSettings();
-        const bool remoteEnabled = ConfigManager::instance().has("/plugins/remote_boost/enabled")
-            ? ConfigManager::instance().get<bool>("/plugins/remote_boost/enabled", remoteSettings.enabled)
-            : (ConfigManager::instance().has("/plugins/remote/enabled")
-                ? ConfigManager::instance().get<bool>("/plugins/remote/enabled", remoteSettings.enabled)
-                : remoteSettings.enabled);
+        const bool remoteEnabled = false;
         plugins.push_back({
             {"id", "remote_boost"},
             {"name", "远程协助增强"},
@@ -2343,16 +2338,13 @@ void MessageBridge::registerBuiltinHandlers() {
             {"active", remoteEnabled},
             {"restartRequired", false},
             {"state", remoteEnabled ? "running" : "disabled"},
-            {"error", ""},
+            {"error", kDroppedFeatureError},
             {"isExtension", false}
         });
         existingIds.insert("remote_boost");
 
         // 内置独立模块：Picasa 图片查看器 (Rust 复刻轻量版，默认关闭，开启自动关联全部支持图片格式)
-        reconcilePicasaViewerEnabledFromRegistry();
-        const auto picasaExePath = getPicasaViewerExePath();
-        const bool picasaInstalled = isSafePicasaViewerBinary(picasaExePath);
-        const bool picasaEnabled = picasaInstalled && getConfiguredPicasaViewerEnabled();
+        const bool picasaEnabled = false;
         plugins.push_back({
             {"id", "picasa_viewer"},
             {"name", "Picasa 图片查看器"},
@@ -2365,8 +2357,8 @@ void MessageBridge::registerBuiltinHandlers() {
             {"enabled", picasaEnabled},
             {"active", picasaEnabled},
             {"restartRequired", false},
-            {"state", !picasaInstalled ? "unavailable" : (picasaEnabled ? "running" : "disabled")},
-            {"error", picasaInstalled ? "" : "Tools3000_Picasa_Viewer.exe not found"},
+            {"state", "disabled"},
+            {"error", kDroppedFeatureError},
             {"isExtension", false}
         });
         existingIds.insert("picasa_viewer");
@@ -2394,9 +2386,7 @@ void MessageBridge::registerBuiltinHandlers() {
         existingIds.insert("clipboard");
 
         // 内置一级模块：系统级文本扩展器 (text_expander，默认开启，关闭时零钩子零内存)
-        const bool textExpanderEnabled = ConfigManager::instance().has("/plugins/text_expander/enabled")
-            ? ConfigManager::instance().get<bool>("/plugins/text_expander/enabled", true)
-            : ConfigManager::instance().get<bool>("/textExpander/enabled", true);
+        const bool textExpanderEnabled = false;
         plugins.push_back({
             {"id", "text_expander"},
             {"name", "Text Expander"},
@@ -2416,9 +2406,7 @@ void MessageBridge::registerBuiltinHandlers() {
         existingIds.insert("text_expander");
 
         // 内置零常驻模块：文件占用解锁 (file_locksmith，纯 HKCU 右键菜单 + 按需原生解锁窗口，0 后台常驻内存)
-        bool locksmithShiftOnly = false;
-        const bool locksmithEnabled =
-            FileLocksmithEngine::isExplorerContextMenuRegistered(&locksmithShiftOnly);
+        const bool locksmithEnabled = false;
         plugins.push_back({
             {"id", "file_locksmith"},
             {"name", "文件占用解锁"},
@@ -2438,9 +2426,7 @@ void MessageBridge::registerBuiltinHandlers() {
         existingIds.insert("file_locksmith");
 
         // 内置核心模块：空格快速预览 (quick_look，默认关闭，关闭后底层钩子 0ms 原生放行空格键，与第三方预览工具零冲突)
-        const bool quickLookEnabled = ConfigManager::instance().has("/plugins/quick_look/enabled")
-            ? ConfigManager::instance().get<bool>("/plugins/quick_look/enabled", false)
-            : ConfigManager::instance().get<bool>("/quicklook/enabled", false);
+        const bool quickLookEnabled = false;
         plugins.push_back({
             {"id", "quick_look"},
             {"name", "空格快速预览"},
@@ -2462,10 +2448,7 @@ void MessageBridge::registerBuiltinHandlers() {
         // 内置独立模块：纯 Rust 窗口管理套件 (window_manager，出厂默认关闭，0 进程 0 占用)
         // 注意：active 表示模块在本次运行中已启用并激活可进入设置配置；子进程是否按需拉起由
         // windowManager.getSettings().running 单独表达，避免总开关开启但子功能全关时隐藏设置页形成死锁。
-        const bool wkInstalled = WindowKitController::instance().isBinaryInstalled();
-        const bool wkEnabled = wkInstalled && (ConfigManager::instance().has("/plugins/window_manager/enabled")
-            ? ConfigManager::instance().get<bool>("/plugins/window_manager/enabled", false)
-            : ConfigManager::instance().get<bool>("/windowManager/enabled", false));
+        const bool wkEnabled = false;
         plugins.push_back({
             {"id", "window_manager"},
             {"name", "窗口管理"},
@@ -2478,16 +2461,14 @@ void MessageBridge::registerBuiltinHandlers() {
             {"enabled", wkEnabled},
             {"active", wkEnabled},
             {"restartRequired", false},
-            {"state", !wkInstalled ? "unavailable" : (wkEnabled ? "running" : "disabled")},
-            {"error", wkInstalled ? "" : "Tools3000_WindowKit.exe not found"},
+            {"state", "disabled"},
+            {"error", kDroppedFeatureError},
             {"isExtension", false}
         });
         existingIds.insert("window_manager");
 
         // 内置核心模块：统一键盘映射与分应用改键 (纯 Rust 零分配状态机，默认关闭 <1ns 短路)
-        const bool keyboardRemapperEnabled = ConfigManager::instance().has("/plugins/keyboard_remapper/enabled")
-            ? ConfigManager::instance().get<bool>("/plugins/keyboard_remapper/enabled", false)
-            : ConfigManager::instance().get<bool>("/keyboardRemapper/enabled", false);
+        const bool keyboardRemapperEnabled = false;
         plugins.push_back({
             {"id", "keyboard_remapper"},
             {"name", "键盘映射"},
@@ -2515,6 +2496,12 @@ void MessageBridge::registerBuiltinHandlers() {
         }
         const std::string id = params["id"].get<std::string>();
         const bool enabled = params["enabled"].get<bool>();
+        if (enabled && PluginManager::isDroppedPluginId(id)) {
+            return {
+                {"success", false}, {"disabled", true},
+                {"restartRequired", false}, {"error", kDroppedFeatureError}
+            };
+        }
 
         if (id == "spotlight") {
             ConfigManager::instance().set<bool>("/spotlight/enabled", enabled);

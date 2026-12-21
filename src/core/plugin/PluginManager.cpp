@@ -58,6 +58,7 @@ bool isHostSignedForElevatedPluginGate() noexcept {
 
 bool configuredEnabled(const std::string& id) {
     auto& config = ConfigManager::instance();
+    if (PluginManager::isDroppedPluginId(id)) return false;
     if (id == "dialogenhancer" || id == "dialog_enhancer") {
         if (config.has("/plugins/dialogenhancer/enabled")) return config.get<bool>("/plugins/dialogenhancer/enabled", true);
         if (config.has("/plugins/dialog_enhancer/enabled")) return config.get<bool>("/plugins/dialog_enhancer/enabled", true);
@@ -84,11 +85,6 @@ bool configuredEnabled(const std::string& id) {
     if (id == "file_locksmith" || id == "filelocksmith") {
         if (config.has("/plugins/file_locksmith/enabled")) return config.get<bool>("/plugins/file_locksmith/enabled", false);
         if (config.has("/general/shellMenuLocksmithEnabled")) return config.get<bool>("/general/shellMenuLocksmithEnabled", false);
-        return false;
-    }
-    if (id == "gesture") {
-        // 用户不要手势：即使配置被改成 true 也不加载 Plugin_Gesture。
-        (void)config;
         return false;
     }
     if (id == "search") {
@@ -131,6 +127,24 @@ bool configuredEnabled(const std::string& id) {
 PluginManager& PluginManager::instance() {
     static PluginManager inst;
     return inst;
+}
+
+std::string PluginManager::normalizePluginId(const std::string& id) {
+    std::string normalized;
+    normalized.reserve(id.size());
+    for (const unsigned char ch : id) {
+        if (std::isalnum(ch)) normalized.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return normalized;
+}
+
+bool PluginManager::isDroppedPluginId(const std::string& id) {
+    static const std::unordered_set<std::string> droppedIds = {
+        "gesture", "hotcorner", "keycast", "quicklook", "textexpander",
+        "keyboardremapper", "windowmanager", "windowkit", "filelocksmith",
+        "picasaviewer", "picasa", "remote", "remoteboost", "feedback"
+    };
+    return droppedIds.contains(normalizePluginId(id));
 }
 
 void PluginManager::reconcilePluginConfigs() {
@@ -282,10 +296,34 @@ void PluginManager::reconcilePluginConfigs() {
     patch["general"]["shellMenuLocksmithEnabled"] = fileLocksmithEnabled;
     patch["plugins"]["file_locksmith"]["enabled"] = fileLocksmithEnabled;
 
+    // 迁移级单一事实源：旧配置、缺失键或安装器默认值均不能授权舍去模块。
+    for (const char* id : {
+             "gesture", "hotcorner", "keycast", "quick_look", "text_expander",
+             "keyboard_remapper", "window_manager", "file_locksmith",
+             "picasa_viewer", "remote", "remote_boost", "feedback"}) {
+        patch["plugins"][id]["enabled"] = false;
+    }
+    patch["gesture"]["enabled"] = false;
+    patch["gesture"]["paused"] = false;
+    patch["hotcorner"]["enabled"] = false;
+    patch["keycast"]["enabled"] = false;
+    patch["general"]["keycastEnabled"] = false;
+    patch["quicklook"]["enabled"] = false;
+    patch["textExpander"]["enabled"] = false;
+    patch["keyboardRemapper"]["enabled"] = false;
+    patch["windowManager"]["enabled"] = false;
+    patch["picasa_viewer"]["enabled"] = false;
+    patch["remote_boost"]["enabled"] = false;
+
     cfg.mergePatch(patch, "/plugins");
 }
 
 bool PluginManager::loadPluginBinaryLocked(PluginInstance& inst) {
+    if (PluginManager::isDroppedPluginId(inst.id) ||
+        PluginManager::isDroppedPluginId(inst.manifest.id)) {
+        inst.error = "plugin disabled by GPUI migration policy";
+        return false;
+    }
     if (inst.plugin && inst.handle) {
         return true;
     }
@@ -528,6 +566,14 @@ bool PluginManager::loadPlugins(const std::filesystem::path& directory) {
         inst.manifest = std::move(manifestResult.manifest);
         inst.name = inst.manifest.name;
         inst.version = inst.manifest.version;
+        if (PluginManager::isDroppedPluginId(inst.manifest.id)) {
+            inst.configuredEnabled = false;
+            inst.enabledAtLaunch = false;
+            inst.error = "plugin disabled by GPUI migration policy";
+            LOG_INFO("舍去插件未加载: {} ({})", inst.id, inst.manifest.id);
+            m_plugins.push_back(std::move(inst));
+            continue;
+        }
         if (!pluginNames.insert(inst.name).second) {
             inst.error = "duplicate plugin name";
             LOG_ERROR("插件名称重复，已拒绝加载: {}", inst.name);
@@ -637,6 +683,11 @@ std::vector<PluginStatus> PluginManager::getPluginStatuses() const {
 
 bool PluginManager::setPluginEnabled(const std::string& id, bool enabled,
                                      bool& restartRequired, std::string& error) {
+    restartRequired = false;
+    if (enabled && PluginManager::isDroppedPluginId(id)) {
+        error = "plugin disabled by GPUI migration policy";
+        return false;
+    }
     std::unique_lock lock(m_mutex);
     if (m_shuttingDown) {
         error = "application is shutting down";
@@ -654,13 +705,6 @@ bool PluginManager::setPluginEnabled(const std::string& id, bool enabled,
         error = it->error;
         return false;
     }
-    if ((it->id == "gesture" || normalizedId == "gesture") && enabled) {
-        error = "gesture plugin is disabled";
-        enabled = false;
-        restartRequired = false;
-        return false;
-    }
-
     nlohmann::json patch = {{"plugins", {{it->id, {{"enabled", enabled}}}}}};
     if (it->id == "keycast") {
         patch["general"] = {{"keycastEnabled", enabled}};
@@ -802,6 +846,7 @@ bool PluginManager::setPluginEnabled(const std::string& id, bool enabled,
 }
 
 bool PluginManager::isEnabledAtLaunch(const std::string& id) const {
+    if (PluginManager::isDroppedPluginId(id)) return false;
     std::lock_guard lock(m_mutex);
     if (m_shuttingDown) return false;
     const auto it = std::find_if(m_plugins.begin(), m_plugins.end(), [&](const PluginInstance& item) {

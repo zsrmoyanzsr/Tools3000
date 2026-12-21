@@ -663,26 +663,11 @@ if ((Test-Path -LiteralPath (Join-Path $ScriptDir "ui\dist")) -and (Test-Path -L
     Copy-Item -Path (Join-Path $ScriptDir "ui\dist\*") -Destination $BuildUiSyncDir -Recurse -Force
 }
 
-$BuiltViewerExe = $ViewerBinCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-if (-not $BuiltViewerExe) {
-    throw "找不到编译后的 $ViewerExeName (架构: $Arch, 目标: $ViewerRustTarget)。请安装 Rust 工具链 (cargo) 后重试。"
-}
-Assert-PeMachineArchitecture -FilePath $BuiltViewerExe -ExpectedArch $Arch
-
 $BuiltCliExe = $CliBinCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $BuiltCliExe) {
     throw "找不到编译后的 $CliExeName (架构: $Arch, 目标: $ViewerRustTarget)。请安装 Rust 工具链 (cargo) 后重试。"
 }
 Assert-PeMachineArchitecture -FilePath $BuiltCliExe -ExpectedArch $Arch
-
-$BuiltWindowKitExe = $WindowKitBinCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-if (-not $BuiltWindowKitExe) {
-    throw "找不到编译后的 $WindowKitExeName (架构: $Arch, 目标: $ViewerRustTarget)。请安装 Rust 工具链 (cargo) 后重试。"
-}
-Assert-PeMachineArchitecture -FilePath $BuiltWindowKitExe -ExpectedArch $Arch
-if (Test-Path -LiteralPath $BuiltExeCheck) {
-    Copy-Item -LiteralPath $BuiltWindowKitExe -Destination (Join-Path (Split-Path -Parent $BuiltExeCheck) $WindowKitExeName) -Force
-}
 
 # ------------------------------------------------------------------------------
 # 4.5 运行单元测试与代码覆盖率防回退分析 (失败则中断流水线)
@@ -851,36 +836,31 @@ if (Test-Path $ExePath) {
     Copy-Item -LiteralPath $CoreDllPath -Destination (Join-Path $StagingDir "Tools3000Core.dll") -Force
     Write-Log "已复制核心动态库: Tools3000Core.dll"
     
-    # 复制插件目录 (严格仅复制 Plugin_*.dll 与 *.plugin.json，严禁复制 pdb 及未引用三方库)
+    # 仅部署 GPUI 迁移保留插件；舍去插件的源码/测试目标仍可单独构建。
     $PluginsDir = Join-Path $BuildDir "bin\plugins\$Configuration"
     if (Test-Path $PluginsDir) {
         $TargetPluginsDir = Join-Path $StagingDir "plugins"
         New-Item -ItemType Directory -Path $TargetPluginsDir -ErrorAction SilentlyContinue | Out-Null
+        $AllowedPluginNames = @(
+            "Plugin_Capture.dll", "Plugin_Capture.plugin.json",
+            "Plugin_Search.dll", "Plugin_Search.plugin.json",
+            "Plugin_DialogEnhancer.dll", "Plugin_DialogEnhancer.plugin.json"
+        )
         $PluginFiles = Get-ChildItem -Path $PluginsDir -File | Where-Object {
-            $_.Name -like "Plugin_*.dll" -or $_.Name -like "*.plugin.json"
+            $AllowedPluginNames -contains $_.Name
         }
         foreach ($pf in $PluginFiles) {
             Copy-Item $pf.FullName -Destination $TargetPluginsDir
         }
-        Write-Log "已复制纯净插件集合 (plugins/)，仅含 Plugin_*.dll 与 *.plugin.json"
+        Write-Log "已复制 GPUI 迁移插件 allowlist: Capture / Search / DialogEnhancer"
     } else {
         Write-Log "未找到插件构建目录: $PluginsDir" "WARN"
     }
-
-    $StagedViewerExe = Join-Path $StagingDir $ViewerExeName
-    Copy-Item -LiteralPath $BuiltViewerExe -Destination $StagedViewerExe -Force
-    Assert-PeMachineArchitecture -FilePath $StagedViewerExe -ExpectedArch $Arch
-    Write-Log "已复制并校验 Rust Picasa 图片查看器: $ViewerExeName"
 
     $StagedCliExe = Join-Path $StagingDir $CliExeName
     Copy-Item -LiteralPath $BuiltCliExe -Destination $StagedCliExe -Force
     Assert-PeMachineArchitecture -FilePath $StagedCliExe -ExpectedArch $Arch
     Write-Log "已复制并校验 Rust CLI / MCP 工具: $CliExeName"
-
-    $StagedWindowKitExe = Join-Path $StagingDir $WindowKitExeName
-    Copy-Item -LiteralPath $BuiltWindowKitExe -Destination $StagedWindowKitExe -Force
-    Assert-PeMachineArchitecture -FilePath $StagedWindowKitExe -ExpectedArch $Arch
-    Write-Log "已复制并校验 Rust 窗口管理引擎: $WindowKitExeName"
 
     # 基于全量自有 EXE + Core + Plugin_*.dll 的 PE 常规导入表与 /DELAYLOAD 延迟导入表递归可达闭包，
     # 100% 精准拉取生产真实依赖的第三方运行库（零漏缺、零死库冗余、同步加速签名/解压/安装）。
@@ -1013,22 +993,28 @@ if ($LASTEXITCODE -ne 0) { throw "第三方许可与 SBOM 生成失败" }
 
 $MainExeArtifact = "Tools3000.exe"
 $ServiceExeArtifact = "Tools3000_Service.exe"
-$ViewerExeArtifact = "Tools3000_Picasa_Viewer.exe"
-$WindowKitExeArtifact = "Tools3000_WindowKit.exe"
-
 $RequiredArtifacts = @(
-    $MainExeArtifact, $ServiceExeArtifact, $ViewerExeArtifact, $WindowKitExeArtifact, $CliExeName, "Tools3000Core.dll",
+    $MainExeArtifact, $ServiceExeArtifact, $CliExeName, "Tools3000Core.dll",
     "LICENSE", "LICENSE-EXCEPTION.md", "THIRD_PARTY_NOTICES.txt", "SBOM.spdx.json",
-    "ui\index.html", "plugins\Plugin_Gesture.dll", "plugins\Plugin_Capture.dll",
-    "plugins\Plugin_Keycast.dll", "plugins\Plugin_Search.dll",
+    "ui\index.html", "plugins\Plugin_Capture.dll", "plugins\Plugin_Search.dll",
     "plugins\Plugin_DialogEnhancer.dll",
-    "plugins\Plugin_Gesture.plugin.json", "plugins\Plugin_Capture.plugin.json",
-    "plugins\Plugin_Keycast.plugin.json", "plugins\Plugin_Search.plugin.json",
+    "plugins\Plugin_Capture.plugin.json", "plugins\Plugin_Search.plugin.json",
     "plugins\Plugin_DialogEnhancer.plugin.json"
 ) + $VcRuntimeNames
 foreach ($Artifact in $RequiredArtifacts) {
     if (-not (Test-Path (Join-Path $StagingDir $Artifact))) {
         throw "发布产物不完整，缺少: $Artifact"
+    }
+}
+
+$DroppedArtifacts = @(
+    "Tools3000_Picasa_Viewer.exe", "Tools3000_WindowKit.exe",
+    "plugins\Plugin_Gesture.dll", "plugins\Plugin_Gesture.plugin.json",
+    "plugins\Plugin_Keycast.dll", "plugins\Plugin_Keycast.plugin.json"
+)
+foreach ($Artifact in $DroppedArtifacts) {
+    if (Test-Path (Join-Path $StagingDir $Artifact)) {
+        throw "发布产物包含已舍去模块: $Artifact"
     }
 }
 
@@ -1066,8 +1052,6 @@ $SignSw = [System.Diagnostics.Stopwatch]::StartNew()
 $OwnedArtifacts = @(
     (Join-Path $StagingDir $MainExeArtifact),
     (Join-Path $StagingDir $ServiceExeArtifact),
-    (Join-Path $StagingDir $ViewerExeArtifact),
-    (Join-Path $StagingDir $WindowKitExeArtifact),
     (Join-Path $StagingDir $CliExeName),
     (Join-Path $StagingDir "Tools3000Core.dll")
 ) + @(Get-ChildItem -LiteralPath (Join-Path $StagingDir "plugins") -Filter "Plugin_*.dll" -File |
@@ -1155,6 +1139,13 @@ Record-PhaseTiming -PhaseName "Authenticode First-Pass Signing" -Seconds $SignSw
 # ------------------------------------------------------------------------------
 # 6. 优雅关闭及原子交换 (Atomic Swap)
 # ------------------------------------------------------------------------------
+if (Test-Path $DeployDir) {
+    foreach ($Artifact in $DroppedArtifacts) {
+        if (Test-Path (Join-Path $DeployDir $Artifact)) {
+            throw "现有部署目录仍包含已舍去产物，请先人工确认并清理: $Artifact"
+        }
+    }
+}
 Write-Log "开始执行原子目录交换..."
 
 # 快速停止可能正在运行的 Tools3000 进程（仅有可见主窗时才尝试 CloseMainWindow，无主窗后台服务直接释放锁）
@@ -1229,13 +1220,11 @@ if (Test-Path -LiteralPath $DeployPluginsDir) {
         ($_.Extension -ieq ".dll" -and $_.Name -notlike "Plugin_*.dll") -or $_.Extension -ieq ".pdb"
     } | Remove-Item -Force -ErrorAction SilentlyContinue
 }
-Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $ViewerExeArtifact) -ExpectedArch $Arch
 Assert-PeMachineArchitecture -FilePath (Join-Path $DeployDir $CliExeName) -ExpectedArch $Arch
 if ($RequireSigning -or $RequirePublicTrust) {
     & $SignScript -VerifyOnly -Required:$RequireSigning -RequirePublicTrust:$RequirePublicTrust -Paths @(
         (Join-Path $DeployDir $MainExeArtifact),
         (Join-Path $DeployDir $ServiceExeArtifact),
-        (Join-Path $DeployDir $ViewerExeArtifact),
         (Join-Path $DeployDir $CliExeName),
         (Join-Path $DeployDir "Tools3000Core.dll")
     )
@@ -1382,7 +1371,7 @@ if ((Test-Path -LiteralPath $MpCmdRun) -and $env:CI -ne 'true' -and $env:GITHUB_
     $AvGateDir = Join-Path ([System.IO.Path]::GetTempPath()) "tools3000_av_gate_$TraceID"
     New-Item -ItemType Directory -Path $AvGateDir -Force | Out-Null
     try {
-        foreach ($CoreBin in @("Tools3000.exe", "Tools3000_Service.exe", "Tools3000_Picasa_Viewer.exe", "Tools3000_WindowKit.exe", "Tools3000Core.dll")) {
+        foreach ($CoreBin in @("Tools3000.exe", "Tools3000_Service.exe", "Tools3000Core.dll")) {
             $SrcBin = Join-Path $DeployDir $CoreBin
             if (Test-Path -LiteralPath $SrcBin) {
                 Copy-Item -LiteralPath $SrcBin -Destination (Join-Path $AvGateDir $CoreBin) -Force
