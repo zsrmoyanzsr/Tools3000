@@ -35,6 +35,7 @@
 | [12-remaining-improvements.md](12-remaining-improvements.md) | 全软件剩余可完善项：尽快做 / 值得做 / 以后 / 不要做 |
 | [13-gpui-migration.md](13-gpui-migration.md) | 用户最新要求：日常界面改 Rust + GPUI。当前做到哪、卡在哪、下一步 |
 | [14-gpui-scope.md](14-gpui-scope.md) | 2026-12-21 晚范围决定：保留哪些、舍去哪些、Swarm 分工 |
+| [PR_WORKFLOW.md](PR_WORKFLOW.md) | 集成 fork/分支拓扑、API 推送脚本、PR 审查合并流程 |
 | [HANDOFF.md](HANDOFF.md) | 指向本索引的旧入口 |
 
 ## 当前正在跑什么
@@ -94,4 +95,5 @@ GPUI 草稿不要走上面的 cmake 路径。它在 `src\ui_gpui`，要用 `carg
 4. 不要为了“看看界面”去弹设置。用户要验证时再用托盘或热键。
 5. 不要提交 git。
 6. 用户最新要求是 Rust + GPUI，但当前日常入口仍是 Win32。冒烟窗编出来之前，不要把热键改去调空的 GPUI 接口。
+
 
