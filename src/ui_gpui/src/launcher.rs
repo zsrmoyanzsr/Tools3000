@@ -6,16 +6,17 @@
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb, rgba,
-    size, App, AsyncApp, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, FontWeight, GlobalElementId,
-    Hsla, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Point, Render,
-    ScrollDelta, ScrollEvent, ShapedLine, SharedString, Styled, TextAlign, TextInputAction,
-    TextInputConfiguration, TextRun, UTF16Selection, UnderlineStyle, Window, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions,
+    div, fill, img, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb, rgba,
+    size, AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, CursorStyle, Element,
+    ElementId, ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, FontWeight,
+    GlobalElementId, Hsla, Img, InteractiveElement, IntoElement, LayoutId, ObjectFit,
+    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, ShapedLine, SharedString,
+    Styled, StyledImage, TextAlign, TextInputAction, TextInputConfiguration, TextRun,
+    UTF16Selection, UnderlineStyle, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use serde_json::{json, Value};
 
@@ -211,6 +212,65 @@ fn input_scroll_offset(
 
 fn hover_moved_enough(origin: (i32, i32), current: (i32, i32), threshold: (i32, i32)) -> bool {
     (current.0 - origin.0).abs() > threshold.0 || (current.1 - origin.1).abs() > threshold.1
+}
+
+fn launcher_icon_fallback(icon_path: &str) -> &'static str {
+    if icon_path.is_empty() {
+        "◆"
+    } else {
+        "▣"
+    }
+}
+
+fn launcher_icon_placeholder(glyph: &'static str) -> AnyElement {
+    div().child(glyph).into_any_element()
+}
+
+/// Only hand local image files to GPUI. The host also supplies executable and
+/// shortcut paths as `iconPath`; those keep the textual placeholder because this
+/// crate must not execute them or synthesize an icon from their contents.
+fn launcher_icon_path(icon_path: &str) -> Option<PathBuf> {
+    let path = Path::new(icon_path);
+    if !path.is_absolute() {
+        return None;
+    }
+
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if !matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        ) {
+            return None;
+        }
+    }
+
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !Img::extensions().contains(&extension.as_str()) {
+        return None;
+    }
+
+    // GPUI owns asynchronous file reading and decoding. This metadata preflight
+    // rejects missing paths and non-regular files (including named pipes) before
+    // constructing an image element; no canonicalization or file content read is
+    // performed on the UI thread.
+    path.metadata().ok().filter(|metadata| metadata.is_file())?;
+    Some(path.to_path_buf())
+}
+
+fn launcher_icon(icon_path: &str) -> AnyElement {
+    let glyph = launcher_icon_fallback(icon_path);
+    match launcher_icon_path(icon_path) {
+        Some(path) => img(path)
+            .size(px(24.0))
+            .object_fit(ObjectFit::Contain)
+            .with_loading(move || launcher_icon_placeholder(glyph))
+            .with_fallback(move || launcher_icon_placeholder(glyph))
+            .into_any_element(),
+        None => launcher_icon_placeholder(glyph),
+    }
 }
 
 #[cfg(windows)]
@@ -1340,11 +1400,7 @@ impl Render for Launcher {
                                     colors::MUTED
                                 }
                                 .to_rgb_u32()))
-                                .child(if row.icon_path.is_empty() {
-                                    "◆"
-                                } else {
-                                    "▣"
-                                }),
+                                .child(launcher_icon(&row.icon_path)),
                         )
                         .child(
                             div()
@@ -1733,6 +1789,54 @@ mod tests {
         assert_eq!(launcher_height(1), 114.0);
         assert_eq!(launcher_height(8), 478.0);
         assert_eq!(launcher_height(80), 478.0);
+    }
+
+    #[test]
+    fn launcher_icon_keeps_placeholders_for_empty_or_relative_paths() {
+        assert_eq!(launcher_icon_fallback(""), "◆");
+        assert_eq!(launcher_icon_fallback("missing.png"), "▣");
+        assert_eq!(launcher_icon_path(""), None);
+        assert_eq!(launcher_icon_path("icons/app.png"), None);
+        assert_eq!(launcher_icon_path("./app.ico"), None);
+
+        let _ = launcher_icon("");
+        let _ = launcher_icon("icons/app.png");
+    }
+
+    #[test]
+    fn launcher_icon_path_requires_an_existing_local_regular_image_file() {
+        use std::fs;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "tools3000-launcher-icon-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+
+        let valid = directory.join("app.PNG");
+        fs::write(&valid, b"path decision does not decode image contents").unwrap();
+        assert_eq!(launcher_icon_path(valid.to_str().unwrap()), Some(valid));
+
+        assert_eq!(
+            launcher_icon_path(directory.join("missing.png").to_str().unwrap()),
+            None
+        );
+
+        let directory_icon = directory.join("directory.png");
+        fs::create_dir(&directory_icon).unwrap();
+        assert_eq!(launcher_icon_path(directory_icon.to_str().unwrap()), None);
+
+        let executable = directory.join("app.exe");
+        fs::write(&executable, b"not an image").unwrap();
+        assert_eq!(launcher_icon_path(executable.to_str().unwrap()), None);
+
+        #[cfg(windows)]
+        assert_eq!(launcher_icon_path(r"\\server\share\app.png"), None);
+
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
