@@ -1416,9 +1416,18 @@ struct LauncherInputElement {
     entity: gpui::WeakEntity<Launcher>,
 }
 
+struct LauncherInputPaintState {
+    line: ShapedLine,
+    scroll_x: f32,
+    selection: Option<(f32, f32)>,
+    caret_index: usize,
+    focused: bool,
+    line_height: Pixels,
+}
+
 impl Element for LauncherInputElement {
     type RequestLayoutState = ();
-    type PrepaintState = Option<ShapedLine>;
+    type PrepaintState = Option<LauncherInputPaintState>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -1522,50 +1531,30 @@ impl Element for LauncherInputElement {
             f32::from(line.width()),
             scroll_x,
         );
-        if focused {
-            let (start, end) = (
-                selection.start.min(selection.end),
-                selection.end.max(selection.start),
-            );
-            let caret = if selection_reversed {
-                selection.start
-            } else {
-                selection.end
-            };
-            let line_height = window.line_height();
-            if selection.is_empty() {
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(
-                            bounds.left() + line.x_for_index(caret) - px(scroll_x),
-                            bounds.top() + px(12.0),
-                        ),
-                        size(px(2.0), line_height),
-                    ),
-                    rgb(colors::ACCENT.to_rgb_u32()),
-                ));
-            } else {
-                window.paint_quad(fill(
-                    Bounds::from_corners(
-                        point(
-                            bounds.left() + line.x_for_index(start) - px(scroll_x),
-                            bounds.top() + px(12.0),
-                        ),
-                        point(
-                            bounds.left() + line.x_for_index(end) - px(scroll_x),
-                            bounds.top() + px(12.0) + line_height,
-                        ),
-                    ),
-                    rgba(0x0A84FF55),
-                ));
-            }
-        }
+        let selection_bounds = (!selection.is_empty()).then(|| {
+            (
+                f32::from(line.x_for_index(selection.start.min(selection.end))),
+                f32::from(line.x_for_index(selection.start.max(selection.end))),
+            )
+        });
+        let caret_index = if selection_reversed {
+            selection.start
+        } else {
+            selection.end
+        };
         let _ = view.update(cx, |view, _| {
             view.input_scroll_x = scroll_x;
             view.last_input_bounds = Some(bounds);
             view.last_input_layout = Some(line.clone());
         });
-        Some(line)
+        Some(LauncherInputPaintState {
+            line,
+            scroll_x,
+            selection: selection_bounds,
+            caret_index,
+            focused,
+            line_height: window.line_height(),
+        })
     }
 
     fn paint(
@@ -1574,7 +1563,7 @@ impl Element for LauncherInputElement {
         _inspector_id: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
-        line: &mut Self::PrepaintState,
+        state: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -1582,17 +1571,33 @@ impl Element for LauncherInputElement {
             return;
         };
         let focus_handle = entity.read(cx).focus_handle.clone();
-        let scroll_x = entity.read(cx).input_scroll_x;
         window.handle_input(&focus_handle, ElementInputHandler::new(bounds, entity), cx);
-        if let Some(line) = line.take() {
-            let _ = line.paint(
-                bounds.origin + point(-px(scroll_x), px(12.0)),
-                window.line_height(),
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
+        let Some(state) = state.take() else {
+            return;
+        };
+        let origin = bounds.origin + point(-px(state.scroll_x), px(12.0));
+        if state.focused {
+            if let Some((start, end)) = state.selection {
+                window.paint_quad(fill(
+                    Bounds::from_corners(
+                        origin + point(px(start), px(0.0)),
+                        origin + point(px(end), state.line_height),
+                    ),
+                    rgba(0x0A84FF55),
+                ));
+            }
+        }
+        let _ = state
+            .line
+            .paint(origin, state.line_height, TextAlign::Left, None, window, cx);
+        if state.focused && state.selection.is_none() {
+            window.paint_quad(fill(
+                Bounds::new(
+                    origin + point(state.line.x_for_index(state.caret_index), px(0.0)),
+                    size(px(2.0), state.line_height),
+                ),
+                rgb(colors::ACCENT.to_rgb_u32()),
+            ));
         }
     }
 }
