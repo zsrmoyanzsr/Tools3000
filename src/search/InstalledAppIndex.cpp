@@ -3052,7 +3052,7 @@ LauncherActivationResult LauncherBackend::activate(const LauncherRow& row) {
 
     if (row.action == "legacy" || row.action == "everything") {
         tools3000::core::FeatureUsage::note("search.everything");
-        const bool ok = openEverything(utf8ToWide(row.path));
+        const bool ok = launcher_backend_detail::openEverything(utf8ToWide(row.path));
         result.status = ok ? LauncherActivationStatus::Activated : LauncherActivationStatus::Failed;
         result.shouldHide = ok;
         if (!ok) result.message = "Everything could not be opened";
