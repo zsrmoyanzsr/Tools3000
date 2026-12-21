@@ -42,6 +42,8 @@ pub(super) struct SettingsView {
     loading: bool,
     saving: bool,
     load_generation: u64,
+    placement_pending: bool,
+    hwnd: Option<isize>,
     focus: FocusHandle,
     hotkey_focus: FocusHandle,
     focus_handles: Vec<(FocusKey, FocusHandle)>,
@@ -69,6 +71,8 @@ impl SettingsView {
             loading: true,
             saving: false,
             load_generation: 0,
+            placement_pending: true,
+            hwnd: None,
             focus: cx.focus_handle(),
             hotkey_focus: cx.focus_handle().tab_index(90).tab_stop(true),
             focus_handles: Vec::new(),
@@ -116,6 +120,10 @@ impl SettingsView {
         }
     }
 
+    pub(super) fn set_hwnd(&mut self, hwnd: Option<isize>) {
+        self.hwnd = hwnd;
+    }
+
     pub(super) fn set_appearance(&mut self, appearance: Option<&Value>) {
         self.appearance = appearance.and_then(Value::as_str).map(str::to_owned);
     }
@@ -129,6 +137,18 @@ impl SettingsView {
         let Ok((_, receiver)) = bridge.request("settings.get", json!({})) else {
             self.loading = false;
             self.error = Some("无法请求设置：宿主未连接".to_owned());
+            if self.placement_pending {
+                self.placement_pending = false;
+                crate::window_shell::apply_hwnd_geometry(self.hwnd, None);
+                let bridge = bridge.clone();
+                cx.spawn(async move |_, cx| {
+                    if crate::settings::is_visible() {
+                        crate::settings::show_loaded_window(&bridge, cx);
+                    }
+                })
+                .detach();
+            }
+            cx.notify();
             return;
         };
         let bridge = bridge.clone();
@@ -141,13 +161,22 @@ impl SettingsView {
                 parse_settings_response_with_status(response.status, &response.body)
             }
             .await;
-            let _ = view.update(cx, |view, cx| {
+            let mut show_first_frame = false;
+            let _ = view.update(cx, |view, view_cx| {
                 if generation != view.load_generation {
                     return;
                 }
                 view.loading = false;
                 match result {
                     Ok((state, warnings)) => {
+                        if view.placement_pending {
+                            view.placement_pending = false;
+                            crate::window_shell::apply_hwnd_geometry(
+                                view.hwnd,
+                                state.window_geometry,
+                            );
+                            show_first_frame = true;
+                        }
                         view.before = Some(state.clone());
                         view.draft = state;
                         view.text = hotkey_for_page(view.page, &view.draft.hotkeys).to_owned();
@@ -161,10 +190,20 @@ impl SettingsView {
                         view.hotkey_error = validation_message(hotkey_warnings);
                         view.error = validation_message(other_warnings);
                     }
-                    Err(error) => view.error = Some(error),
+                    Err(error) => {
+                        if view.placement_pending {
+                            view.placement_pending = false;
+                            crate::window_shell::apply_hwnd_geometry(view.hwnd, None);
+                            show_first_frame = true;
+                        }
+                        view.error = Some(error);
+                    }
                 }
-                cx.notify();
+                view_cx.notify();
             });
+            if show_first_frame && crate::settings::is_visible() {
+                crate::settings::show_loaded_window(&bridge, cx);
+            }
             let _ = bridge;
         })
         .detach();

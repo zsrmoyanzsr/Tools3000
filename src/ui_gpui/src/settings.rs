@@ -9,7 +9,7 @@ use gpui::{
 use serde_json::{json, Value};
 
 use crate::bridge::{Bridge, HostMessage};
-use crate::settings_model::SettingsPage;
+use crate::settings_model::{SettingsPage, WindowGeometry};
 use crate::theme::layout;
 
 mod input;
@@ -25,6 +25,7 @@ thread_local! {
     static SETTINGS_OPENING: Cell<bool> = const { Cell::new(false) };
     static SETTINGS_VISIBLE: Cell<bool> = const { Cell::new(false) };
     static SETTINGS_PENDING_PAGE: std::cell::Cell<Option<SettingsPage>> = const { std::cell::Cell::new(None) };
+    static SETTINGS_LAST_SAVED_GEOMETRY: std::cell::Cell<Option<WindowGeometry>> = const { std::cell::Cell::new(None) };
 }
 
 pub(crate) fn handle_command(message: &HostMessage, bridge: &Bridge, cx: &mut AsyncApp) -> bool {
@@ -122,8 +123,7 @@ fn show(bridge: &Bridge, cx: &mut AsyncApp, page: Option<SettingsPage>, reload: 
                 let bridge = owned_bridge.clone();
                 move |window, _cx| {
                     SETTINGS_VISIBLE.with(|visible| visible.set(false));
-                    crate::window_shell::hide_window(window);
-                    emit_visibility(&bridge, false);
+                    hide_and_persist(&bridge, window);
                     if handle.downcast::<window::SettingsView>().is_none() {
                         return true;
                     }
@@ -144,18 +144,18 @@ fn show(bridge: &Bridge, cx: &mut AsyncApp, page: Option<SettingsPage>, reload: 
                 let visible = SETTINGS_VISIBLE.with(|visible| visible.get());
                 let pending_page = SETTINGS_PENDING_PAGE.with(|pending| pending.take());
                 let _ = handle.update(cx, |view, window, cx| {
+                    view.set_hwnd(crate::window_shell::window_hwnd(window));
                     if let Some(page) = pending_page {
                         view.navigate_to(page, cx);
                     }
-                    if visible {
-                        crate::window_shell::show_window(window);
-                    } else {
+                    // Keep the first frame hidden until settings.get resolves
+                    // and the saved DPI-aware placement has been applied.
+                    if !visible {
                         crate::window_shell::hide_window(window);
                     }
                     view.load(&bridge, cx);
                     cx.notify();
                 });
-                emit_visibility(&bridge, visible);
             }
         })
         .detach();
@@ -168,7 +168,7 @@ fn hide(bridge: &Bridge, cx: &mut AsyncApp) {
         if let Some(handle) = *slot.borrow() {
             if handle
                 .update(cx, |_, window, cx| {
-                    crate::window_shell::hide_window(window);
+                    hide_and_persist(bridge, window);
                     cx.notify();
                 })
                 .is_err()
@@ -179,6 +179,41 @@ fn hide(bridge: &Bridge, cx: &mut AsyncApp) {
         }
         emit_visibility(bridge, false);
     });
+}
+
+pub(crate) fn is_visible() -> bool {
+    SETTINGS_VISIBLE.with(|visible| visible.get())
+}
+
+pub(crate) fn show_loaded_window(bridge: &Bridge, cx: &mut AsyncApp) {
+    SETTINGS_WINDOW.with(|slot| {
+        if let Some(handle) = *slot.borrow() {
+            if handle
+                .update(cx, |_, window, cx| {
+                    crate::window_shell::show_window(window);
+                    cx.notify();
+                })
+                .is_ok()
+            {
+                emit_visibility(bridge, true);
+            }
+        }
+    });
+}
+
+fn hide_and_persist(bridge: &Bridge, window: &gpui::Window) {
+    let geometry = crate::window_shell::capture_window_geometry(window);
+    crate::window_shell::hide_window(window);
+    if let Some(geometry) = geometry {
+        let unchanged = SETTINGS_LAST_SAVED_GEOMETRY.with(|last| last.get() == Some(geometry));
+        if !unchanged {
+            SETTINGS_LAST_SAVED_GEOMETRY.with(|last| last.set(Some(geometry)));
+            // Fire-and-forget: hiding and the host's main thread never wait
+            // for configuration IO. Do not retry on every close/frame.
+            let _ = bridge.request("settings.updateWindowGeometry", json!(geometry));
+        }
+    }
+    emit_visibility(bridge, false);
 }
 
 fn emit_visibility(bridge: &Bridge, visible: bool) {
