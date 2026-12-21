@@ -1230,7 +1230,11 @@ impl Render for ClipboardWindow {
         };
         let list_focus = self.list_focus.clone();
         let close_focus = self.close_focus.clone();
-        let mut root = div().size_full().flex().flex_col().font(gpui::font(typography::FONT_FAMILY))
+        let mut root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .font(typography::font(FontWeight::NORMAL))
             .text_color(rgb(colors::TEXT.to_rgb_u32()))
             .bg(gpui::linear_gradient(
                 180.0,
@@ -1523,7 +1527,7 @@ impl Render for ClipboardPreview {
             .flex_col()
             .p(px(layout::SPACE_LG))
             .gap(px(layout::SPACE_SM))
-            .font(gpui::font(typography::FONT_FAMILY))
+            .font(typography::font(FontWeight::NORMAL))
             .text_color(rgb(colors::TEXT.to_rgb_u32()))
             .bg(gpui::linear_gradient(
                 180.0,
@@ -1631,7 +1635,7 @@ impl ClipboardWindow {
 fn search_text_runs(text: &str, marked_text: Option<Range<usize>>, color: Hsla) -> Vec<TextRun> {
     let run = TextRun {
         len: text.len(),
-        font: gpui::font(typography::FONT_FAMILY),
+        font: typography::font(FontWeight::NORMAL),
         color,
         background_color: None,
         underline: None,

@@ -26,7 +26,7 @@ use crate::launcher_model::{
 };
 use crate::theme::{
     colors, layout as geometry,
-    typography::{self, FONT_FAMILY},
+    typography::{self, font as configured_font},
 };
 use crate::window_shell::{hide_window, is_window_visible, show_window, window_hwnd};
 
@@ -1083,16 +1083,13 @@ impl EntityInputHandler for Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // GPUI 0.3's public text-style API accepts one family. Keep the
-        // HarmonyOS Sans SC setting; FONT_FALLBACKS documents the intended
-        // platform fallback order but cannot be supplied through this API.
         let (glass_top, glass_bottom) = crate::theme::glass_gradient();
         let mut root = div()
             .size_full()
             .flex()
             .flex_col()
             .overflow_hidden()
-            .font_family(FONT_FAMILY)
+            .font(configured_font(FontWeight::NORMAL))
             .text_color(rgb(colors::TEXT.to_rgb_u32()))
             .bg(linear_gradient(
                 180.0,
@@ -1479,10 +1476,9 @@ impl Element for LauncherInputElement {
         } else {
             Hsla::from(rgb(colors::TEXT.to_rgb_u32()))
         };
-        let style = window.text_style();
         let run = TextRun {
             len: text.len(),
-            font: style.font(),
+            font: typography::font(FontWeight::NORMAL),
             color,
             background_color: None,
             underline: None,

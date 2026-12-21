@@ -242,7 +242,7 @@ fn shape_input(window: &Window, text: &str, marked: Option<Range<usize>>) -> Sha
     let color = gpui::Hsla::from(rgb(colors::TEXT.to_rgb_u32()));
     let run = TextRun {
         len: text.len(),
-        font: gpui::font(typography::FONT_FAMILY),
+        font: typography::font(gpui::FontWeight::NORMAL),
         color,
         ..Default::default()
     };

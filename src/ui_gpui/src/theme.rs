@@ -1,8 +1,8 @@
 //! Shared GPUI design tokens.
 //!
-//! This module deliberately depends only on the Rust standard library. Window
-//! code can pass [`ColorToken::to_rgb_u32`] directly to `gpui::rgb`, while tests
-//! and host-side design checks can use the values without initializing GPUI.
+//! Window code can pass [`ColorToken::to_rgb_u32`] directly to `gpui::rgb`,
+//! while tests and host-side design checks can use the values without
+//! initializing a GPUI platform runtime.
 //!
 //! These tokens mirror the existing Win32 glass palette. They do not change the
 //! Win32 implementation or its rendering path.
@@ -80,11 +80,35 @@ pub mod colors {
 
 /// Typography shared by the GPUI launcher, clipboard, and settings windows.
 pub mod typography {
+    use gpui::{Font, FontFallbacks, FontWeight};
+
     pub const FONT_FAMILY: &str = "HarmonyOS Sans SC";
 
     /// First available fallback wins; the final fallback covers missing CJK UI
     /// fonts on non-Windows hosts.
     pub const FONT_FALLBACKS: [&str; 3] = [FONT_FAMILY, "Microsoft YaHei UI", "Segoe UI"];
+
+    fn configured_font(family: &str, weight: FontWeight) -> Font {
+        let mut font = gpui::font(family);
+        font.weight = weight;
+        font.fallbacks = Some(FontFallbacks::from_fonts(
+            FONT_FALLBACKS
+                .iter()
+                .map(|family| (*family).to_owned())
+                .collect(),
+        ));
+        font
+    }
+
+    /// Returns the shared UI font with the complete fallback stack.
+    pub fn font(weight: FontWeight) -> Font {
+        configured_font(FONT_FAMILY, weight)
+    }
+
+    /// Returns a specialized family with the same CJK-capable fallback stack.
+    pub fn font_for_family(family: &str, weight: FontWeight) -> Font {
+        configured_font(family, weight)
+    }
 
     /// GPUI renders text through its own font stack with grayscale
     /// antialiasing. Do not place GDI/DirectWrite text over a GPUI surface:
@@ -161,6 +185,8 @@ pub const fn glass_gradient() -> (ColorToken, ColorToken) {
 
 #[cfg(test)]
 mod tests {
+    use gpui::Styled;
+
     use super::colors::*;
     use super::layout::*;
     use super::typography::*;
@@ -205,14 +231,50 @@ mod tests {
     }
 
     #[test]
-    fn typography_uses_harmonyos_with_clear_fallbacks() {
+    fn configured_font_keeps_harmonyos_fallbacks_and_weight() {
         assert_eq!(FONT_FAMILY, "HarmonyOS Sans SC");
-        assert_eq!(FONT_FALLBACKS[0], FONT_FAMILY);
-        assert_eq!(FONT_FALLBACKS[1], "Microsoft YaHei UI");
+        assert_eq!(
+            FONT_FALLBACKS,
+            [FONT_FAMILY, "Microsoft YaHei UI", "Segoe UI"]
+        );
+
+        let font = font(gpui::FontWeight::SEMIBOLD);
+        assert_eq!(font.family.as_ref(), FONT_FAMILY);
+        assert_eq!(font.weight, gpui::FontWeight::SEMIBOLD);
+        assert_eq!(
+            font.fallbacks.as_ref().unwrap().fallback_list(),
+            FONT_FALLBACKS
+        );
         assert!(GRAYSCALE_ANTIALIASING);
         assert_eq!(
             (WEIGHT_REGULAR, WEIGHT_MEDIUM, WEIGHT_SEMIBOLD),
             (400, 500, 600)
+        );
+    }
+
+    #[test]
+    fn styled_element_keeps_fallbacks_when_weight_is_refined() {
+        let mut root = gpui::div()
+            .font(font(gpui::FontWeight::MEDIUM))
+            .font_weight(gpui::FontWeight::SEMIBOLD);
+        let style = gpui::Styled::style(&mut root);
+
+        assert_eq!(style.text.font_family.as_deref(), Some(FONT_FAMILY));
+        assert_eq!(
+            style.text.font_fallbacks.as_ref().unwrap().fallback_list(),
+            FONT_FALLBACKS
+        );
+        assert_eq!(style.text.font_weight, Some(gpui::FontWeight::SEMIBOLD));
+    }
+
+    #[test]
+    fn specialized_font_keeps_cjk_fallbacks() {
+        let font = font_for_family("Consolas", gpui::FontWeight::NORMAL);
+        assert_eq!(font.family.as_ref(), "Consolas");
+        assert_eq!(font.weight, gpui::FontWeight::NORMAL);
+        assert_eq!(
+            font.fallbacks.as_ref().unwrap().fallback_list(),
+            FONT_FALLBACKS
         );
     }
 
