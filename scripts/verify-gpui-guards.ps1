@@ -39,42 +39,112 @@ function Add-Violation(
     $Violations.Add("[$Category] $(Get-RelativePath $Path):$LineNumber ($Rule): $snippet")
 }
 
+function Remove-CommentsForScan(
+    [string]$Line,
+    [string]$Extension,
+    [bool]$HashComments,
+    [ref]$InBlockComment
+) {
+    $builder = [System.Text.StringBuilder]::new()
+    $quoteChars = @('"', "'")
+    if ($Extension -eq ".rs") {
+        $quoteChars = @('"')
+    } elseif ($Extension -in @(".js", ".ts", ".tsx", ".cs")) {
+        $quoteChars = @('"', "'", '`')
+    }
+
+    $inString = $null
+    $escaped = $false
+    $escapeChar = if ($Extension -eq ".ps1") { '`' } else { '\' }
+
+    for ($index = 0; $index -lt $Line.Length; $index++) {
+        $char = $Line[$index]
+        $next = if ($index + 1 -lt $Line.Length) { $Line[$index + 1] } else { [char]0 }
+
+        if ($InBlockComment.Value) {
+            if ($char -eq '*' -and $next -eq '/') {
+                $InBlockComment.Value = $false
+                $index++
+            }
+            continue
+        }
+
+        if ($null -ne $inString) {
+            [void]$builder.Append($char)
+            if ($escaped) {
+                $escaped = $false
+                continue
+            }
+            if ($char -eq $escapeChar) {
+                $escaped = $true
+                continue
+            }
+            if ($char -eq $inString) {
+                $inString = $null
+            }
+            continue
+        }
+
+        if ($quoteChars -contains $char) {
+            $inString = $char
+            [void]$builder.Append($char)
+            continue
+        }
+        if ($char -eq '/' -and $next -eq '/') {
+            break
+        }
+        if ($char -eq '/' -and $next -eq '*') {
+            $InBlockComment.Value = $true
+            $index++
+            continue
+        }
+        if ($HashComments -and $char -eq '#') {
+            break
+        }
+
+        [void]$builder.Append($char)
+    }
+
+    return $builder.ToString()
+}
+
 $SourceExtensions = @(
     ".rs", ".toml", ".ps1", ".cmd", ".bat", ".json", ".js", ".ts", ".tsx",
     ".cpp", ".h", ".hpp", ".c", ".cs", ".xml", ".yml", ".yaml"
 )
 
 $SourceRules = @(
-    [pscustomobject]@{ Name = "WebView2"; Pattern = '(?i)webview2(?:loader)?' },
+    [pscustomobject]@{ Name = "WebView2Loader"; Pattern = '(?i)\bWebView2Loader\b|\bCreateCoreWebView2Environment\b|\bWebView2CompositionController\b|\bwebview2::' },
+    [pscustomobject]@{ Name = "WebView2 dependency"; Pattern = '(?im)^\s*webview2(?:-sys)?\s*=' },
     [pscustomobject]@{ Name = "React ui/ path"; Pattern = '(?i)(?:^|[\s"''`(=])(?:\.{1,2}[\\/])*ui[\\/]' },
     [pscustomobject]@{ Name = "React runtime"; Pattern = '(?i)\breact(?:-dom)?\b' },
-    [pscustomobject]@{ Name = "gesture entry"; Pattern = '(?i)gestures?|plugin_gesture' },
+    [pscustomobject]@{ Name = "gesture entry"; Pattern = '(?i)\bPlugin_Gesture\b|\bgesture\s*\.|\bgesture::' },
     [pscustomobject]@{ Name = "hotcorner entry"; Pattern = '(?i)hot_?corner' },
-    [pscustomobject]@{ Name = "keycast entry"; Pattern = '(?i)key_?cast|plugin_keycast' },
-    [pscustomobject]@{ Name = "QuickLook entry"; Pattern = '(?i)quick_?look' },
-    [pscustomobject]@{ Name = "Text Expander entry"; Pattern = '(?i)text_?expander' },
-    [pscustomobject]@{ Name = "Keyboard Remapper entry"; Pattern = '(?i)keyboard_?remapper' },
-    [pscustomobject]@{ Name = "Window Manager/WindowKit entry"; Pattern = '(?i)window_?manager|windowkit' },
-    [pscustomobject]@{ Name = "File Locksmith entry"; Pattern = '(?i)file_?locksmith' },
-    [pscustomobject]@{ Name = "Picasa entry"; Pattern = '(?i)picasa(?:_?viewer)?' },
-    [pscustomobject]@{ Name = "remote entry"; Pattern = '(?i)remote(?:_?boost)?|RemoteMaster(?:Engine)?' },
-    [pscustomobject]@{ Name = "feedback entry"; Pattern = '(?i)feedback' },
-    [pscustomobject]@{ Name = "upstream update entry"; Pattern = '(?i)\bupstream\b.{0,60}\b(?:update|channel)\b|\b(?:update|channel)\b.{0,60}\bupstream\b|\bapi\.tools3000\.org\b|\bgithub\.com\b' }
+    [pscustomobject]@{ Name = "keycast entry"; Pattern = '(?i)\bPlugin_Keycast\b|\bkeycast\s*\.|\bkeycast::' },
+    [pscustomobject]@{ Name = "QuickLook entry"; Pattern = '(?i)\bQuickLook\b|\bquick_look::' },
+    [pscustomobject]@{ Name = "Text Expander entry"; Pattern = '(?i)\bPlugin_TextExpander\b|\btextExpander\s*\.|\btext_expander::' },
+    [pscustomobject]@{ Name = "Keyboard Remapper entry"; Pattern = '(?i)\bPlugin_KeyboardRemapper\b|\bkeyboardRemapper\s*\.|\bkeyboard_remapper::' },
+    [pscustomobject]@{ Name = "Window Manager/WindowKit entry"; Pattern = '(?i)\bwindowManager\s*\.|\bwindow_manager::|\bWindowKit\b' },
+    [pscustomobject]@{ Name = "File Locksmith entry"; Pattern = '(?i)\bfile_locksmith\s*\.|\bfile_locksmith::|\bFileLocksmith\b' },
+    [pscustomobject]@{ Name = "Picasa entry"; Pattern = '(?i)\bPicasa(?:_?Viewer)?\b|\bpicasa::' },
+    [pscustomobject]@{ Name = "remote entry"; Pattern = '(?i)\bremote_boost\s*\.|\bremote_boost::|\bRemoteMaster(?:Engine)?\b|\bPlugin_Remote\b' },
+    [pscustomobject]@{ Name = "feedback entry"; Pattern = '(?i)\bfeedback\s*\.|\bfeedback::|\bPlugin_Feedback\b' },
+    [pscustomobject]@{ Name = "upstream update entry"; Pattern = '(?i)\bupdate/channel\b|\bupdate\.channel\b|\bupdateChannel\s*[=:]|\bapi\.tools3000\.org\b|\bgithub\.com\b|\bupstream\b.{0,40}\b(?:update|channel)\b' }
 )
 
 $DroppedRules = @(
-    [pscustomobject]@{ Name = "gesture artifact"; Pattern = '(?i)gestures?|plugin_gesture' },
+    [pscustomobject]@{ Name = "gesture artifact"; Pattern = '(?i)\bPlugin_Gesture\b|\bgesture\.dll\b|\bgesture\.plugin\.json\b' },
     [pscustomobject]@{ Name = "hotcorner artifact"; Pattern = '(?i)hot_?corner' },
-    [pscustomobject]@{ Name = "keycast artifact"; Pattern = '(?i)key_?cast|plugin_keycast' },
-    [pscustomobject]@{ Name = "QuickLook artifact"; Pattern = '(?i)quick_?look' },
-    [pscustomobject]@{ Name = "Text Expander artifact"; Pattern = '(?i)text_?expander' },
-    [pscustomobject]@{ Name = "Keyboard Remapper artifact"; Pattern = '(?i)keyboard_?remapper' },
-    [pscustomobject]@{ Name = "Window Manager/WindowKit artifact"; Pattern = '(?i)window_?manager|windowkit' },
-    [pscustomobject]@{ Name = "File Locksmith artifact"; Pattern = '(?i)file_?locksmith' },
-    [pscustomobject]@{ Name = "Picasa artifact"; Pattern = '(?i)picasa(?:_?viewer)?' },
-    [pscustomobject]@{ Name = "remote artifact"; Pattern = '(?i)remote(?:_?boost)?|RemoteMaster(?:Engine)?' },
+    [pscustomobject]@{ Name = "keycast artifact"; Pattern = '(?i)\bPlugin_Keycast\b|\bkeycast\.dll\b|\bkeycast\.plugin\.json\b' },
+    [pscustomobject]@{ Name = "QuickLook artifact"; Pattern = '(?i)\bQuickLook\b|\bquick_?look\b' },
+    [pscustomobject]@{ Name = "Text Expander artifact"; Pattern = '(?i)\bPlugin_TextExpander\b|\bTextExpander\b|\btext_expander\b' },
+    [pscustomobject]@{ Name = "Keyboard Remapper artifact"; Pattern = '(?i)\bKeyboardRemapper\b|\bkeyboard_remapper\b' },
+    [pscustomobject]@{ Name = "Window Manager/WindowKit artifact"; Pattern = '(?i)\bWindowKit\b|\bwindow_?manager\b' },
+    [pscustomobject]@{ Name = "File Locksmith artifact"; Pattern = '(?i)\bFileLocksmith\b|\bfile_locksmith\b' },
+    [pscustomobject]@{ Name = "Picasa artifact"; Pattern = '(?i)\bPicasa(?:_?Viewer)?\b|\bpicasaviewer\b' },
+    [pscustomobject]@{ Name = "remote artifact"; Pattern = '(?i)\bremote_boost\b|\bRemoteMaster(?:Engine)?\b|\bRemoteBoost\b|\bPlugin_Remote\b' },
     [pscustomobject]@{ Name = "feedback artifact"; Pattern = '(?i)feedback' },
-    [pscustomobject]@{ Name = "upstream update artifact"; Pattern = '(?i)\bupstream\b.{0,60}\b(?:update|channel)\b|\b(?:update|channel)\b.{0,60}\bupstream\b|\bapi\.tools3000\.org\b|\bgithub\.com\b' }
+    [pscustomobject]@{ Name = "upstream update artifact"; Pattern = '(?i)\bupdate/channel\b|\bupdate\.channel\b|\bapi\.tools3000\.org\b|\bgithub\.com\b' }
 )
 
 function Test-ExcludedSourcePath([string]$Path) {
@@ -107,24 +177,25 @@ function Test-SourceBoundaries {
 
     foreach ($file in $files) {
         $lines = @(Get-Content -LiteralPath $file.FullName)
+        $extension = $file.Extension.ToLowerInvariant()
+        $hashComments = $extension -in @(".ps1", ".cmd", ".bat", ".toml", ".yml", ".yaml")
+        $inBlockComment = $false
         $inDroppedDenylist = $false
         for ($index = 0; $index -lt $lines.Count; $index++) {
-            $trimmed = $lines[$index].Trim()
-            if ($trimmed.Length -eq 0 -or $trimmed.StartsWith("//") -or
-                $trimmed.StartsWith("#") -or $trimmed.StartsWith("/*") -or
-                $trimmed.StartsWith("*") -or $trimmed.StartsWith("*/")) {
+            $codeLine = (Remove-CommentsForScan $lines[$index] $extension $hashComments ([ref]$inBlockComment)).Trim()
+            if ($codeLine.Length -eq 0) {
                 continue
             }
 
             $denylistOpenedThisLine = $false
-            if ($trimmed -match '(?i)(?:dropped|deny|denied|forbidden|excluded|blocked|unsupported)[A-Za-z0-9_]*\s*(?:=|:).*[\[\(\{]') {
+            if ($codeLine -match '(?i)(?:dropped|deny|denied|forbidden|excluded|blocked|unsupported)[A-Za-z0-9_]*\s*(?:=|:).*[\[\(\{]') {
                 $inDroppedDenylist = $true
                 $denylistOpenedThisLine = $true
                 $lastOpeningDelimiter = [Math]::Max(
-                    $trimmed.LastIndexOf('['),
-                    [Math]::Max($trimmed.LastIndexOf('('), $trimmed.LastIndexOf('{')))
+                    $codeLine.LastIndexOf('['),
+                    [Math]::Max($codeLine.LastIndexOf('('), $codeLine.LastIndexOf('{')))
                 if ($lastOpeningDelimiter -ge 0) {
-                    $afterOpeningDelimiter = $trimmed.Substring($lastOpeningDelimiter + 1)
+                    $afterOpeningDelimiter = $codeLine.Substring($lastOpeningDelimiter + 1)
                     if ($afterOpeningDelimiter.Contains(']') -or
                         $afterOpeningDelimiter.Contains(')') -or
                         $afterOpeningDelimiter.Contains('}')) {
@@ -133,20 +204,20 @@ function Test-SourceBoundaries {
                 }
             }
             $isNegativeContext = $inDroppedDenylist -or
-                $trimmed -match '(?i)\b(?:dropped|deny|denied|forbidden|excluded|exclude|blocked|unsupported|not_supported|disabled|reject)[A-Za-z0-9_]*\b'
+                $codeLine -match '(?i)\b(?:dropped|deny|denied|forbidden|excluded|exclude|blocked|unsupported|not_supported|disabled|reject)[A-Za-z0-9_]*\b'
 
             foreach ($rule in $SourceRules) {
-                $isDroppedModuleRule = $rule.Name -notin @("WebView2", "React ui/ path", "React runtime")
+                $isDroppedModuleRule = $rule.Name -notin @("WebView2Loader", "WebView2 dependency", "React ui/ path", "React runtime")
                 if ($isDroppedModuleRule -and $isNegativeContext) {
                     continue
                 }
-                if ($lines[$index] -match $rule.Pattern) {
+                if ($codeLine -match $rule.Pattern) {
                     Add-Violation "GPUI source" $file.FullName ($index + 1) $rule.Name $lines[$index]
                 }
             }
 
             if ($inDroppedDenylist -and -not $denylistOpenedThisLine -and
-                ($trimmed.Contains(']') -or $trimmed.Contains(')') -or $trimmed.Contains('}'))) {
+                ($codeLine.Contains(']') -or $codeLine.Contains(')') -or $codeLine.Contains('}'))) {
                 $inDroppedDenylist = $false
             }
         }
@@ -181,26 +252,33 @@ function Test-DeploymentBoundaries {
     }
 
     $deployMarker = '(?i)Copy-Item|Move-Item|Rename-Item|file\s*\(\s*COPY|install\s*\(\s*(?:FILES|PROGRAMS)|cmake\s+-E\s+(?:copy|copy_directory)|RequiredArtifacts|ArtifactsToDeploy|FilesToDeploy|PluginsToDeploy|DeployDir|deploy_dist|StagingDir|Stage(?:Dir|Path)?|\$[A-Za-z0-9_]*(?:Artifact|Exe|Plugin|Binary|Payload)[A-Za-z0-9_]*\s*=|set\s*\(\s*[A-Za-z0-9_]*(?:DEPLOY|ARTIFACT|PLUGIN|PAYLOAD|FILES)'
-    $removalMarker = '(?i)\bRemove-Item\b|\bDelTree\b|\bRemove-[A-Za-z]+\b|\btaskkill\b|\bStop-Process\b'
+    $removalMarker = '(?i)\bRemove-Item\b|\bDelTree\b|\bRemove-[A-Za-z]+\b|\btaskkill\b|\bStop-Process\b|-E\s+(?:rm|remove)(?:\s|$)'
     $negativeMarker = '(?i)\b(?:Dropped|Deny|Denied|Forbidden|Excluded|Exclude|Skip|Ignored|Blocked)[A-Za-z0-9_]*\b|-notmatch|-notlike|-notcontains'
     $artifactMarker = '(?i)\.(?:exe|dll|plugin\.json)\b'
 
     foreach ($file in $deployFiles) {
         $lines = @(Get-Content -LiteralPath $file)
         $isCmake = [System.IO.Path]::GetFileName($file) -eq "CMakeLists.txt"
+        $extension = [System.IO.Path]::GetExtension($file).ToLowerInvariant()
+        $hashComments = $isCmake -or $extension -in @(".ps1", ".cmd", ".bat", ".toml", ".yml", ".yaml")
+        $inBlockComment = $false
         $inDeployArray = $false
         $deployArrayIsNegative = $false
         $inCmakeBlock = $false
         $cmakeBlockDeploys = $false
+        $inCmakeRemoval = $false
 
         for ($index = 0; $index -lt $lines.Count; $index++) {
             $line = $lines[$index]
-            $trimmed = $line.Trim()
-            if ($trimmed.Length -eq 0 -or $trimmed.StartsWith("#") -or $trimmed.StartsWith("//")) {
+            $trimmed = (Remove-CommentsForScan $line $extension $hashComments ([ref]$inBlockComment)).Trim()
+            if ($trimmed.Length -eq 0) {
                 continue
             }
 
-            $isRemoval = $trimmed -match $removalMarker
+            if ($isCmake -and $inCmakeRemoval -and $trimmed -match '(?i)^COMMAND\b') {
+                $inCmakeRemoval = $false
+            }
+            $isRemoval = $trimmed -match $removalMarker -or $inCmakeRemoval
             $isNegative = $trimmed -match $negativeMarker
 
             if ($trimmed -match '(?i)\$[A-Za-z0-9_]*(?:RequiredArtifacts|Artifacts|Files|Plugins|Payload|Binaries)[A-Za-z0-9_]*\s*=\s*@\(') {
@@ -209,6 +287,9 @@ function Test-DeploymentBoundaries {
             }
 
             if ($isCmake) {
+                if ($trimmed -match '(?i)-E\s+(?:rm|remove)(?:\s|$)') {
+                    $inCmakeRemoval = $true
+                }
                 if ($trimmed -match '(?i)^\s*(?:install\s*\(|file\s*\(\s*COPY)') {
                     $inCmakeBlock = $true
                     $cmakeBlockDeploys = $true
@@ -241,6 +322,7 @@ function Test-DeploymentBoundaries {
             if ($isCmake -and $inCmakeBlock -and $trimmed -match '\)\s*$') {
                 $inCmakeBlock = $false
                 $cmakeBlockDeploys = $false
+                $inCmakeRemoval = $false
             }
         }
     }

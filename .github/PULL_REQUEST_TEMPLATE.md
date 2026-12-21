@@ -21,9 +21,9 @@
 
 <!-- Complete this section for changes under src/ui_gpui or GPUI host/build/deploy integration. -->
 
-- [ ] `pwsh -NoProfile -File scripts/verify-gpui-guards.ps1` passes
-- [ ] `cargo +nightly build --release --bin tools3000_gpui_smoke` passes when `src/ui_gpui/Cargo.toml` is present
-- [ ] `cargo +nightly test --manifest-path src/ui_gpui/Cargo.toml` passes when the GPUI crate is present
+- [ ] `pwsh -NoProfile -File scripts/test-gpui-guards.ps1` and `pwsh -NoProfile -File scripts/verify-gpui-guards.ps1` pass
+- [ ] `cargo +nightly build --release --locked --bin tools3000_gpui_smoke` passes with `RUSTFLAGS="-Zcrate-attr=feature(drop_guard)"` when the GPUI crate is present
+- [ ] `cargo +nightly test --locked --manifest-path src/ui_gpui/Cargo.toml` passes with the same `RUSTFLAGS` when the GPUI crate is present
 - [ ] No WebView2, React `ui/`, or `WebView2Loader` dependency/entry was reintroduced
 - [ ] No dropped-module entry was added (gesture/hotcorner/keycast/QuickLook/Text Expander/Keyboard Remapper/Window Manager/WindowKit/File Locksmith/Picasa/remote/feedback/upstream update)
 - [ ] Build/deploy allowlists do not automatically stage dropped artifacts, `vendor`, or Cargo `target` output

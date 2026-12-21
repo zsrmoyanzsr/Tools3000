@@ -21,6 +21,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Test GPUI guard fixtures
+        shell: pwsh
+        run: pwsh -NoProfile -File ./scripts/test-gpui-guards.ps1
+
       - name: Verify GPUI migration boundaries
         shell: pwsh
         run: pwsh -NoProfile -File ./scripts/verify-gpui-guards.ps1
@@ -59,10 +63,14 @@ jobs:
         if: steps.gpui.outputs.present == 'true'
         shell: pwsh
         working-directory: src/ui_gpui
-        run: cargo +nightly build --release --bin tools3000_gpui_smoke
+        env:
+          RUSTFLAGS: "-Zcrate-attr=feature(drop_guard)"
+        run: cargo +nightly build --release --locked --bin tools3000_gpui_smoke
 
       - name: Run GPUI crate tests
         if: steps.gpui.outputs.present == 'true'
         shell: pwsh
         working-directory: src/ui_gpui
-        run: cargo +nightly test --manifest-path Cargo.toml
+        env:
+          RUSTFLAGS: "-Zcrate-attr=feature(drop_guard)"
+        run: cargo +nightly test --locked --manifest-path Cargo.toml
