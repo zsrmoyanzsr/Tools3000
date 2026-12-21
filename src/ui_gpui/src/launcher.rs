@@ -29,6 +29,7 @@ use crate::theme::{
     colors, layout as geometry,
     typography::{self, font as configured_font},
 };
+use crate::ui_kit::{self, icons, ScrollbarGeometry};
 use crate::window_shell::{hide_window, is_window_visible, show_window, window_hwnd};
 
 /// Capability bit enabled by the launcher UI PR.
@@ -65,7 +66,33 @@ fn launcher_height(result_rows: usize) -> f32 {
     let visible = result_rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
     geometry::LAUNCHER_QUERY_HEIGHT
         + visible as f32 * geometry::LAUNCHER_ROW_HEIGHT
+        + geometry::LAUNCHER_FOOTER_HEIGHT
         + geometry::LAUNCHER_BOTTOM_GAP
+}
+
+fn launcher_scrollbar(first_visible: usize, total_rows: usize) -> Option<ScrollbarGeometry> {
+    let viewport_rows = total_rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
+    let track_height = viewport_rows as f32 * geometry::LAUNCHER_ROW_HEIGHT;
+    ui_kit::vertical_scrollbar(
+        track_height,
+        track_height,
+        total_rows as f32 * geometry::LAUNCHER_ROW_HEIGHT,
+        first_visible as f32 * geometry::LAUNCHER_ROW_HEIGHT,
+    )
+}
+
+fn scrollbar_hit_test(
+    position: (f32, f32),
+    window_width: f32,
+    list_top: f32,
+    list_height: f32,
+) -> bool {
+    position.0 >= window_width - ui_kit::SCROLLBAR_HIT_WIDTH
+        && (list_top..=list_top + list_height).contains(&position.1)
+}
+
+fn scrollbar_selection(offset: f32) -> usize {
+    (offset / geometry::LAUNCHER_ROW_HEIGHT).round() as usize
 }
 
 fn launcher_position(work_area: WorkArea, window_width: i32, window_height: i32) -> (i32, i32) {
@@ -210,24 +237,40 @@ fn input_scroll_offset(
     }
 }
 
+fn input_line_origin_y(viewport_height: f32) -> f32 {
+    (viewport_height - typography::LAUNCHER_SEARCH_LINE) / 2.0
+}
+
 fn hover_moved_enough(origin: (i32, i32), current: (i32, i32), threshold: (i32, i32)) -> bool {
     (current.0 - origin.0).abs() > threshold.0 || (current.1 - origin.1).abs() > threshold.1
 }
 
-fn launcher_icon_fallback(icon_path: &str) -> &'static str {
-    if icon_path.is_empty() {
-        "◆"
+fn launcher_icon_glyph(row: &LauncherRow) -> &'static str {
+    let kind = format!("{} {}", row.result_type, row.action).to_ascii_lowercase();
+    let path = row.path.to_ascii_lowercase();
+    if kind.contains("url")
+        || kind.contains("bookmark")
+        || path.starts_with("http://")
+        || path.starts_with("https://")
+    {
+        icons::GLOBE
+    } else if kind.contains("file")
+        || kind.contains("folder")
+        || kind.contains("directory")
+        || kind.contains("path")
+    {
+        icons::DOCUMENT
     } else {
-        "▣"
+        icons::APP
     }
 }
 
 fn launcher_icon_placeholder(glyph: &'static str) -> AnyElement {
-    div().child(glyph).into_any_element()
+    ui_kit::icon(glyph, 20.0, rgb(colors::MUTED.to_rgb_u32()).into())
 }
 
 /// Only hand local image files to GPUI. The host also supplies executable and
-/// shortcut paths as `iconPath`; those keep the textual placeholder because this
+/// shortcut paths as `iconPath`; those use an icon-font placeholder because this
 /// crate must not execute them or synthesize an icon from their contents.
 fn launcher_icon_path(icon_path: &str) -> Option<PathBuf> {
     let path = Path::new(icon_path);
@@ -260,16 +303,65 @@ fn launcher_icon_path(icon_path: &str) -> Option<PathBuf> {
     Some(path.to_path_buf())
 }
 
-fn launcher_icon(icon_path: &str) -> AnyElement {
-    let glyph = launcher_icon_fallback(icon_path);
+fn launcher_icon(icon_path: &str, glyph: &'static str) -> AnyElement {
     match launcher_icon_path(icon_path) {
         Some(path) => img(path)
-            .size(px(24.0))
+            .size(px(32.0))
             .object_fit(ObjectFit::Contain)
             .with_loading(move || launcher_icon_placeholder(glyph))
             .with_fallback(move || launcher_icon_placeholder(glyph))
             .into_any_element(),
         None => launcher_icon_placeholder(glyph),
+    }
+}
+
+fn keycap(text: impl Into<SharedString>, selected: bool) -> AnyElement {
+    div()
+        .h(px(24.0))
+        .px(px(8.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(rgba(0xFFFFFF0C))
+        .bg(rgb(colors::KEYCAP.to_rgb_u32()))
+        .text_size(px(typography::LAUNCHER_BADGE_SIZE))
+        .line_height(px(typography::LAUNCHER_BADGE_LINE))
+        .text_color(rgb(if selected {
+            colors::TEXT.to_rgb_u32()
+        } else {
+            colors::MUTED.to_rgb_u32()
+        }))
+        .child(text.into())
+        .into_any_element()
+}
+
+fn footer_keycap(text: &'static str) -> AnyElement {
+    div()
+        .h(px(18.0))
+        .px(px(6.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .bg(rgb(colors::KEYCAP.to_rgb_u32()))
+        .text_size(px(typography::LAUNCHER_FOOTER_SIZE))
+        .line_height(px(typography::LAUNCHER_FOOTER_LINE))
+        .text_color(rgb(colors::MUTED.to_rgb_u32()))
+        .child(text)
+        .into_any_element()
+}
+
+fn empty_state_glyph(hint: LauncherEmptyHint) -> &'static str {
+    match hint {
+        LauncherEmptyHint::RecentApps => icons::HISTORY,
+        LauncherEmptyHint::TypeFileOrPath => icons::FOLDER,
+        LauncherEmptyHint::SearchEverything => icons::SEARCH,
+        LauncherEmptyHint::EverythingUnavailable => icons::WARNING,
+        LauncherEmptyHint::NoMatches => icons::SEARCH,
     }
 }
 
@@ -425,6 +517,10 @@ struct Launcher {
     query_status: LauncherQueryStatus,
     request_generation: u64,
     visibility_generation: u64,
+    show_generation: u64,
+    hovered_row: Option<usize>,
+    scrollbar_hovered: bool,
+    scrollbar_drag: Option<f32>,
     latest_request_id: Option<u64>,
     _activation_subscription: Option<gpui::Subscription>,
 }
@@ -453,6 +549,10 @@ impl Launcher {
             query_status: LauncherQueryStatus::Idle,
             request_generation: 0,
             visibility_generation: 0,
+            show_generation: 0,
+            hovered_row: None,
+            scrollbar_hovered: false,
+            scrollbar_drag: None,
             latest_request_id: None,
             _activation_subscription: Some(subscription),
         }
@@ -460,6 +560,7 @@ impl Launcher {
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.visibility_generation = self.visibility_generation.wrapping_add(1);
+        self.show_generation = self.show_generation.wrapping_add(1);
         let visibility_generation = self.visibility_generation;
         self.request_generation = self.request_generation.wrapping_add(1);
         self.query_state = LauncherQueryState::new();
@@ -557,6 +658,9 @@ impl Launcher {
     fn reset_hover_gate(&mut self) {
         self.hover_origin = current_cursor_position();
         self.hover_enabled = false;
+        self.hovered_row = None;
+        self.scrollbar_hovered = false;
+        self.scrollbar_drag = None;
     }
 
     fn hover_allowed(&mut self) -> bool {
@@ -813,6 +917,70 @@ impl Launcher {
         cx.notify();
     }
 
+    fn list_geometry(&self) -> (f32, f32) {
+        let rows = if self.query_status.is_error() {
+            EMPTY_ROWS
+        } else {
+            self.query_state.list().rows().len()
+        };
+        let visible_rows = rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
+        (
+            geometry::LAUNCHER_QUERY_HEIGHT,
+            visible_rows as f32 * geometry::LAUNCHER_ROW_HEIGHT,
+        )
+    }
+
+    fn scrollbar_geometry(&self) -> Option<ScrollbarGeometry> {
+        launcher_scrollbar(
+            self.query_state.list().scroll_offset(),
+            self.query_state.list().rows().len(),
+        )
+    }
+
+    fn begin_scrollbar_drag(
+        &mut self,
+        position: (f32, f32),
+        window_width: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (list_top, list_height) = self.list_geometry();
+        let Some(geometry) = self.scrollbar_geometry() else {
+            return false;
+        };
+        if !scrollbar_hit_test(position, window_width, list_top, list_height) {
+            return false;
+        }
+        let local_y = position.1 - list_top;
+        self.scrollbar_drag =
+            Some((local_y - geometry.thumb_top).clamp(0.0, geometry.thumb_height));
+        self.hovered_row = None;
+        self.scrollbar_hovered = true;
+        self.update_scrollbar_drag(position.1, list_top);
+        cx.notify();
+        true
+    }
+
+    fn update_scrollbar_drag(&mut self, pointer_y: f32, list_top: f32) {
+        let (_, list_height) = self.list_geometry();
+        let Some(geometry) = self.scrollbar_geometry() else {
+            self.scrollbar_drag = None;
+            return;
+        };
+        let Some(grab_offset) = self.scrollbar_drag else {
+            return;
+        };
+        let offset = ui_kit::scrollbar_drag_offset(
+            pointer_y - list_top,
+            grab_offset,
+            list_height,
+            geometry.thumb_height,
+            geometry.max_scroll,
+        );
+        let selection =
+            scrollbar_selection(offset).min(self.query_state.list().rows().len().saturating_sub(1));
+        self.query_state.list_mut().select(selection);
+    }
+
     fn replace_utf8_range(&mut self, range: Range<usize>, text: &str) {
         let range = normalized_range(&self.query_state.query(), range);
         let mut next = self.query_state.query().to_owned();
@@ -1050,11 +1218,14 @@ impl EntityInputHandler for Launcher {
         Some(Bounds::from_corners(
             point(
                 element_bounds.left() + line.x_for_index(start) - px(self.input_scroll_x),
-                element_bounds.top(),
+                element_bounds.top()
+                    + px(input_line_origin_y(f32::from(element_bounds.size.height))),
             ),
             point(
                 element_bounds.left() + line.x_for_index(end) - px(self.input_scroll_x),
-                element_bounds.bottom(),
+                element_bounds.top()
+                    + px(input_line_origin_y(f32::from(element_bounds.size.height))
+                        + typography::LAUNCHER_SEARCH_LINE),
             ),
         ))
     }
@@ -1202,17 +1373,49 @@ impl Render for Launcher {
                 }
             }))
             .on_scroll(cx.listener(Launcher::scroll))
+            .on_mouse_move(cx.listener(|view, event: &gpui::MouseMoveEvent, _, cx| {
+                if view.scrollbar_drag.is_some() {
+                    return;
+                }
+                let (list_top, list_height) = view.list_geometry();
+                let position = (f32::from(event.position.x), f32::from(event.position.y));
+                let in_list = (list_top..=list_top + list_height).contains(&position.1);
+                let over_scrollbar = in_list
+                    && view.scrollbar_geometry().is_some()
+                    && scrollbar_hit_test(
+                        position,
+                        geometry::LAUNCHER_WIDTH,
+                        list_top,
+                        list_height,
+                    );
+                let scrollbar_hovered = over_scrollbar && view.hover_allowed();
+                if view.scrollbar_hovered != scrollbar_hovered {
+                    view.scrollbar_hovered = scrollbar_hovered;
+                    cx.notify();
+                }
+                if scrollbar_hovered {
+                    view.hovered_row = None;
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|view, _, _, cx| {
+                    if view.scrollbar_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .child(
                 div()
                     .h(px(geometry::LAUNCHER_QUERY_HEIGHT))
                     .w_full()
                     .flex()
                     .items_center()
-                    .pl_4()
-                    .pr_4()
+                    .px(px(20.0))
+                    .gap(px(geometry::SPACE_MD))
                     .border_b_1()
-                    .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-                    .bg(rgba(0xFFFFFF08))
+                    .border_color(rgba(0xFFFFFF12))
+                    .bg(rgba(0xFFFFFF05))
                     .cursor(CursorStyle::IBeam)
                     .on_mouse_down(
                         gpui::MouseButton::Left,
@@ -1230,30 +1433,21 @@ impl Render for Launcher {
                             cx.notify();
                         }),
                     )
+                    .child(ui_kit::icon(
+                        icons::SEARCH,
+                        18.0,
+                        rgb(colors::MUTED.to_rgb_u32()).into(),
+                    ))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .h_full()
+                            .flex()
+                            .items_center()
                             .child(LauncherInputElement {
                                 entity: cx.weak_entity(),
                             }),
-                    )
-                    .when(
-                        self.query_status == LauncherQueryStatus::Loading,
-                        |header| {
-                            header.child(
-                                div()
-                                    .pl_2()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .text_size(px(typography::LAUNCHER_BADGE_SIZE))
-                                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
-                                    .child("●")
-                                    .child("加载中"),
-                            )
-                        },
                     ),
             );
 
@@ -1262,37 +1456,61 @@ impl Render for Launcher {
             root = root.child(
                 div()
                     .flex_1()
-                    .p(px(geometry::SPACE_LG))
+                    .px(px(geometry::SPACE_LG))
+                    .py(px(geometry::SPACE_XS))
                     .flex()
-                    .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap_3()
                     .child(
                         div()
-                            .text_size(px(typography::LAUNCHER_EMPTY_SIZE))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(colors::TEXT.to_rgb_u32()))
-                            .child(error.message()),
-                    )
-                    .child(
-                        div()
-                            .id("launcher-query-retry")
-                            .px_3()
-                            .py_1()
-                            .rounded(px(geometry::RADIUS_SMALL))
+                            .w_full()
+                            .max_w(px(440.0))
+                            .px(px(geometry::SPACE_LG))
+                            .py(px(geometry::SPACE_SM))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(geometry::SPACE_MD))
+                            .rounded(px(10.0))
                             .border_1()
                             .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-                            .bg(rgb(colors::FIELD.to_rgb_u32()))
-                            .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
-                            .text_color(rgb(colors::TEXT.to_rgb_u32()))
-                            .cursor(CursorStyle::PointingHand)
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                window.focus(&view.focus_handle, cx);
-                                view.start_query(cx);
-                                view.sync_window_height(window);
-                            }))
-                            .child("重试"),
+                            .bg(rgb(colors::CARD.to_rgb_u32()))
+                            .child(ui_kit::icon(
+                                icons::WARNING,
+                                22.0,
+                                rgb(colors::WARNING.to_rgb_u32()).into(),
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
+                                    .line_height(px(typography::LAUNCHER_SUBTITLE_LINE))
+                                    .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                                    .child(error.message()),
+                            )
+                            .child(
+                                div()
+                                    .id("launcher-query-retry")
+                                    .h(px(32.0))
+                                    .px(px(geometry::SPACE_LG))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(6.0))
+                                    .bg(rgb(colors::ACCENT_SOFT.to_rgb_u32()))
+                                    .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
+                                    .line_height(px(typography::LAUNCHER_SUBTITLE_LINE))
+                                    .text_color(rgb(colors::ACCENT_TEXT.to_rgb_u32()))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(|style| style.bg(rgba(0x0A84FF33)))
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        window.focus(&view.focus_handle, cx);
+                                        view.start_query(cx);
+                                        view.sync_window_height(window);
+                                    }))
+                                    .child("重试"),
+                            ),
                     ),
             );
         } else if rows.is_empty() && self.query_status == LauncherQueryStatus::Loading {
@@ -1300,39 +1518,90 @@ impl Render for Launcher {
                 div()
                     .flex_1()
                     .flex()
+                    .flex_row()
                     .items_center()
                     .justify_center()
+                    .gap(px(geometry::SPACE_MD))
                     .text_size(px(typography::LAUNCHER_EMPTY_SIZE))
+                    .line_height(px(typography::LAUNCHER_EMPTY_LINE))
                     .text_color(rgb(colors::MUTED.to_rgb_u32()))
-                    .child("正在加载搜索结果…"),
+                    .child(ui_kit::spinner(22.0))
+                    .child("正在搜索…"),
             );
         } else if rows.is_empty() {
-            let hint = match self
+            let hint = self
                 .query_state
                 .empty_hint()
-                .unwrap_or(LauncherEmptyHint::RecentApps)
-            {
+                .unwrap_or(LauncherEmptyHint::RecentApps);
+            let message = match hint {
                 LauncherEmptyHint::RecentApps => "最近打开",
                 LauncherEmptyHint::TypeFileOrPath => {
-                    "输入文件名或路径，按 Enter 在 Everything 中搜索"
+                    "输入文件或路径，按 Enter 在 Everything 中搜索"
                 }
                 LauncherEmptyHint::SearchEverything => "按 Enter 在 Everything 中搜索",
-                LauncherEmptyHint::EverythingUnavailable => "未找到 Everything，请输入其他内容",
+                LauncherEmptyHint::EverythingUnavailable => "未找到 Everything",
                 LauncherEmptyHint::NoMatches => "没有匹配的结果",
             };
             root = root.child(
                 div()
                     .flex_1()
+                    .px(px(geometry::SPACE_XL))
                     .flex()
+                    .flex_row()
                     .items_center()
                     .justify_center()
+                    .gap(px(geometry::SPACE_MD))
                     .text_size(px(typography::LAUNCHER_EMPTY_SIZE))
+                    .line_height(px(typography::LAUNCHER_EMPTY_LINE))
+                    .text_center()
                     .text_color(rgb(colors::MUTED.to_rgb_u32()))
-                    .child(hint),
+                    .child(ui_kit::icon(
+                        empty_state_glyph(hint),
+                        30.0,
+                        rgb(colors::MUTED.to_rgb_u32()).into(),
+                    ))
+                    .child(message),
             );
         } else {
             let scroll_offset = self.query_state.list().scroll_offset();
             let selected = self.query_state.list().selected();
+            let mut list = div()
+                .id("launcher-results")
+                .relative()
+                .flex_1()
+                .w_full()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
+                        if view.hover_allowed()
+                            && view.begin_scrollbar_drag(
+                                (f32::from(event.position.x), f32::from(event.position.y)),
+                                geometry::LAUNCHER_WIDTH,
+                                cx,
+                            )
+                        {
+                            cx.stop_propagation();
+                        }
+                    }),
+                )
+                .on_mouse_move(cx.listener(|view, event: &gpui::MouseMoveEvent, _, cx| {
+                    if view.scrollbar_drag.is_some() {
+                        let (list_top, _) = view.list_geometry();
+                        view.update_scrollbar_drag(f32::from(event.position.y), list_top);
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_up(
+                    gpui::MouseButton::Left,
+                    cx.listener(|view, _, _, cx| {
+                        if view.scrollbar_drag.take().is_some() {
+                            cx.notify();
+                        }
+                    }),
+                );
             for (visible_index, row) in rows.iter().enumerate() {
                 let absolute_index = scroll_offset + visible_index;
                 let is_selected = selected == Some(absolute_index);
@@ -1346,28 +1615,38 @@ impl Render for Launcher {
                 } else {
                     String::new()
                 };
-                root = root.child(
+                list = list.child(
                     div()
                         .id(ElementId::named_usize("launcher-row", absolute_index))
                         .h(px(geometry::LAUNCHER_ROW_HEIGHT))
-                        .w_full()
+                        .mx(px(geometry::SPACE_SM))
                         .flex()
                         .items_center()
-                        .gap_3()
-                        .px_4()
+                        .pl(px(geometry::SPACE_MD))
+                        .pr(px(geometry::SPACE_MD))
+                        .gap(px(geometry::SPACE_MD))
                         .relative()
-                        .border_b_1()
-                        .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                        .rounded(px(10.0))
+                        .border_1()
+                        .border_color(rgba(0x00000000))
                         .when(is_selected, |row| {
                             row.bg(rgb(colors::LAUNCHER_SELECTION_FILL.to_rgb_u32()))
+                                .border_color(rgba(0x0A84FF66))
                         })
+                        .when(
+                            !is_selected && self.hovered_row == Some(absolute_index),
+                            |row| row.bg(rgb(colors::HOVER.to_rgb_u32())),
+                        )
                         .cursor(CursorStyle::PointingHand)
                         .on_mouse_move(cx.listener(move |view, _, _, cx| {
-                            if view.hover_allowed()
-                                && view.query_state.list().selected() != Some(absolute_index)
-                            {
-                                view.query_state.list_mut().select(absolute_index);
-                                cx.notify();
+                            if view.scrollbar_drag.is_none() && view.hover_allowed() {
+                                if view.query_state.list().selected() != Some(absolute_index) {
+                                    view.query_state.list_mut().select(absolute_index);
+                                }
+                                if view.hovered_row != Some(absolute_index) {
+                                    view.hovered_row = Some(absolute_index);
+                                    cx.notify();
+                                }
                             }
                         }))
                         .on_click(cx.listener(move |view, _, _, cx| {
@@ -1379,28 +1658,25 @@ impl Render for Launcher {
                                 div()
                                     .absolute()
                                     .left_0()
-                                    .top_0()
-                                    .bottom_0()
-                                    .w(px(2.0))
+                                    .top(px(8.0))
+                                    .bottom(px(8.0))
+                                    .w(px(3.0))
+                                    .rounded_full()
                                     .bg(rgb(colors::ACCENT.to_rgb_u32())),
                             )
                         })
                         .child(
                             div()
-                                .size(px(32.0))
+                                .size(px(36.0))
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .rounded(px(6.0))
-                                .bg(rgb(colors::CARD.to_rgb_u32()))
-                                .text_color(rgb(if is_selected {
-                                    colors::TEXT
-                                } else {
-                                    colors::MUTED
-                                }
-                                .to_rgb_u32()))
-                                .child(launcher_icon(&row.icon_path)),
+                                .rounded(px(8.0))
+                                .bg(rgb(colors::TILE.to_rgb_u32()))
+                                .border_1()
+                                .border_color(rgba(0xFFFFFF12))
+                                .child(launcher_icon(&row.icon_path, launcher_icon_glyph(row))),
                         )
                         .child(
                             div()
@@ -1408,16 +1684,13 @@ impl Render for Launcher {
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .gap_1()
+                                .gap(px(2.0))
                                 .child(
                                     div()
                                         .w_full()
                                         .text_size(px(typography::LAUNCHER_TITLE_SIZE))
-                                        .font_weight(if is_selected {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
+                                        .line_height(px(typography::LAUNCHER_TITLE_LINE))
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .whitespace_nowrap()
                                         .overflow_hidden()
                                         .text_ellipsis()
@@ -1427,6 +1700,7 @@ impl Render for Launcher {
                                     div()
                                         .w_full()
                                         .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
+                                        .line_height(px(typography::LAUNCHER_SUBTITLE_LINE))
                                         .text_color(rgb(if is_selected {
                                             colors::TEXT
                                         } else {
@@ -1439,29 +1713,51 @@ impl Render for Launcher {
                                         .child(subtitle.to_owned()),
                                 ),
                         )
-                        .child(
-                            div()
-                                .min_w(px(22.0))
-                                .h(px(20.0))
-                                .px_1()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(4.0))
-                                .bg(rgb(colors::KEYCAP.to_rgb_u32()))
-                                .text_size(px(typography::LAUNCHER_BADGE_SIZE))
-                                .text_color(rgb(if is_selected {
-                                    colors::TEXT
-                                } else {
-                                    colors::MUTED
-                                }
-                                .to_rgb_u32()))
-                                .child(format!("Alt+{badge}")),
-                        ),
+                        .child(keycap(format!("Alt+{badge}"), is_selected)),
                 );
             }
+            if let Some(geometry) = self.scrollbar_geometry() {
+                let (_, list_height) = self.list_geometry();
+                list = list.child(ui_kit::render_scrollbar(
+                    "launcher-scrollbar",
+                    geometry,
+                    list_height,
+                    self.scrollbar_hovered || self.scrollbar_drag.is_some(),
+                ));
+            }
+            root = root.child(list);
         }
-        root
+        root = root
+            .child(
+                div()
+                    .h(px(geometry::LAUNCHER_FOOTER_HEIGHT))
+                    .w_full()
+                    .flex_shrink_0()
+                    .px(px(20.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.0))
+                    .border_t_1()
+                    .border_color(rgba(0xFFFFFF12))
+                    .bg(rgba(0x00000012))
+                    .text_size(px(typography::LAUNCHER_FOOTER_SIZE))
+                    .line_height(px(typography::LAUNCHER_FOOTER_LINE))
+                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .child(footer_keycap("↑↓"))
+                    .child("选择")
+                    .child("·")
+                    .child(footer_keycap("Enter"))
+                    .child("打开")
+                    .child("·")
+                    .child(footer_keycap("Ctrl+Enter"))
+                    .child("Everything")
+                    .child("·")
+                    .child(footer_keycap("Esc"))
+                    .child("关闭"),
+            )
+            .child(div().h(px(geometry::LAUNCHER_BOTTOM_GAP)).w_full());
+        ui_kit::animate_show_slide(self.show_generation, root)
     }
 }
 
@@ -1605,7 +1901,7 @@ impl Element for LauncherInputElement {
             selection: selection_bounds,
             caret_index,
             focused,
-            line_height: window.line_height(),
+            line_height: px(typography::LAUNCHER_SEARCH_LINE),
         })
     }
 
@@ -1627,7 +1923,11 @@ impl Element for LauncherInputElement {
         let Some(state) = state.take() else {
             return;
         };
-        let origin = bounds.origin + point(-px(state.scroll_x), px(12.0));
+        let origin = bounds.origin
+            + point(
+                -px(state.scroll_x),
+                px(input_line_origin_y(f32::from(bounds.size.height))),
+            );
         if state.focused {
             if let Some((start, end)) = state.selection {
                 window.paint_quad(fill(
@@ -1785,22 +2085,32 @@ mod tests {
 
     #[test]
     fn height_tracks_results_and_caps_at_eight_rows() {
-        assert_eq!(launcher_height(0), 130.0);
-        assert_eq!(launcher_height(1), 130.0);
-        assert_eq!(launcher_height(8), 550.0);
-        assert_eq!(launcher_height(80), 550.0);
+        assert_eq!(launcher_height(0), 162.0);
+        assert_eq!(launcher_height(1), 162.0);
+        assert_eq!(launcher_height(8), 582.0);
+        assert_eq!(launcher_height(80), 582.0);
     }
 
     #[test]
-    fn launcher_icon_keeps_placeholders_for_empty_or_relative_paths() {
-        assert_eq!(launcher_icon_fallback(""), "◆");
-        assert_eq!(launcher_icon_fallback("missing.png"), "▣");
+    fn launcher_icon_uses_type_aware_font_placeholders() {
+        let app = LauncherRow::default();
+        let url = LauncherRow {
+            result_type: "url".into(),
+            ..Default::default()
+        };
+        let file = LauncherRow {
+            action: "open_file".into(),
+            ..Default::default()
+        };
+        assert_eq!(launcher_icon_glyph(&app), icons::APP);
+        assert_eq!(launcher_icon_glyph(&url), icons::GLOBE);
+        assert_eq!(launcher_icon_glyph(&file), icons::DOCUMENT);
         assert_eq!(launcher_icon_path(""), None);
         assert_eq!(launcher_icon_path("icons/app.png"), None);
         assert_eq!(launcher_icon_path("./app.ico"), None);
 
-        let _ = launcher_icon("");
-        let _ = launcher_icon("icons/app.png");
+        let _ = launcher_icon("", icons::APP);
+        let _ = launcher_icon("icons/app.png", icons::APP);
     }
 
     #[test]
@@ -1935,6 +2245,66 @@ mod tests {
         }
         assert_eq!(state.list().selected(), Some(15));
         assert_eq!(state.list().scroll_offset(), 8);
+    }
+
+    #[test]
+    fn scrollbar_tracks_the_first_visible_row_over_the_complete_result_set() {
+        assert!(launcher_scrollbar(0, 8).is_none());
+        let start = launcher_scrollbar(0, 20).unwrap();
+        assert_eq!(start.thumb_top, 0.0);
+        assert_eq!(start.thumb_height, 192.0);
+        assert_eq!(start.max_scroll, 720.0);
+
+        let middle = launcher_scrollbar(6, 20).unwrap();
+        assert_eq!(middle.thumb_top, 144.0);
+        let end = launcher_scrollbar(12, 20).unwrap();
+        assert_eq!(end.thumb_top, 288.0);
+    }
+
+    #[test]
+    fn scrollbar_hit_area_only_covers_the_right_edge_of_the_list() {
+        assert!(scrollbar_hit_test((632.0, 100.0), 640.0, 64.0, 480.0));
+        assert!(!scrollbar_hit_test((620.0, 100.0), 640.0, 64.0, 480.0));
+        assert!(!scrollbar_hit_test((632.0, 40.0), 640.0, 64.0, 480.0));
+        assert!(!scrollbar_hit_test((632.0, 545.0), 640.0, 64.0, 480.0));
+    }
+
+    #[test]
+    fn scrollbar_drag_maps_pixels_to_the_nearest_result_row() {
+        let geometry = launcher_scrollbar(0, 20).unwrap();
+        let offset = ui_kit::scrollbar_drag_offset(
+            144.0,
+            0.0,
+            480.0,
+            geometry.thumb_height,
+            geometry.max_scroll,
+        );
+        assert_eq!(scrollbar_selection(offset), 6);
+        assert_eq!(scrollbar_selection(geometry.max_scroll), 12);
+    }
+
+    #[test]
+    fn input_line_is_centered_in_the_search_field_for_ime_bounds() {
+        assert_eq!(input_line_origin_y(geometry::LAUNCHER_QUERY_HEIGHT), 20.0);
+        assert_eq!(
+            input_line_origin_y(geometry::LAUNCHER_QUERY_HEIGHT) + typography::LAUNCHER_SEARCH_LINE,
+            44.0
+        );
+    }
+
+    #[test]
+    fn empty_states_have_distinct_iconography_and_keep_one_row_of_space() {
+        assert_ne!(
+            empty_state_glyph(LauncherEmptyHint::RecentApps),
+            empty_state_glyph(LauncherEmptyHint::EverythingUnavailable)
+        );
+        assert_eq!(
+            launcher_height(0),
+            geometry::LAUNCHER_QUERY_HEIGHT
+                + geometry::LAUNCHER_ROW_HEIGHT
+                + geometry::LAUNCHER_FOOTER_HEIGHT
+                + geometry::LAUNCHER_BOTTOM_GAP
+        );
     }
 
     #[test]
