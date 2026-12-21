@@ -43,7 +43,7 @@
 - `.cargo/config.toml` 仍指向 rsproxy sparse index，尚未切到 `vendored-sources`。
 - `target` 约 1829.3 MiB；`deps` 中有一份 2026-12-21 21:20 生成的旧 `tools3000_ui_gpui` staticlib，但它早于 `gpui_platform` 依赖，不能作为可交付产物。
 - 本机默认 `rustc` 是 stable 1.96.0；已安装 nightly 1.98.0-nightly（2026-05-28）。`gpui 0.3.0` 的 edition 2024 代码使用 `DropGuard`，stable 编不过。
-- vendored `gpui` 当前有一处本地补丁：`vendor/gpui/src/gpui.rs` 添加 `#![feature(drop_guard)]`，并同步了 `.cargo-checksum.json`。这是可复现性风险，必须保留补丁说明并防止重新 vendor 时静默覆盖。
+- 早期曾在 vendored `gpui` 加 `#![feature(drop_guard)]`；最终方案已改为保持上游未修改，通过 nightly rustflags `-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)` 编译（后者供 `gpui-macros` 的 `trim_prefix`）。vendor 仍不提交。
 
 因此，CMake 接入的前置条件不是“已有 staticlib 文件”，而是：**补齐 vendor、nightly 冒烟 exe 实际开窗通过、C ABI 不再是空壳**。
 
@@ -459,7 +459,7 @@ staticlib 已在 exe 内，单改一个 DLL 不能移除 GPUI。若新 exe 在�
 | --- | --- | --- |
 | nightly 漂移 | 同一 lock 在不同日期编出不同行为或直接失败 | 记录 nightly 日期/版本；升级时重跑冒烟；CI 使用固定 toolchain |
 | vendor 不完整 | `--offline` 配置或构建失败 | 先补齐 `gpui_platform*`，再切 vendored-sources；CMake 明确失败，不偷偷联网 |
-| 本地 `drop_guard` 补丁 | 重新 vendor 可能覆盖，checksum 不一致 | 保留补丁说明和校验步骤；把补丁文件纳入构建审计 |
+| nightly rustflags | CMake/CI 忘记传 flag 会编不过 | 统一传 `-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)`；vendor 保持上游未修改 |
 | vendor 约 288 MiB、target 约 1.8 GiB | 仓库/磁盘/清理成本 | vendor 只进源码树；target 放 build 下；发布包不带两者 |
 | ThinLTO + codegen-units=1 | 冷链接慢、内存高 | 首次手动构建并记录耗时；不要同时跑多个 cargo；按机器内存限制 jobs |
 | Cargo 与 C++ 并行构建 | 抢 CPU/内存和文件锁 | 第一波让 CMake 串行驱动 GPUI target；稳定后再评估并行 |
