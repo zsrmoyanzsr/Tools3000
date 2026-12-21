@@ -31,6 +31,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 option(TOOLS3000_ENABLE_MSVC_ANALYSIS "Run MSVC static analysis on security-sensitive targets" OFF)
 option(TOOLS3000_SKIP_POSTBUILD_UI_SYNC "Skip copying ui/dist in Tools3000 POST_BUILD (parallel pipeline syncs after join)" OFF)
+option(TOOLS3000_ENABLE_GPUI "Build and link the Rust GPUI daily UI" OFF)
 
 if(MSVC)
     add_compile_options(/FS /utf-8)
@@ -296,6 +297,55 @@ find_program(RUSTC_EXECUTABLE rustc HINTS "$ENV{USERPROFILE}/.cargo/bin")
 if(NOT RUSTC_EXECUTABLE)
     message(FATAL_ERROR "rustc not found! Required for tools3000_content_rs.")
 endif()
+# GPUI and the existing direct-rustc staticlibs must share one Rust std ABI.
+# Keep the default toolchain untouched unless the optional GPUI target is ON.
+set(TOOLS3000_RUSTC_EXECUTABLE "${RUSTC_EXECUTABLE}")
+if(TOOLS3000_ENABLE_GPUI)
+    find_program(RUSTUP_EXECUTABLE NAMES rustup rustup.exe
+        HINTS "$ENV{CARGO_HOME}/bin" "$ENV{USERPROFILE}/.cargo/bin")
+    if(NOT RUSTUP_EXECUTABLE)
+        message(FATAL_ERROR "rustup not found! Required to select nightly rustc when TOOLS3000_ENABLE_GPUI is ON.")
+    endif()
+    execute_process(
+        COMMAND "${RUSTUP_EXECUTABLE}" which --toolchain nightly rustc
+        RESULT_VARIABLE TOOLS3000_GPUI_RUSTC_PATH_RESULT
+        OUTPUT_VARIABLE TOOLS3000_GPUI_RUSTC_PATH
+        ERROR_VARIABLE TOOLS3000_GPUI_RUSTC_PATH_ERROR
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    if(NOT TOOLS3000_GPUI_RUSTC_PATH_RESULT EQUAL 0)
+        message(FATAL_ERROR
+            "Unable to locate nightly rustc for TOOLS3000_ENABLE_GPUI. "
+            "Install it with 'rustup toolchain install nightly'. "
+            "rustup reported: ${TOOLS3000_GPUI_RUSTC_PATH_ERROR}")
+    endif()
+    set(TOOLS3000_RUSTC_EXECUTABLE "${TOOLS3000_GPUI_RUSTC_PATH}")
+endif()
+execute_process(
+    COMMAND "${TOOLS3000_RUSTC_EXECUTABLE}" --version
+    RESULT_VARIABLE TOOLS3000_RUSTC_VERSION_RESULT
+    OUTPUT_VARIABLE TOOLS3000_RUSTC_VERSION
+    ERROR_VARIABLE TOOLS3000_RUSTC_VERSION_ERROR
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+)
+if(NOT TOOLS3000_RUSTC_VERSION_RESULT EQUAL 0)
+    message(FATAL_ERROR "Unable to run selected rustc: ${TOOLS3000_RUSTC_VERSION_ERROR}")
+endif()
+set(TOOLS3000_RUSTC_BUILD_ID "${TOOLS3000_RUSTC_EXECUTABLE}|${TOOLS3000_RUSTC_VERSION}")
+if(TOOLS3000_ENABLE_GPUI OR DEFINED TOOLS3000_RUSTC_BUILD_ID_CACHE)
+    if(NOT TOOLS3000_RUSTC_BUILD_ID_CACHE STREQUAL TOOLS3000_RUSTC_BUILD_ID)
+        # Existing custom commands only track their source files. Drop stale
+        # staticlibs when switching toolchains so an OFF->ON toggle cannot reuse
+        # stable Rust std objects in the nightly link.
+        file(REMOVE
+            "${CMAKE_BINARY_DIR}/lib/tools3000_content_rs.lib"
+            "${CMAKE_BINARY_DIR}/lib/tools3000_clipboard_rs.lib"
+            "${CMAKE_BINARY_DIR}/lib/tools3000_kbd_remap_rs.lib"
+        )
+    endif()
+endif()
+set(TOOLS3000_RUSTC_BUILD_ID_CACHE "${TOOLS3000_RUSTC_BUILD_ID}" CACHE INTERNAL "Rust compiler used for direct staticlibs" FORCE)
+message(STATUS "Direct Rust staticlib compiler: ${TOOLS3000_RUSTC_VERSION}")
 if("${CMAKE_GENERATOR_PLATFORM}" STREQUAL "ARM64" OR "${VCPKG_TARGET_TRIPLET}" MATCHES "^arm64" OR "${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(ARM64|aarch64|arm64)$")
     set(RUSTC_TARGET_TRIPLE "aarch64-pc-windows-msvc")
 else()
@@ -306,7 +356,7 @@ set(RUST_CONTENT_SRC "${CMAKE_SOURCE_DIR}/src/service/rust_content/src/lib.rs")
 add_custom_command(
     OUTPUT "${RUST_CONTENT_LIB}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/lib"
-    COMMAND "${RUSTC_EXECUTABLE}" --edition 2021 --crate-name tools3000_content_rs -C metadata=tools3000_content_rs --crate-type staticlib --target "${RUSTC_TARGET_TRIPLE}" -C opt-level=3 -C panic=abort "${RUST_CONTENT_SRC}" -o "${RUST_CONTENT_LIB}"
+    COMMAND "${TOOLS3000_RUSTC_EXECUTABLE}" --edition 2021 --crate-name tools3000_content_rs -C metadata=tools3000_content_rs --crate-type staticlib --target "${RUSTC_TARGET_TRIPLE}" -C opt-level=3 -C panic=abort "${RUST_CONTENT_SRC}" -o "${RUST_CONTENT_LIB}"
     DEPENDS
         "${RUST_CONTENT_SRC}"
         "${CMAKE_SOURCE_DIR}/src/service/rust_content/src/constants.rs"
@@ -357,7 +407,7 @@ set(RUST_CLIPBOARD_SRC "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/lib
 add_custom_command(
     OUTPUT "${RUST_CLIPBOARD_LIB}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/lib"
-    COMMAND "${RUSTC_EXECUTABLE}" --edition 2021 --crate-name tools3000_clipboard_rs -C metadata=tools3000_clipboard_rs --crate-type staticlib --target "${RUSTC_TARGET_TRIPLE}" -C opt-level=3 -C panic=abort "${RUST_CLIPBOARD_SRC}" -o "${RUST_CLIPBOARD_LIB}"
+    COMMAND "${TOOLS3000_RUSTC_EXECUTABLE}" --edition 2021 --crate-name tools3000_clipboard_rs -C metadata=tools3000_clipboard_rs --crate-type staticlib --target "${RUSTC_TARGET_TRIPLE}" -C opt-level=3 -C panic=abort "${RUST_CLIPBOARD_SRC}" -o "${RUST_CLIPBOARD_LIB}"
     DEPENDS
         "${RUST_CLIPBOARD_SRC}"
         "${CMAKE_SOURCE_DIR}/src/clipboard/rust_clipboard/src/model.rs"
@@ -376,7 +426,7 @@ set(RUST_KBD_REMAP_SRC "${CMAKE_SOURCE_DIR}/src/keyboard_remapper/rust_engine/sr
 add_custom_command(
     OUTPUT "${RUST_KBD_REMAP_LIB}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/lib"
-    COMMAND "${RUSTC_EXECUTABLE}" --edition 2021 --crate-name tools3000_kbd_remap_rs -C metadata=tools3000_kbd_remap_rs --crate-type staticlib --target "${RUSTC_TARGET_TRIPLE}" -C opt-level=3 -C panic=abort "${RUST_KBD_REMAP_SRC}" -o "${RUST_KBD_REMAP_LIB}"
+    COMMAND "${TOOLS3000_RUSTC_EXECUTABLE}" --edition 2021 --crate-name tools3000_kbd_remap_rs -C metadata=tools3000_kbd_remap_rs --crate-type staticlib --target "${RUSTC_TARGET_TRIPLE}" -C opt-level=3 -C panic=abort "${RUST_KBD_REMAP_SRC}" -o "${RUST_KBD_REMAP_LIB}"
     DEPENDS
         "${RUST_KBD_REMAP_SRC}"
         "${CMAKE_SOURCE_DIR}/src/keyboard_remapper/rust_engine/Cargo.toml"
@@ -384,6 +434,69 @@ add_custom_command(
     VERBATIM
 )
 add_custom_target(tools3000_kbd_remap_rs_target DEPENDS "${RUST_KBD_REMAP_LIB}")
+
+# GPUI has a third-party Cargo graph, so it stays separate from the direct-rustc
+# targets above. This target always asks Cargo to resolve incremental work;
+# copy_if_different keeps Tools3000 from relinking when the staticlib is unchanged.
+if(TOOLS3000_ENABLE_GPUI)
+    if(NOT WIN32)
+        message(FATAL_ERROR "TOOLS3000_ENABLE_GPUI currently requires Windows.")
+    endif()
+    if(NOT RUSTC_TARGET_TRIPLE STREQUAL "x86_64-pc-windows-msvc")
+        message(FATAL_ERROR "TOOLS3000_ENABLE_GPUI currently requires x64 Windows.")
+    endif()
+
+    set(TOOLS3000_GPUI_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/src/ui_gpui/Cargo.toml")
+    if(NOT EXISTS "${TOOLS3000_GPUI_MANIFEST}")
+        message(FATAL_ERROR "TOOLS3000_ENABLE_GPUI is ON, but ${TOOLS3000_GPUI_MANIFEST} does not exist.")
+    endif()
+
+    find_program(CARGO_EXECUTABLE NAMES cargo cargo.exe
+        HINTS "$ENV{CARGO_HOME}/bin" "$ENV{USERPROFILE}/.cargo/bin")
+    if(NOT CARGO_EXECUTABLE)
+        message(FATAL_ERROR "cargo not found! Required when TOOLS3000_ENABLE_GPUI is ON.")
+    endif()
+    execute_process(
+        COMMAND "${CARGO_EXECUTABLE}" +nightly --version
+        RESULT_VARIABLE TOOLS3000_GPUI_NIGHTLY_RESULT
+        OUTPUT_VARIABLE TOOLS3000_GPUI_NIGHTLY_VERSION
+        ERROR_VARIABLE TOOLS3000_GPUI_NIGHTLY_ERROR
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    if(NOT TOOLS3000_GPUI_NIGHTLY_RESULT EQUAL 0)
+        message(FATAL_ERROR
+            "cargo +nightly is required when TOOLS3000_ENABLE_GPUI is ON. "
+            "Install it with 'rustup toolchain install nightly'. "
+            "Cargo reported: ${TOOLS3000_GPUI_NIGHTLY_ERROR}")
+    endif()
+    message(STATUS "GPUI Cargo toolchain: ${TOOLS3000_GPUI_NIGHTLY_VERSION}")
+
+    set(TOOLS3000_GPUI_TARGET_DIR "${CMAKE_BINARY_DIR}/ui_gpui-target"
+        CACHE PATH "Cargo target directory for the GPUI staticlib")
+    set(RUST_GPUI_LIB "${CMAKE_BINARY_DIR}/lib/tools3000_ui_gpui.lib")
+    set(TOOLS3000_GPUI_CARGO_LIB
+        "${TOOLS3000_GPUI_TARGET_DIR}/${RUSTC_TARGET_TRIPLE}/release/tools3000_ui_gpui.lib")
+    set(TOOLS3000_GPUI_RUSTFLAGS
+        "-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)")
+    add_custom_target(tools3000_ui_gpui_target
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/lib"
+        COMMAND "${CMAKE_COMMAND}" -E env
+            "RUSTFLAGS=${TOOLS3000_GPUI_RUSTFLAGS}"
+            "CARGO_TARGET_DIR=${TOOLS3000_GPUI_TARGET_DIR}"
+            "CARGO_PROFILE_RELEASE_PANIC=abort"
+            "RUSTC=${TOOLS3000_RUSTC_EXECUTABLE}"
+            "${CARGO_EXECUTABLE}" +nightly build --release --locked --lib
+                --manifest-path "${TOOLS3000_GPUI_MANIFEST}"
+                --target "${RUSTC_TARGET_TRIPLE}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${TOOLS3000_GPUI_CARGO_LIB}" "${RUST_GPUI_LIB}"
+        BYPRODUCTS "${RUST_GPUI_LIB}"
+        COMMENT "Building Rust GPUI staticlib with nightly (tools3000_ui_gpui.lib)..."
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/src/ui_gpui"
+        VERBATIM
+        USES_TERMINAL
+    )
+endif()
 
 set(UI_OBJECT_SOURCES
     src/keyboard_remapper/KeyboardRemapper.cpp
@@ -595,6 +708,14 @@ target_include_directories(Tools3000 PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(Tools3000 PRIVATE "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}" Tools3000Core
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version bcrypt propsys ${TOOLS3000_RUST_STD_WIN_LIBS}
 )
+if(TOOLS3000_ENABLE_GPUI)
+    add_dependencies(Tools3000 tools3000_ui_gpui_target)
+    target_include_directories(Tools3000 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/ui_gpui/include")
+    target_compile_definitions(Tools3000 PRIVATE TOOLS3000_ENABLE_GPUI=1)
+    target_link_libraries(Tools3000 PRIVATE "${RUST_GPUI_LIB}")
+    # Fail the build if the archive is empty or its C ABI cannot be linked.
+    target_link_options(Tools3000 PRIVATE "/INCLUDE:t3k_gpui_start")
+endif()
 
 # A runnable host build contains only the GPUI migration allowlist. Dropped
 # plugin targets remain buildable for source/tests but are never deployed.

@@ -38,6 +38,16 @@ $Cases = @(
         Name = "deploy-clean"
         ExpectedExit = 0
         Required = @()
+    },
+    @{
+        Name = "cmake-gpui"
+        ExpectedExit = 0
+        Required = @()
+    },
+    @{
+        Name = "cmake-gpui-broken"
+        ExpectedExit = 1
+        Required = @("drop_guard rustflag", "forced offline build")
     }
 )
 

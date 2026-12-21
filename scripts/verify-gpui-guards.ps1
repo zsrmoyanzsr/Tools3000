@@ -344,8 +344,45 @@ function Test-DeploymentBoundaries {
     Write-Host "[INFO] Scanned $($deployFiles.Count) GPUI/build/deploy files."
 }
 
+function Test-CMakeGpuiBuildIntegration {
+    if (-not $GpuiPresent) {
+        return
+    }
+    $cmakePath = Join-Path $ProjectRoot "CMakeLists.txt"
+    if (-not (Test-Path -LiteralPath $cmakePath -PathType Leaf)) {
+        return
+    }
+    $cmake = Get-Content -LiteralPath $cmakePath -Raw
+    if ($cmake -notmatch 'TOOLS3000_ENABLE_GPUI') {
+        return
+    }
+    $requiredPatterns = [ordered]@{
+        "default-off option" = 'option\s*\(\s*TOOLS3000_ENABLE_GPUI\s+"[^"]+"\s+OFF\s*\)'
+        "drop_guard rustflag" = '-Zcrate-attr=feature\(drop_guard\)'
+        "trim_prefix_suffix rustflag" = '-Zcrate-attr=feature\(trim_prefix_suffix\)'
+        "abort panic strategy" = 'CARGO_PROFILE_RELEASE_PANIC=abort'
+        "shared nightly rustc" = 'which\s+--toolchain\s+nightly\s+rustc'
+        "forced GPUI C ABI link" = '/INCLUDE:t3k_gpui_start'
+        "locked nightly lib build" = '\+nightly\s+build\s+--release\s+--locked\s+--lib'
+        "isolated Cargo target directory" = 'CARGO_TARGET_DIR='
+        "host compile definition" = 'TOOLS3000_ENABLE_GPUI=1'
+    }
+    foreach ($entry in $requiredPatterns.GetEnumerator()) {
+        if ($cmake -notmatch $entry.Value) {
+            Add-Violation "GPUI CMake" $cmakePath 1 $entry.Key "Missing required CMake integration: $($entry.Key)"
+        }
+    }
+    foreach ($line in ($cmake -split '\r?\n')) {
+        $codeLine = ($line -split '#', 2)[0]
+        if ($codeLine -match '\-\-offline\b') {
+            Add-Violation "GPUI CMake" $cmakePath 1 "forced offline build" $line
+        }
+    }
+}
+
 Test-SourceBoundaries
 Test-DeploymentBoundaries
+Test-CMakeGpuiBuildIntegration
 
 if ($Violations.Count -gt 0) {
     Write-Host "[FAIL] GPUI migration guard violations:" -ForegroundColor Red
