@@ -14,8 +14,8 @@ crate-type = ["staticlib", "rlib"]
 name = "tools3000_gpui_smoke"
 path = "src/smoke.rs"
 
-# Build with Rust nightly and RUSTFLAGS="-Zcrate-attr=feature(drop_guard)"
-# (upstream gpui 0.3.0 uses std::mem::DropGuard without the feature gate).
+# Build with Rust nightly and RUSTFLAGS="-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)"
+# (upstream gpui 0.3.0 uses DropGuard; gpui-macros uses trim_prefix_suffix).
 
 [dependencies]
 gpui = { version = "0.3.0", default-features = false, features = ["windows-manifest", "font-kit"] }

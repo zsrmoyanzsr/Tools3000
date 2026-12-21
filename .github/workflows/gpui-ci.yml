@@ -64,7 +64,7 @@ jobs:
         shell: pwsh
         working-directory: src/ui_gpui
         env:
-          RUSTFLAGS: "-Zcrate-attr=feature(drop_guard)"
+          RUSTFLAGS: "-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)"
         run: cargo +nightly build --release --locked --bin tools3000_gpui_smoke
 
       - name: Run GPUI crate tests
@@ -72,5 +72,5 @@ jobs:
         shell: pwsh
         working-directory: src/ui_gpui
         env:
-          RUSTFLAGS: "-Zcrate-attr=feature(drop_guard)"
+          RUSTFLAGS: "-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)"
         run: cargo +nightly test --locked --manifest-path Cargo.toml

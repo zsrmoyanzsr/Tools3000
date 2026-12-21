@@ -48,7 +48,7 @@
 | `Cargo.lock` | 580 个 `[[package]]`，含 `gpui_platform`、`gpui_platform_windows` 等 0.3.0 包，已提交 |
 | `src\lib.rs` | C ABI 空壳：`t3k_gpui_start` 只把标记设上并返回 1；toggle/show 都是空函数。没有真正启动 GPUI，下一波要替换 |
 | `src\smoke.rs` | 走 `gpui_platform::application()`，开一扇 440×240 深灰窗；原生标题和正文均为 `Tools3000 GPUI`。已成功编译并实际开窗 |
-| `.cargo\config.toml` | **本地 ignored，不提交**。本机指向 `vendor` 并带 `[build] rustflags = ["-Zcrate-attr=feature(drop_guard)"]` |
+| `.cargo\config.toml` | **本地 ignored，不提交**。本机指向 `vendor` 并带 `[build] rustflags = ["-Zcrate-attr=feature(drop_guard)", "-Zcrate-attr=feature(trim_prefix_suffix)"]` |
 | `vendor\` | **本地 ignored，不提交**。579 个 crate 目录，对应 lock 的 580 个 package；`gpui` 保持上游未修改 |
 | `target\` | ignored。已有 `release\tools3000_gpui_smoke.exe`（10,684,416 字节，SHA-256 `819C330652A9E60EE502F1CECCF6903944311B1959C267F21E836D97132007B7`） |
 | `rust-toolchain.toml` | 没有 |
@@ -65,12 +65,12 @@ CMake 还没有 `ui_gpui` target。现有 Rust 内核仍是 CMake 直接调 `rus
 - 已安装 `nightly-x86_64-pc-windows-msvc`：`rustc 1.98.0-nightly (cced03bfd 2026-05-28)`
 - rustup 在 `D:\app\rust\rustup`，cargo/rustc 在 `D:\app\rust\cargo\bin`
 
-`gpui 0.3.0` 的 crate edition 是 **2024**，在 `src/app.rs` 里用了 `std::mem::DropGuard`，但 crate 根没有 `#![feature(drop_guard)]`。
+`gpui 0.3.0` 的 crate edition 是 **2024**，在 `src/app.rs` 里用了 `std::mem::DropGuard`，但 crate 根没有 `#![feature(drop_guard)]`；`gpui-macros` 也需要 `trim_prefix_suffix`。
 
 - stable 编 `gpui` 会报 `E0658: use of unstable library feature 'drop_guard'`。
 - 早期改过本地 vendor 的 `gpui` 源码补 feature，但 vendor 不提交，干净克隆/CI 会丢失补丁。
-- 最终方案：**保持上游 gpui 未修改**，在 nightly 下用 rustflags `-Zcrate-attr=feature(drop_guard)`。已用干净临时目录和本机 vendor 分别验证：`cargo +nightly build --release --locked --offline` 成功，冒烟 exe 正常开窗。
-- 不要在 vendor 里同时保留 `#![feature(drop_guard)]`，否则会报 `duplicate_features`。
+- 最终方案：**保持上游 gpui 未修改**，在 nightly 下用 rustflags `-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)`。已用干净临时目录和本机 vendor 分别验证：`cargo +nightly build --release --locked --offline` 成功，冒烟 exe 正常开窗。
+- 不要在 vendor 里同时保留同名 `#![feature(...)]`，否则会报 `duplicate_features`。
 
 复验命令（本机有 vendor 配置时）：
 
@@ -80,7 +80,7 @@ cargo +nightly build --release --bin tools3000_gpui_smoke --offline --locked
 pwsh -NoProfile -File D:\project\grok\tools3000\scripts\verify-gpui-smoke.ps1
 ```
 
-干净克隆/CI 没有 vendor 时，设置 `RUSTFLAGS=-Zcrate-attr=feature(drop_guard)`，由 crates.io 拉依赖并使用 `--locked`。
+干净克隆/CI 没有 vendor 时，设置 `RUSTFLAGS=-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)`，由 crates.io 拉依赖并使用 `--locked`。
 
 2026-12-21 23:04–23:15 已完成第一波验证：GPUI 冒烟窗真正打开，标题和正文均为 `Tools3000 GPUI`，客户区 440×240，窗口类 `Zed::Window`；手动截图和进程证据见 [19-gpui-build-result.md](19-gpui-build-result.md)。日常宿主仍未接入 GPUI。
 
@@ -105,7 +105,7 @@ replace-with = "vendored-sources"
 directory = "vendor"
 
 [build]
-rustflags = ["-Zcrate-attr=feature(drop_guard)"]
+rustflags = ["-Zcrate-attr=feature(drop_guard)", "-Zcrate-attr=feature(trim_prefix_suffix)"]
 ```
 
 ## 建议的下一步
@@ -113,7 +113,7 @@ rustflags = ["-Zcrate-attr=feature(drop_guard)"]
 按 PR 流程并行推进，不要先拆现在能用的 Win32 窗：
 
 1. 替换 `src/lib.rs` 空壳：GPUI runtime + 版本化 C ABI + 独立 UI 线程 + command/event 队列（按 [15-gpui-contracts.md](15-gpui-contracts.md)、[18-gpui-host-integration.md](18-gpui-host-integration.md)）。
-2. CMake 接入 `tools3000_ui_gpui` staticlib；cargo 必须传 `RUSTFLAGS=-Zcrate-attr=feature(drop_guard)`（或等效 `--config build.rustflags`），`--locked`，输出到独立 build 目录。
+2. CMake 接入 `tools3000_ui_gpui` staticlib；cargo 必须传 `RUSTFLAGS=-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)`（或等效 `--config build.rustflags`），`--locked`，输出到独立 build 目录。
 3. 宿主路由与回退：`--gpui=win32|auto|gpui`，先接剪贴板，再接启动器、设置；`--silent` 不弹设置；失败回退 Win32。
 4. GPUI 剪贴板：440×560、外侧预览 292 宽（图片 328/其它 180）、单击粘贴、钉住/删除/右键菜单/纯文本粘贴。
 5. GPUI 启动器：复用 LauncherBackend，超过 8 条可滚动，Everything/Ctrl+Enter/IME/悬停门控保持语义。
