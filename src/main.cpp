@@ -73,6 +73,9 @@
 #include "core/plugin/PluginManager.h"
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
+#ifdef TOOLS3000_ENABLE_GPUI
+#include "core/gpui/GpuiHostAdapter.h"
+#endif
 #include "core/stats/PerformanceMonitor.h"
 #include "core/update/UpdateChecker.h"
 #include "core/utils/ShellContextMenuService.h"
@@ -128,8 +131,12 @@ std::optional<std::wstring> commandLineStringValue(std::wstring_view prefix);
 HWND createMessageWindow(HINSTANCE hInstance);
 void initializeSubsystems(HWND hwnd, bool preloadSettings);
 void shutdownSubsystems();
-void showSettingsWindow();
+void showSettingsWindow(std::string_view page = {});
 void preloadSettingsWindow(HINSTANCE hInstance);
+#ifdef TOOLS3000_ENABLE_GPUI
+static nlohmann::json handleGpuiHostRequest(
+    std::uint64_t requestId, const std::string& method, const nlohmann::json& params);
+#endif
 
 // ── 全局状态 ─────────────────────────────────────────────────────────────────
 static HANDLE g_singleInstanceMutex = nullptr;
@@ -154,6 +161,9 @@ static std::atomic<ULONGLONG> g_lastQuietIdleTrimTick{0};
 static uint32_t g_fullscreenGuardTickCounter = 0;
 static std::atomic<bool> g_quickLookEnabled{false};
 static std::atomic<bool> g_searchFeatureEnabled{true};
+#ifdef TOOLS3000_ENABLE_GPUI
+static tools3000::search::LauncherBackend g_gpuiLauncher;
+#endif
 
 namespace {
 
@@ -417,6 +427,12 @@ std::wstring buildRestartParameters(bool includeWindowPos) {
     if (hasCommandLineFlag(L"--silent") || hasCommandLineFlag(L"--autostart")) {
         params += L" --silent";
     }
+#ifdef TOOLS3000_ENABLE_GPUI
+    params += L" --gpui=";
+    params += tools3000::core::WinUtils::utf8ToWstring(
+        tools3000::core::gpui::GpuiHostAdapter::modeName(
+            tools3000::core::gpui::GpuiHostAdapter::instance().mode()));
+#endif
     if (!includeWindowPos) return params;
 
     auto& settingsWnd = tools3000::ui::SettingsWindow::instance();
@@ -668,6 +684,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
         CoUninitialize();
         return 0;
     }
+
+#ifdef TOOLS3000_ENABLE_GPUI
+    tools3000::core::gpui::GpuiHostAdapter::instance().configure(
+        tools3000::core::gpui::GpuiHostAdapter::parseCommandLineMode(),
+        [](std::uint64_t requestId, const std::string& method, const nlohmann::json& params) {
+            return handleGpuiHostRequest(requestId, method, params);
+        });
+#endif
 
     g_wmTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     if (g_wmTaskbarCreated != 0) {
@@ -935,6 +959,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
     // ── 7. 初始化其他子系统 ──────────────────────────────────────────────
     const auto cliLaunchWorkspace = extractLaunchWorkspaceArg();
     initializeSubsystems(hwndMessage, false);
+#ifdef TOOLS3000_ENABLE_GPUI
+    tools3000::core::gpui::GpuiHostAdapter::instance().start(hwndMessage);
+#endif
     if (cliLaunchWorkspace.has_value() && !cliLaunchWorkspace->empty()) {
         const std::string wsIdUtf8 = tools3000::core::WinUtils::wstringToUtf8(*cliLaunchWorkspace);
         tools3000::core::MainThreadDispatcher::instance().post([wsIdUtf8]() {
@@ -957,10 +984,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
             PostQuitMessage(0);
         } else if (_wcsicmp(scenario->c_str(), L"search-first-open") == 0) {
             g_performanceScenarioOutput = *output;
-            tools3000::ui::NativeCommandWindow::instance().toggleSearch();
-            // Native launcher show path. Keep the surface visible for one short
-            // message-pump turn, then cleanly hide and exit the benchmark host.
-            SetTimer(hwndMessage, TIMER_ID_PERFORMANCE_BASELINE, 250, nullptr);
+            if (hasCommandLineFlag(L"--silent") || hasCommandLineFlag(L"--autostart")) {
+                PostQuitMessage(0);
+            } else {
+                tools3000::ui::NativeCommandWindow::instance().toggleSearch();
+                // Native launcher show path. Keep the surface visible for one short
+                // message-pump turn, then cleanly hide and exit the benchmark host.
+                SetTimer(hwndMessage, TIMER_ID_PERFORMANCE_BASELINE, 250, nullptr);
+            }
         } else {
             LOG_ERROR("Unknown performance baseline scenario: {}",
                       tools3000::core::WinUtils::wstringToUtf8(*scenario));
@@ -983,6 +1014,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
 
     // ── 9. 清理与退出 ────────────────────────────────────────────────────
     LOG_INFO("收到退出消息，准备清理");
+#ifdef TOOLS3000_ENABLE_GPUI
+    tools3000::core::gpui::GpuiHostAdapter::instance().stop();
+#endif
     const int finalExitCode = (messageResult == -1) ? 1 : static_cast<int>(msg.wParam);
     // 先落盘统计与配置，再进入可能阻塞数秒的插件卸载；熔断看门狗从这一刻起算 8 秒。
     tools3000::core::FeatureUsage::flush(true);
@@ -1273,6 +1307,86 @@ HWND createMessageWindow(HINSTANCE hInstance) {
     return hwnd;
 }
 
+static void toggleLauncherWithFallback() {
+#ifdef TOOLS3000_ENABLE_GPUI
+    g_gpuiLauncher.warmup();
+    if (tools3000::core::gpui::GpuiHostAdapter::instance().mode() ==
+        tools3000::core::gpui::GpuiMode::Gpui) {
+        (void)tools3000::core::gpui::GpuiHostAdapter::instance().toggleLauncher();
+        return;
+    }
+    if (tools3000::core::gpui::GpuiHostAdapter::instance().toggleLauncher()) return;
+#endif
+    tools3000::ui::NativeCommandWindow::instance().toggleSearch();
+}
+
+static void hideLauncherWithFallback() {
+#ifdef TOOLS3000_ENABLE_GPUI
+    if (tools3000::core::gpui::GpuiHostAdapter::instance().mode() ==
+        tools3000::core::gpui::GpuiMode::Gpui) {
+        (void)tools3000::core::gpui::GpuiHostAdapter::instance().hideLauncher();
+        return;
+    }
+    if (tools3000::core::gpui::GpuiHostAdapter::instance().hideLauncher()) return;
+#endif
+    tools3000::ui::NativeCommandWindow::instance().hide();
+}
+
+static void toggleClipboardWithFallback() {
+#ifdef TOOLS3000_ENABLE_GPUI
+    if (tools3000::core::gpui::GpuiHostAdapter::instance().mode() ==
+        tools3000::core::gpui::GpuiMode::Gpui) {
+        (void)tools3000::core::gpui::GpuiHostAdapter::instance().toggleClipboard();
+        return;
+    }
+    if (tools3000::core::gpui::GpuiHostAdapter::instance().toggleClipboard()) return;
+#endif
+    tools3000::ui::ClipboardWindow::instance().toggle();
+}
+
+static void showClipboardWithFallback() {
+#ifdef TOOLS3000_ENABLE_GPUI
+    if (tools3000::core::gpui::GpuiHostAdapter::instance().mode() ==
+        tools3000::core::gpui::GpuiMode::Gpui) {
+        (void)tools3000::core::gpui::GpuiHostAdapter::instance().showClipboard();
+        return;
+    }
+    if (tools3000::core::gpui::GpuiHostAdapter::instance().showClipboard()) return;
+#endif
+    tools3000::ui::ClipboardWindow::instance().show();
+}
+
+static void hideClipboardWithFallback() {
+#ifdef TOOLS3000_ENABLE_GPUI
+    if (tools3000::core::gpui::GpuiHostAdapter::instance().mode() ==
+        tools3000::core::gpui::GpuiMode::Gpui) {
+        (void)tools3000::core::gpui::GpuiHostAdapter::instance().hideClipboard();
+        return;
+    }
+    if (tools3000::core::gpui::GpuiHostAdapter::instance().hideClipboard()) return;
+#endif
+    tools3000::ui::ClipboardWindow::instance().hide();
+}
+
+static void navigateSettingsWithFallback(const nlohmann::json& params) {
+#ifdef TOOLS3000_ENABLE_GPUI
+    if (tools3000::core::gpui::GpuiHostAdapter::instance().mode() ==
+        tools3000::core::gpui::GpuiMode::Gpui) {
+        (void)tools3000::core::gpui::GpuiHostAdapter::instance().navigateSettings(params);
+        return;
+    }
+    if (tools3000::core::gpui::GpuiHostAdapter::instance().navigateSettings(params)) return;
+#endif
+    tools3000::core::MessageBridge::instance().pushEvent("settings:navigate", params);
+#ifdef TOOLS3000_ENABLE_GPUI
+    const std::string page = jsonStringOr(params, "page", jsonStringOr(params, "navId"));
+    if (!page.empty()) {
+        tools3000::ui::SettingsWindow::instance().navigateTo(
+            page.front() == '/' ? page : ("/" + page));
+    }
+#endif
+}
+
 void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     g_hostThemeSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::ThemeChangedEvent>(
         [](const tools3000::core::ThemeChangedEvent& ev) {
@@ -1292,10 +1406,10 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     tray.onScreenshot([]() { tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerScreenshotEvent{}); });
     tray.onRecording([]() { tools3000::core::EventBus::instance().publish(tools3000::core::ActionToggleRecordingEvent{}); });
     tray.onSearch([]() {
-        tools3000::ui::NativeCommandWindow::instance().toggleSearch();
+        toggleLauncherWithFallback();
     });
     tray.onClipboard([]() {
-        tools3000::ui::ClipboardWindow::instance().toggle();
+        toggleClipboardWithFallback();
     });
     tray.onPauseGesture([]() { tools3000::core::EventBus::instance().publish(tools3000::core::ActionToggleGesturePauseEvent{}); });
     tray.onRestartElevated([hwnd]() {
@@ -1468,7 +1582,6 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             : tools3000::core::HotkeyDef::fromString(folderSearchText).value_or(tools3000::core::HotkeyDef{});
 
         auto openSearchWithScope = [](bool forceCurrentFolderScope) {
-            (void)forceCurrentFolderScope;
             if (!g_searchFeatureEnabled.load(std::memory_order_acquire)) {
                 return;
             }
@@ -1480,7 +1593,18 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                     return;
                 }
             }
-            tools3000::ui::NativeCommandWindow::instance().toggleSearch();
+            if (!forceCurrentFolderScope) {
+                toggleLauncherWithFallback();
+            } else {
+#ifdef TOOLS3000_ENABLE_GPUI
+                if (tools3000::core::gpui::GpuiHostAdapter::instance().mode() ==
+                    tools3000::core::gpui::GpuiMode::Gpui) {
+                    LOG_ERROR("GPUI strict mode does not support current-folder search scope; ignoring request");
+                    return;
+                }
+#endif
+                tools3000::ui::NativeCommandWindow::instance().toggleSearch();
+            }
         };
         auto toggleSearchSafe = [openSearchWithScope]() {
             openSearchWithScope(false);
@@ -1500,7 +1624,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Search In Current Folder", e.enabled);
                 if (!e.enabled) {
                     tools3000::core::MainThreadDispatcher::instance().post([]() {
-                        tools3000::ui::NativeCommandWindow::instance().hide();
+                        hideLauncherWithFallback();
                     });
                 }
             });
@@ -1524,7 +1648,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         tools3000::core::MessageBridge::instance().registerHostHandler(
             "search.hide", [](const nlohmann::json&) -> nlohmann::json {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::NativeCommandWindow::instance().hide();
+                    hideLauncherWithFallback();
                 });
                 return {{"success", true}};
             });
@@ -2281,19 +2405,14 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         tools3000::ui::TrayWindow::instance().hide();
 
         if (action == "openSettings") {
-            showSettingsWindow();
             const std::string page = jsonStringOr(params, "page");
-            if (!page.empty()) {
-                tools3000::ui::SettingsWindow::instance().navigateTo(
-                    page.front() == '/' ? page : ("/" + page));
-            }
+            showSettingsWindow(page);
         } else if (action == "openAbout") {
-            showSettingsWindow();
-            tools3000::ui::SettingsWindow::instance().navigateTo("/about");
+            showSettingsWindow("/about");
         } else if (action == "search") {
-            tools3000::ui::NativeCommandWindow::instance().toggleSearch();
+            toggleLauncherWithFallback();
         } else if (action == "clipboard") {
-            tools3000::ui::ClipboardWindow::instance().toggle();
+            toggleClipboardWithFallback();
         } else if (action == "screenshot") {
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerScreenshotEvent{});
         } else if (action == "recording") {
@@ -2750,7 +2869,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             hm.registerHotkey("Toggle Clipboard", resolveDef(s.hotkey), []() {
                 if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().toggle();
+                    toggleClipboardWithFallback();
                 });
             });
 
@@ -2824,7 +2943,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 if (!e.enabled) {
                     tools3000::clipboard::ClipboardManager::instance().clearPasteQueue();
                     tools3000::core::MainThreadDispatcher::instance().post([]() {
-                        tools3000::ui::ClipboardWindow::instance().hide();
+                        hideClipboardWithFallback();
                         tools3000::ui::PasteQueueOverlay::instance().hideNow();
                     });
                 }
@@ -3010,7 +3129,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 if (!s.enabled) {
                     tools3000::clipboard::ClipboardManager::instance().clearPasteQueue();
                     tools3000::core::MainThreadDispatcher::instance().post([]() {
-                        tools3000::ui::ClipboardWindow::instance().hide();
+                        hideClipboardWithFallback();
                         tools3000::ui::PasteQueueOverlay::instance().hideNow();
                     });
                 }
@@ -3047,14 +3166,12 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const bool autoPaste = params.is_object()
                 ? params.value("autoPaste", settings.autoPaste)
                 : settings.autoPaste;
-            const bool defaultHideAfter = settings.hideOnPaste && !tools3000::ui::ClipboardWindow::instance().isPinned();
-            const bool hideAfter = params.is_object() ? params.value("hideAfter", defaultHideAfter) : defaultHideAfter;
+            const bool defaultHideAfter = autoPaste && settings.hideOnPaste &&
+                !tools3000::ui::ClipboardWindow::instance().isPinned();
+            const bool hideAfter = autoPaste &&
+                (params.is_object() ? params.value("hideAfter", defaultHideAfter) : defaultHideAfter);
             const HWND prevHwnd = tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd();
-            if (hideAfter) {
-                tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
-                });
-            } else if (autoPaste) {
+            if (!hideAfter && autoPaste) {
                 tools3000::ui::ClipboardWindow::instance().armPasteKeepOpenGrace();
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
                     tools3000::ui::ClipboardWindow::instance().markPasteKeepOpenSession();
@@ -3066,6 +3183,11 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             bool removed = false;
             if (ok && oneShot) {
                 removed = tools3000::clipboard::ClipboardManager::instance().deleteItem(id);
+            }
+            if (ok && hideAfter) {
+                tools3000::core::MainThreadDispatcher::instance().post([]() {
+                    hideClipboardWithFallback();
+                });
             }
             LOG_INFO("Clipboard IPC pasteItem: id={}, plain={}, autoPaste={}, hideAfter={}, oneShot={}, hasTarget={}, ok={}",
                      id, plainTextOnly, autoPaste, hideAfter, oneShot, prevHwnd != nullptr, ok);
@@ -3103,7 +3225,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const HWND prevHwnd = tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd();
             if (hideAfter) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    hideClipboardWithFallback();
                 });
             } else if (autoPaste) {
                 tools3000::ui::ClipboardWindow::instance().armPasteKeepOpenGrace();
@@ -3129,7 +3251,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const size_t added = tools3000::clipboard::ClipboardManager::instance().enqueueClipboardIds(ids, append);
             if (added > 0 && hideAfter) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    hideClipboardWithFallback();
                 });
             }
             return {
@@ -3155,7 +3277,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const size_t added = tools3000::clipboard::ClipboardManager::instance().enqueueSplitLines(sourceText, append);
             if (added > 0 && hideAfter) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    hideClipboardWithFallback();
                 });
             }
             return {
@@ -3170,7 +3292,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const bool rec = tools3000::clipboard::ClipboardManager::instance().togglePasteQueueRecording();
             if (rec && hideAfter && !tools3000::ui::ClipboardWindow::instance().isPinned()) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    hideClipboardWithFallback();
                 });
             }
             return {
@@ -3189,7 +3311,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const HWND prevHwnd = tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd();
             if (hideAfter && tools3000::ui::ClipboardWindow::instance().isVisible()) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    hideClipboardWithFallback();
                 });
             }
             const bool ok = tools3000::clipboard::ClipboardManager::instance().pasteNextFromQueue(
@@ -3258,7 +3380,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             if (tools3000::ui::ClipboardWindow::instance().isVisible() &&
                 !tools3000::ui::ClipboardWindow::instance().isPinned()) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    hideClipboardWithFallback();
                 });
             }
             const bool ok = tools3000::clipboard::ClipboardManager::instance().startPasteQueueAutoFillTab(prevHwnd);
@@ -3383,7 +3505,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             // 图钉置顶态尊重用户固定意图不自动关闭面板；常规无焦点/浮窗态贴图后自动隐藏
             if (!pinned) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    hideClipboardWithFallback();
                 });
             }
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinImageFileEvent{
@@ -3404,7 +3526,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 return {{"success", false}, {"error", "image file not found"}};
             }
             tools3000::core::MainThreadDispatcher::instance().post([]() {
-                tools3000::ui::ClipboardWindow::instance().hide();
+                hideClipboardWithFallback();
             });
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinImageFileEvent{
                 tools3000::core::WinUtils::wstringToUtf8(blobPath.wstring()),
@@ -3416,14 +3538,14 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
 
         mb.registerHostHandler("clipboard.showWindow", [](const nlohmann::json&) -> nlohmann::json {
             tools3000::core::MainThreadDispatcher::instance().post([]() {
-                tools3000::ui::ClipboardWindow::instance().toggle();
+                showClipboardWithFallback();
             });
             return {{"success", true}};
         });
 
         mb.registerHostHandler("clipboard.hideWindow", [](const nlohmann::json&) -> nlohmann::json {
             tools3000::core::MainThreadDispatcher::instance().post([]() {
-                tools3000::ui::ClipboardWindow::instance().hide();
+                hideClipboardWithFallback();
             });
             return {{"success", true}};
         });
@@ -3790,7 +3912,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             auto& clipWnd = tools3000::ui::ClipboardWindow::instance();
             if (clipWnd.isVisible() && !clipWnd.isForegroundActive()) {
                 tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    hideClipboardWithFallback();
                 });
                 return true;
             }
@@ -3976,7 +4098,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         [](const tools3000::core::ActionOpenTranslateSettingsEvent&) {
             tools3000::core::MainThreadDispatcher::instance().post([]() {
                 showSettingsWindow();
-                tools3000::core::MessageBridge::instance().pushEvent("settings:navigate", {
+                navigateSettingsWithFallback({
                     {"navId", "ocr"},
                     {"subTab", "translate"}
                 });
@@ -3992,8 +4114,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     // WebView2 已从产品入口移除：不预热托盘/搜索 WebView，--show-search 也走原生启动器。
     (void)preloadSettings;
 
-    if (hasCommandLineFlag(L"--show-search")) {
-        tools3000::ui::NativeCommandWindow::instance().toggleSearch();
+    if (hasCommandLineFlag(L"--show-search") &&
+        !hasCommandLineFlag(L"--silent") && !hasCommandLineFlag(L"--autostart")) {
+        toggleLauncherWithFallback();
     }
 
     // 9. 更新检查与升级后离线更新日志（What's New）状态初始化：
@@ -4038,6 +4161,255 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     });
     tools3000::core::WinUtils::scheduleQuietIdleTrim(5500);
 }
+
+#ifdef TOOLS3000_ENABLE_GPUI
+static nlohmann::json gpuiLauncherRowJson(const tools3000::search::LauncherRow& row) {
+    return {
+        {"id", row.id},
+        {"title", row.title},
+        {"subtitle", row.subtitle},
+        {"iconPath", row.iconPath},
+        {"path", row.path},
+        {"action", row.action},
+        {"ruleId", row.ruleId},
+        {"resultType", row.resultType},
+        {"clipId", row.clipId},
+        {"actionData", row.actionData},
+    };
+}
+
+static const char* gpuiActivationStatusName(tools3000::search::LauncherActivationStatus status) noexcept {
+    using tools3000::search::LauncherActivationStatus;
+    switch (status) {
+    case LauncherActivationStatus::Activated: return "activated";
+    case LauncherActivationStatus::Failed: return "failed";
+    case LauncherActivationStatus::NoOp: return "noOp";
+    case LauncherActivationStatus::NotFound: return "notFound";
+    case LauncherActivationStatus::HostRequired: return "hostRequired";
+    }
+    return "noOp";
+}
+
+static nlohmann::json gpuiActivationResultJson(const tools3000::search::LauncherActivationResult& result) {
+    return {
+        {"status", gpuiActivationStatusName(result.status)},
+        {"action", result.action},
+        {"shouldHide", result.shouldHide},
+        {"message", result.message},
+    };
+}
+
+static std::wstring gpuiClipboardItemLocationPath(const nlohmann::json& item, std::uint64_t id) {
+    if (!item.is_object()) return {};
+    const std::string kind = item.value("kind", "");
+    if (kind == "image") {
+        return tools3000::clipboard::ClipboardManager::instance().resolveImageBlobPath(id).wstring();
+    }
+    if (kind != "files") return {};
+
+    std::string path = item.value("text", "");
+    const auto lineEnd = path.find_first_of("\r\n");
+    if (lineEnd != std::string::npos) path.resize(lineEnd);
+    const auto isSpace = [](char ch) { return ch == ' ' || ch == '\t'; };
+    while (!path.empty() && isSpace(path.front())) path.erase(path.begin());
+    while (!path.empty() && isSpace(path.back())) path.pop_back();
+    if (path.size() >= 2 && path.front() == '"' && path.back() == '"') {
+        path = path.substr(1, path.size() - 2);
+    }
+    return tools3000::core::WinUtils::utf8ToWstring(path);
+}
+
+static nlohmann::json handleGpuiHostRequest(
+    std::uint64_t requestId, const std::string& method, const nlohmann::json& params) {
+    using tools3000::core::gpui::GpuiHostAdapter;
+    auto& bridge = tools3000::core::MessageBridge::instance();
+
+    if (method == "app.quit" || method == "app.quitRequested") {
+        GpuiHostAdapter::instance().requestQuit();
+        return {{"success", true}};
+    }
+    if (method == "window.visibility" || method == "app.ready" || method == "app.stopped") {
+        return {{"success", true}};
+    }
+
+    if (method == "launcher.query") {
+        const std::string query = jsonStringOr(params, "query");
+        const std::string category = jsonStringOr(params, "category");
+        const auto result = g_gpuiLauncher.query(query, category, 0);
+        nlohmann::json rows = nlohmann::json::array();
+        for (const auto& row : result.rows) rows.push_back(gpuiLauncherRowJson(row));
+        return {
+            {"rows", std::move(rows)},
+            {"category", result.category},
+            {"everythingAvailable", result.everythingAvailable},
+            {"routesToEverything", result.routesToEverything},
+        };
+    }
+
+    if (method == "launcher.activate") {
+        tools3000::search::LauncherActivationResult result;
+        if (params.value("everything", false)) {
+            result = g_gpuiLauncher.openEverything(jsonStringOr(params, "query"));
+        } else {
+            const nlohmann::json* rowValue = nullptr;
+            if (params.contains("row") && params["row"].is_object()) rowValue = &params["row"];
+            else if (params.contains("id") &&
+                     (params.contains("title") || params.contains("subtitle") ||
+                      params.contains("iconPath") || params.contains("path") ||
+                      params.contains("action") || params.contains("ruleId") ||
+                      params.contains("resultType") || params.contains("clipId") ||
+                      params.contains("actionData"))) {
+                rowValue = &params;
+            }
+            if (rowValue) {
+                tools3000::search::LauncherRow row;
+                row.id = jsonStringOr(*rowValue, "id");
+                row.title = jsonStringOr(*rowValue, "title");
+                row.subtitle = jsonStringOr(*rowValue, "subtitle");
+                row.iconPath = jsonStringOr(*rowValue, "iconPath");
+                row.path = jsonStringOr(*rowValue, "path");
+                row.action = jsonStringOr(*rowValue, "action");
+                row.ruleId = jsonStringOr(*rowValue, "ruleId");
+                row.resultType = jsonStringOr(*rowValue, "resultType");
+                row.clipId = rowValue->value("clipId", std::uint64_t{0});
+                row.actionData = rowValue->contains("actionData") ? (*rowValue)["actionData"] : nlohmann::json::object();
+                result = g_gpuiLauncher.activate(row);
+            } else {
+                result = g_gpuiLauncher.activate(jsonStringOr(params, "rowId", jsonStringOr(params, "id")));
+            }
+        }
+        return gpuiActivationResultJson(result);
+    }
+
+    if (method == "clipboard.query") return bridge.invokeHandler("clipboard.query", params);
+    if (method == "clipboard.getItem") return bridge.invokeHandler("clipboard.getItem", params);
+    if (method == "clipboard.togglePin") return bridge.invokeHandler("clipboard.togglePin", params);
+    if (method == "clipboard.deleteItem") return bridge.invokeHandler("clipboard.deleteItem", params);
+    if (method == "search.getSettings") return bridge.invokeHandler("search.getSettings", params);
+    if (method == "clipboard.updateSettings") return bridge.invokeHandler("clipboard.updateSettings", params);
+
+    if (method == "clipboard.openLocation") {
+        const std::uint64_t id = params.value("id", std::uint64_t{0});
+        if (id == 0) return {{"success", false}, {"error", "clipboard item id is required"}};
+        const auto item = tools3000::clipboard::ClipboardManager::instance().getItem(id);
+        const std::wstring path = gpuiClipboardItemLocationPath(item, id);
+        if (path.empty()) return {{"success", false}, {"error", "clipboard item has no file location"}};
+        if (path.find(L'"') != std::wstring::npos || path.find(L'\0') != std::wstring::npos) {
+            return {{"success", false}, {"error", "clipboard item path is invalid"}};
+        }
+        const std::wstring arguments = L"/select,\"" + path + L"\"";
+        const HINSTANCE result = ShellExecuteW(
+            nullptr, L"open", L"explorer.exe", arguments.c_str(), nullptr, SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(result) <= 32) {
+            return {{"success", false}, {"error", "failed to open clipboard item location"}};
+        }
+        return {{"success", true}};
+    }
+
+    if (method == "clipboard.getSettings") {
+        const auto settings = tools3000::clipboard::ClipboardManager::instance().getSettings();
+        return {
+            {"enabled", settings.enabled},
+            {"captureImages", settings.captureImages},
+            {"captureFiles", settings.captureFiles},
+            {"autoPaste", settings.autoPaste},
+            {"plainTextByDefault", settings.plainTextByDefault},
+            {"singleClickPaste", settings.singleClickPaste},
+            {"hideOnPaste", settings.hideOnPaste},
+            {"hideOnBlur", settings.hideOnBlur},
+            {"maxItems", settings.maxItems},
+            {"maxDays", settings.maxDays},
+            {"windowWidthDip", settings.windowWidthDip},
+            {"windowHeightDip", settings.windowHeightDip},
+            {"hotkey", settings.hotkey},
+        };
+    }
+
+    if (method == "clipboard.pasteItem") {
+        const std::uint64_t id = params.value("id", std::uint64_t{0});
+        const auto settings = tools3000::clipboard::ClipboardManager::instance().getSettings();
+        const bool plainTextOnly = params.value("plainTextOnly", settings.plainTextByDefault);
+        const bool autoPaste = params.value("autoPaste", settings.autoPaste);
+        const bool defaultHideAfter = autoPaste && settings.hideOnPaste;
+        const bool hideAfter = autoPaste && params.value("hideAfter", defaultHideAfter);
+        const HWND target = GpuiHostAdapter::instance().clipboardPasteTarget();
+        const bool success = tools3000::clipboard::ClipboardManager::instance().activateItem(
+            id, plainTextOnly, autoPaste, target);
+        if (success && hideAfter) (void)GpuiHostAdapter::instance().hideClipboard();
+        bool removed = false;
+        if (success && params.value("oneShot", false)) {
+            removed = tools3000::clipboard::ClipboardManager::instance().deleteItem(id);
+        }
+        return {{"success", success}, {"removed", removed}};
+    }
+
+    if (method == "settings.get") {
+        auto& config = tools3000::core::ConfigManager::instance();
+        bool autoStart = config.get<bool>("/general/autoStart", false);
+        if (bridge.hasHandler("autoStart.get")) {
+            autoStart = bridge.invokeHandler("autoStart.get").value("enabled", autoStart);
+        }
+        const auto clipboard = tools3000::clipboard::ClipboardManager::instance().getSettings();
+        return {
+            {"general", {
+                {"language", config.get<std::string>("/general/language", "auto")},
+                {"autoStart", autoStart},
+                {"hideTrayIcon", config.get<bool>("/general/hideTrayIcon", false)},
+                {"trayLeftClickAction", config.get<std::string>("/general/trayLeftClickAction", "screenshot")},
+                {"logLevel", config.get<std::string>("/general/logLevel", "info")},
+            }},
+            {"clipboard", {
+                {"enabled", clipboard.enabled},
+                {"captureImages", clipboard.captureImages},
+                {"captureFiles", clipboard.captureFiles},
+                {"autoPaste", clipboard.autoPaste},
+                {"singleClickPaste", clipboard.singleClickPaste},
+                {"hideOnPaste", clipboard.hideOnPaste},
+                {"hideOnBlur", clipboard.hideOnBlur},
+                {"maxItems", clipboard.maxItems},
+                {"maxDays", clipboard.maxDays},
+                {"windowWidthDip", clipboard.windowWidthDip},
+                {"windowHeightDip", clipboard.windowHeightDip},
+            }},
+            {"search", {
+                {"defaultCategory", config.get<std::string>("/search/defaultCategory", "app")},
+                {"pinyinEnabled", config.get<bool>("/search/pinyinEnabled", true)},
+                {"hideOnBlur", config.get<bool>("/search/hideOnBlur", true)},
+            }},
+            {"capture", {
+                {"copyToClipboard", config.get<bool>("/capture/copyToClipboard", true)},
+                {"saveToFile", config.get<bool>("/capture/saveToFile", true)},
+                {"includeCursor", config.get<bool>("/capture/includeCursor", false)},
+                {"autoDetectWindow", config.get<bool>("/capture/autoDetectWindow", true)},
+            }},
+            {"hotkeys", {
+                {"toggleClipboard", config.get<std::string>("/hotkeys/Toggle Clipboard", "Win+V")},
+                {"toggleSearch", config.get<std::string>("/hotkeys/Toggle Search", "Alt+Space")},
+                {"screenshot", config.get<std::string>("/hotkeys/Screenshot", "Shift+Win+S")},
+            }},
+        };
+    }
+
+    if (method == "settings.update") {
+        const std::string targetMethod = jsonStringOr(params, "method");
+        const bool allowed = targetMethod == "general.updateSettings" ||
+                             targetMethod == "clipboard.updateSettings" ||
+                             targetMethod == "search.saveSettings" ||
+                             targetMethod == "capture.updateSettings" ||
+                             targetMethod == "hotkey.rebind";
+        if (!allowed) return {{"success", false}, {"error", "settings update method is not allowed"}};
+        if (!bridge.hasHandler(targetMethod)) {
+            return {{"success", false}, {"error", "settings handler not found"}, {"method", targetMethod}};
+        }
+        const nlohmann::json updateParams = params.contains("params") && params["params"].is_object()
+            ? params["params"] : nlohmann::json::object();
+        return bridge.invokeHandler(targetMethod, updateParams);
+    }
+
+    if (requestId == 0) return {{"success", false}, {"error", "unsupported GPUI event"}};
+    return {{"success", false}, {"error", "unknown GPUI host method"}, {"method", method}};
+}
+#endif  // TOOLS3000_ENABLE_GPUI
 
 void shutdownSubsystems() {
     tools3000::core::WinUtils::setQuietIdleTrimTrigger(nullptr);
@@ -4105,7 +4477,15 @@ void shutdownSubsystems() {
     tools3000::core::Logger::shutdown();
 }
 
-void showSettingsWindow() {
+void showSettingsWindow(std::string_view page) {
+#ifdef TOOLS3000_ENABLE_GPUI
+    if (tools3000::core::gpui::GpuiHostAdapter::instance().mode() ==
+        tools3000::core::gpui::GpuiMode::Gpui) {
+        (void)tools3000::core::gpui::GpuiHostAdapter::instance().showSettings(page);
+        return;
+    }
+    if (tools3000::core::gpui::GpuiHostAdapter::instance().showSettings(page)) return;
+#endif
     if (!tools3000::tray::TrayIcon::isHiddenByConfig()) {
         tools3000::tray::TrayIcon::instance().ensureCreated();
     }
@@ -4123,6 +4503,9 @@ void showSettingsWindow() {
     config.devServerUrl = "http://localhost:5173";
     settingsWnd.setConfig(config);
     settingsWnd.show(GetModuleHandleW(nullptr));
+    if (!page.empty()) {
+        settingsWnd.navigateTo(page.front() == '/' ? std::string(page) : ("/" + std::string(page)));
+    }
 }
 
 void preloadSettingsWindow(HINSTANCE hInstance) {
@@ -4380,7 +4763,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     if (g_wmWindowKitOpenWorkspaceManager != 0 && msg == g_wmWindowKitOpenWorkspaceManager) {
         if (tools3000::core::PluginManager::isDroppedPluginId("windowkit")) return 0;
         showSettingsWindow();
-        tools3000::core::MessageBridge::instance().pushEvent("settings:navigate", {
+        navigateSettingsWithFallback({
             {"page", "window_manager"},
             {"tabId", "workspaces"}
         });

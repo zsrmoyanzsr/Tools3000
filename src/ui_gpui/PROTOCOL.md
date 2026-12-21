@@ -20,7 +20,6 @@ or `event` are treated as `params` when `params` is absent.
 | Kind | Name | Params / semantics |
 | --- | --- | --- |
 | command | `launcher.show` / `launcher.toggle` / `launcher.hide` | No HWND. Host captures foreground/warmup before show. |
-| event | `launcher.results` | `requestId`, `rows`, `everythingAvailable`; completes a prior `launcher.query`. |
 | command | `clipboard.show` / `clipboard.toggle` / `clipboard.hide` | Host captures the paste target before show. |
 | event | `clipboard.updated` | Clipboard manager changed; refresh only visible UI. Settings-change payloads include fields such as `windowWidthDip` / `singleClickPaste` and are applied without re-fetching settings. |
 | command | `settings.show` / `settings.hide` | `windowId="settings"`. |
@@ -54,11 +53,29 @@ or already-completed id is ignored by the bridge.
 | `clipboard.query` | Clipboard list query/filter payload. |
 | `clipboard.getItem` | Clipboard item id. |
 | `clipboard.pasteItem` | Clipboard item id; host owns the saved paste target. |
-| `clipboard.openLocation` | Clipboard item id; host reveals the file/image location and returns `{ "success": boolean }`. |
 | `clipboard.togglePin` | Clipboard item id. |
 | `clipboard.deleteItem` | Clipboard item id. |
+| `clipboard.openLocation` | Clipboard item id (`{id}`); opens Explorer at the file/image location and returns `{success,error?}`. |
 | `settings.get` | Settings key/page payload. |
 | `settings.update` | Settings section/key/value payload. |
+
+The host adapter accepts these concrete request bodies:
+
+| Request | Params / response |
+| --- | --- |
+| `launcher.activate` | `{rowId}` or a complete row DTO; `{everything:true,query}` invokes Everything. Response is `{status,action,shouldHide,message}` with camelCase status values (`activated`, `failed`, `noOp`, `notFound`, `hostRequired`). |
+| `settings.get` | No params. Response is the canonical `SettingsState` object with `general`, `clipboard`, `search`, `capture`, and `hotkeys`. |
+| `settings.update` | `{method,params}`. `method` is restricted to `general.updateSettings`, `clipboard.updateSettings`, `search.saveSettings`, `capture.updateSettings`, or `hotkey.rebind`; the response is that handler's JSON result. |
+| `app.quit` | Empty object. Requests normal host shutdown through the Win32 message window; may also be sent fire-and-forget. |
+
+`launcher.query` returns the complete `LauncherQueryResult` JSON in its host
+response; the host does not truncate the result to the Win32 visible-row limit.
+Unknown methods return `{success:false,error}` rather than terminating the host.
+
+For `clipboard.pasteItem`, `autoPaste:false` is copy-only and never hides the
+clipboard window. The host captures the paste target before showing GPUI and
+hides only after a successful paste when `hideAfter` applies (defaulting from
+the `hideOnPaste` setting).
 
 Fire-and-forget events use `request_id == 0` and the same `invoke_host` callback:
 
