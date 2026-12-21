@@ -1,11 +1,14 @@
+use std::ops::Range;
+
 use gpui::{
-    div, px, rgb, App, Bounds, Element, ElementId, InteractiveElement, LayoutId, ParentElement,
-    Pixels, Styled, Window,
+    div, fill, point, prelude::FluentBuilder, px, rgb, rgba, App, Bounds, Element, ElementId,
+    EntityInputHandler, InteractiveElement, LayoutId, Pixels, ShapedLine, Styled, TextAlign,
+    TextRun, UnderlineStyle, Window,
 };
 
-use super::window::SettingsView;
+use super::window::{SettingsView, DANGER_TEXT, INPUT_PADDING};
 use crate::settings_model::SettingsPage;
-use crate::theme::{colors, layout};
+use crate::theme::{colors, layout, typography};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum InputField {
@@ -20,12 +23,13 @@ pub(super) struct HotkeyInput {
     pub text: String,
     pub focused: bool,
     pub disabled: bool,
+    pub has_error: bool,
     pub focus: gpui::FocusHandle,
 }
 
 impl Element for HotkeyInput {
     type RequestLayoutState = (gpui::Div, <gpui::Div as Element>::RequestLayoutState);
-    type PrepaintState = <gpui::Div as Element>::PrepaintState;
+    type PrepaintState = (<gpui::Div as Element>::PrepaintState, Option<ShapedLine>);
 
     fn id(&self) -> Option<ElementId> {
         Some(gpui::ElementId::named_usize("settings-hotkey-input", 0))
@@ -43,29 +47,66 @@ impl Element for HotkeyInput {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut field = div()
-            .w(gpui::relative(0.62))
-            .h_full()
+            .w_full()
+            .h_9()
             .px_3()
             .flex()
             .items_center()
+            .overflow_hidden()
             .rounded(px(layout::RADIUS_SMALL))
+            .border_1()
+            .border_color(rgb(if self.has_error {
+                DANGER_TEXT
+            } else {
+                colors::HAIRLINE.to_rgb_u32()
+            }))
             .bg(rgb(colors::FIELD.to_rgb_u32()))
             .text_color(rgb(colors::TEXT.to_rgb_u32()))
             .text_sm()
-            .font_family("Consolas")
-            .child(self.text.clone());
+            .track_focus(&self.focus)
+            .tab_stop(!self.disabled)
+            .focus(|style| {
+                style
+                    .border_2()
+                    .border_color(rgb(colors::ACCENT.to_rgb_u32()))
+            })
+            .when(self.disabled, |this| this.opacity(0.55).cursor_default());
         if self.focused {
-            field = field
-                .border_1()
-                .border_color(rgb(colors::ACCENT.to_rgb_u32()));
+            field = field.border_color(rgb(colors::ACCENT.to_rgb_u32()));
         }
         if !self.disabled {
             if let (Some(view), Some(field_id)) = (self.view.upgrade(), self.field) {
                 let focus = self.focus.clone();
-                field = field.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                    view.update(cx, |view, cx| view.begin_edit(field_id, window, cx));
-                    window.focus(&focus, cx);
-                });
+                let scroll_view = self.view.clone();
+                field = field
+                    .on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
+                        view.update(cx, |view, cx| {
+                            view.begin_edit(field_id, window, cx);
+                            if let Some(index) =
+                                view.character_index_for_point(event.position, window, cx)
+                            {
+                                view.set_input_selection(index..index, window, cx);
+                            }
+                        });
+                        window.focus(&focus, cx);
+                    })
+                    .on_scroll(move |event: &gpui::ScrollEvent, _, cx| {
+                        if let Some(view) = scroll_view.upgrade() {
+                            let delta = match event.delta {
+                                gpui::ScrollDelta::Pixels(delta) => {
+                                    if delta.x == px(0.0) {
+                                        delta.y
+                                    } else {
+                                        delta.x
+                                    }
+                                }
+                                gpui::ScrollDelta::Lines(delta) => {
+                                    px(if delta.x == 0.0 { delta.y } else { delta.x } * 24.0)
+                                }
+                            };
+                            let _ = view.update(cx, |view, cx| view.scroll_input(delta, cx));
+                        }
+                    });
             }
         }
         let (id, frame) =
@@ -82,7 +123,7 @@ impl Element for HotkeyInput {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        <gpui::Div as Element>::prepaint(
+        let div_prepaint = <gpui::Div as Element>::prepaint(
             &mut layout.0,
             global_id,
             inspector_id,
@@ -90,7 +131,28 @@ impl Element for HotkeyInput {
             &mut layout.1,
             window,
             cx,
-        )
+        );
+        let Some(view) = self.view.upgrade() else {
+            return (div_prepaint, None);
+        };
+        let (selection, marked) = {
+            let view = view.read(cx);
+            (view.selection.clone(), view.marked.clone())
+        };
+        let line = shape_input(window, &self.text, marked);
+        let text_bounds = Bounds::new(
+            point(bounds.left() + px(INPUT_PADDING), bounds.top()),
+            gpui::size(
+                (bounds.size.width - px(INPUT_PADDING * 2.0)).max(px(1.0)),
+                bounds.size.height,
+            ),
+        );
+        let caret_byte = super::window::utf16_to_byte_for_input(&self.text, selection.end);
+        let caret_x = line.x_for_index(caret_byte);
+        let _ = view.update(cx, |view, _| {
+            view.set_input_layout(text_bounds, line.clone(), caret_x)
+        });
+        (div_prepaint, Some(line))
     }
 
     fn paint(
@@ -103,24 +165,122 @@ impl Element for HotkeyInput {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let (div_prepaint, line) = prepaint;
         layout.0.paint(
             global_id,
             inspector_id,
             bounds,
             &mut layout.1,
-            prepaint,
+            div_prepaint,
             window,
             cx,
         );
-        if self.focused {
-            if let (Some(view), Some(_)) = (self.view.upgrade(), self.field) {
-                view.update(cx, |view, _| view.set_input_bounds(bounds));
+        let Some(view) = self.view.upgrade() else {
+            return;
+        };
+        let Some(line) = line.take() else { return };
+        let text_bounds = Bounds::new(
+            point(bounds.left() + px(INPUT_PADDING), bounds.top()),
+            gpui::size(
+                (bounds.size.width - px(INPUT_PADDING * 2.0)).max(px(1.0)),
+                bounds.size.height,
+            ),
+        );
+        let (selection, scroll) = {
+            let view = view.read(cx);
+            (view.selection.clone(), view.input_scroll)
+        };
+        let line_height = window.line_height();
+        let origin = point(
+            text_bounds.left() - px(scroll),
+            bounds.top() + px((f32::from(bounds.size.height) - f32::from(line_height)) / 2.0),
+        );
+        window.with_content_mask(
+            Some(gpui::ContentMask {
+                bounds: text_bounds,
+            }),
+            |window| {
+                if self.focused {
+                    let start = super::window::utf16_to_byte_for_input(&self.text, selection.start);
+                    let end = super::window::utf16_to_byte_for_input(&self.text, selection.end);
+                    let start_x = line.x_for_index(start);
+                    let end_x = line.x_for_index(end);
+                    if selection.is_empty() {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(origin.x + start_x, origin.y),
+                                gpui::size(px(2.0), line_height),
+                            ),
+                            rgb(colors::ACCENT.to_rgb_u32()),
+                        ));
+                    } else {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(origin.x + start_x, origin.y),
+                                gpui::size((end_x - start_x).max(px(1.0)), line_height),
+                            ),
+                            rgba(0x0A84_FF55),
+                        ));
+                    }
+                }
+                let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
+            },
+        );
+        if self.focused && !self.disabled {
+            if self.field.is_some() {
                 window.handle_input(
                     &self.focus,
-                    gpui::ElementInputHandler::new(bounds, view),
+                    gpui::ElementInputHandler::new(text_bounds, view),
                     cx,
                 );
             }
         }
     }
+}
+
+fn shape_input(window: &Window, text: &str, marked: Option<Range<usize>>) -> ShapedLine {
+    let color = gpui::Hsla::from(rgb(colors::TEXT.to_rgb_u32()));
+    let run = TextRun {
+        len: text.len(),
+        font: gpui::font(typography::FONT_FAMILY),
+        color,
+        ..Default::default()
+    };
+    let runs = marked
+        .and_then(|range| {
+            let start = super::window::utf16_to_byte_for_input(text, range.start);
+            let end = super::window::utf16_to_byte_for_input(text, range.end);
+            (start < end).then(|| {
+                let mut runs = Vec::new();
+                if start > 0 {
+                    runs.push(TextRun {
+                        len: start,
+                        ..run.clone()
+                    });
+                }
+                runs.push(TextRun {
+                    len: end - start,
+                    underline: Some(UnderlineStyle {
+                        color: Some(color),
+                        thickness: px(1.0),
+                        wavy: false,
+                    }),
+                    ..run.clone()
+                });
+                if end < text.len() {
+                    runs.push(TextRun {
+                        len: text.len() - end,
+                        ..run.clone()
+                    });
+                }
+                runs
+            })
+        })
+        .unwrap_or_else(|| vec![run]);
+    window.text_system().shape_line(
+        text.to_owned().into(),
+        px(typography::SETTINGS_BODY_SIZE),
+        &runs,
+        None,
+    )
 }

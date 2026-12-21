@@ -107,6 +107,9 @@ fn show(bridge: &Bridge, cx: &mut AsyncApp, page: Option<SettingsPage>, reload: 
             }),
             kind: WindowKind::Normal,
             window_min_size: Some(size(px(720.), px(540.))),
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            focus: false,
+            show: false,
             ..Default::default()
         };
         let initial_page = page.unwrap_or(SettingsPage::General);
