@@ -1,0 +1,8 @@
+option(TOOLS3000_ENABLE_GPUI "Build and link the Rust GPUI daily UI" ON)
+set(GPUI_RUSTFLAGS "-Zcrate-attr=feature(trim_prefix_suffix)")
+set(GPUI_CARGO_ENV "CARGO_PROFILE_RELEASE_PANIC=abort")
+add_custom_target(gpui COMMAND cargo +nightly build --release --locked --offline --lib)
+execute_process(COMMAND rustup which --toolchain nightly rustc)
+target_link_options(Tools3000 PRIVATE "/INCLUDE:t3k_gpui_start")
+target_compile_definitions(Tools3000 PRIVATE TOOLS3000_ENABLE_GPUI=1)
+set(GPUI_CARGO_ENV "CARGO_TARGET_DIR=${CMAKE_BINARY_DIR}/ui_gpui-target")
