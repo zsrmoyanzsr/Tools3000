@@ -4769,7 +4769,9 @@ TEST(LauncherBackendTest, ParsesEverythingPrefixesWithoutStealingDrivePaths) {
     EXPECT_EQ(bothNames.everythingQuery, "report");
     EXPECT_TRUE(parseLauncherDiskQuery("file:").everythingQuery.empty());
     EXPECT_TRUE(parseLauncherDiskQuery("folder：").everythingQuery.empty());
-    EXPECT_FALSE(parseLauncherDiskQuery("f:\\report").matched);
+    const auto fDrive = parseLauncherDiskQuery("f:\\report");
+    ASSERT_TRUE(fDrive.matched);
+    EXPECT_EQ(fDrive.everythingQuery, "f:\\report");
     EXPECT_FALSE(parseLauncherDiskQuery("notepad").matched);
 }
 
