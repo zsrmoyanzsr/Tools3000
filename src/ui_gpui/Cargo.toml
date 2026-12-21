@@ -20,6 +20,8 @@ path = "src/smoke.rs"
 [dependencies]
 gpui = { version = "0.3.0", default-features = false, features = ["windows-manifest", "font-kit"] }
 gpui_platform = "0.3.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [profile.release]
 opt-level = 3
