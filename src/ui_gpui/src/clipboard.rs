@@ -1,17 +1,2222 @@
-use gpui::AsyncApp;
+//! GPUI clipboard history window.
+//!
+//! The host remains the owner of clipboard storage and paste targeting. This
+//! module only renders host DTOs and sends `clipboard.*` requests through the
+//! shared bridge. Native Win32 calls are limited to window placement/chrome;
+//! GPUI objects never leave the UI thread.
+
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use gpui::{
+    canvas, div, point, prelude::*, px, rgb, size, AppContext, AsyncApp, Bounds,
+    ClipboardItem as GpuiClipboardItem, Context, ElementInputHandler, EntityInputHandler,
+    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    StatefulInteractiveElement, Styled, TextRun, UTF16Selection, Window, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
 
 use crate::bridge::{Bridge, HostMessage};
+use crate::clipboard_model::{
+    can_open_location, date_group, date_group_label, format_relative_time, preview_placement,
+    ClipboardAction, ClipboardFilter, ClipboardItem, ClipboardKey, ClipboardKind,
+    ClipboardListState, ClipboardPage, KeyModifiers, Rect, DEFAULT_WINDOW_HEIGHT,
+    DEFAULT_WINDOW_WIDTH, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+};
+use crate::theme::{colors, layout, typography, ColorToken};
+use crate::window_shell;
 
 /// Capability bit enabled by the clipboard UI PR.
-pub(crate) const CAPABILITY: u32 = 0;
+pub(crate) const CAPABILITY: u32 = 1 << 1;
 
-/// Clipboard UI module skeleton. Window/entity creation belongs to the clipboard UI PR.
-pub(crate) fn handle_command(
-    message: &HostMessage,
-    _bridge: &Bridge,
-    _cx: &mut AsyncApp,
-) -> bool {
-    recognizes_command(&message.name)
+thread_local! {
+    static WINDOW: RefCell<Option<WindowHandle<ClipboardWindow>>> = const { RefCell::new(None) };
+    static PREVIEW: RefCell<Option<WindowHandle<ClipboardPreview>>> = const { RefCell::new(None) };
+    static PENDING_PREVIEW: RefCell<Option<(ClipboardItem, Option<String>, crate::clipboard_model::PreviewPlacement, f64)>> = const { RefCell::new(None) };
+    static CREATING_WINDOW: Cell<bool> = const { Cell::new(false) };
+    static CREATING_PREVIEW: Cell<bool> = const { Cell::new(false) };
+    static WANTED_VISIBLE: Cell<bool> = const { Cell::new(false) };
+}
+
+#[derive(Debug, Clone)]
+struct ClipboardSettings {
+    auto_paste: bool,
+    plain_text_by_default: bool,
+    hide_on_blur: bool,
+    hide_on_paste: bool,
+    single_click_paste: bool,
+    follow_mouse: bool,
+    width: f64,
+    height: f64,
+}
+
+impl Default for ClipboardSettings {
+    fn default() -> Self {
+        Self {
+            auto_paste: true,
+            plain_text_by_default: false,
+            hide_on_blur: true,
+            hide_on_paste: true,
+            single_click_paste: true,
+            follow_mouse: true,
+            width: DEFAULT_WINDOW_WIDTH,
+            height: DEFAULT_WINDOW_HEIGHT,
+        }
+    }
+}
+
+impl ClipboardSettings {
+    fn from_value(value: &Value) -> Self {
+        #[derive(Deserialize)]
+        #[serde(default, rename_all = "camelCase")]
+        struct Wire {
+            auto_paste: Option<bool>,
+            plain_text_by_default: Option<bool>,
+            hide_on_blur: Option<bool>,
+            hide_on_paste: Option<bool>,
+            single_click_paste: Option<bool>,
+            window_position_mode: Option<String>,
+            window_width_dip: Option<f64>,
+            window_height_dip: Option<f64>,
+        }
+
+        impl Default for Wire {
+            fn default() -> Self {
+                Self {
+                    auto_paste: None,
+                    plain_text_by_default: None,
+                    hide_on_blur: None,
+                    hide_on_paste: None,
+                    single_click_paste: None,
+                    window_position_mode: None,
+                    window_width_dip: None,
+                    window_height_dip: None,
+                }
+            }
+        }
+
+        let wire: Wire = serde_json::from_value(value.clone()).unwrap_or_default();
+        let defaults = Self::default();
+        Self {
+            auto_paste: wire.auto_paste.unwrap_or(defaults.auto_paste),
+            plain_text_by_default: wire
+                .plain_text_by_default
+                .unwrap_or(defaults.plain_text_by_default),
+            hide_on_blur: wire.hide_on_blur.unwrap_or(defaults.hide_on_blur),
+            hide_on_paste: wire.hide_on_paste.unwrap_or(defaults.hide_on_paste),
+            single_click_paste: wire
+                .single_click_paste
+                .unwrap_or(defaults.single_click_paste),
+            follow_mouse: wire
+                .window_position_mode
+                .as_deref()
+                .map(|mode| mode == "follow_mouse")
+                .unwrap_or(true),
+            width: wire
+                .window_width_dip
+                .unwrap_or(defaults.width)
+                .clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH),
+            height: wire
+                .window_height_dip
+                .unwrap_or(defaults.height)
+                .clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MonitorSnapshot {
+    /// Physical pixels, matching Win32 and GPUI `Pixels` values.
+    work_area: Rect,
+    scale: f64,
+}
+
+impl MonitorSnapshot {
+    fn fallback() -> Self {
+        Self {
+            work_area: Rect::new(0.0, 0.0, 1920.0, 1040.0),
+            scale: 1.0,
+        }
+    }
+
+    fn current() -> Self {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::POINT;
+            use windows_sys::Win32::Graphics::Gdi::{
+                GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+            };
+            use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+            use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+            let mut cursor = POINT { x: 0, y: 0 };
+            if unsafe { GetCursorPos(&mut cursor) } == 0 {
+                return Self::fallback();
+            }
+            let monitor = unsafe {
+                MonitorFromPoint(
+                    POINT {
+                        x: cursor.x,
+                        y: cursor.y,
+                    },
+                    MONITOR_DEFAULTTONEAREST,
+                )
+            };
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                rcMonitor: Default::default(),
+                rcWork: Default::default(),
+                dwFlags: 0,
+            };
+            if monitor.is_null() || unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+                return Self::fallback();
+            }
+            let mut dpi_x = 96;
+            let mut dpi_y = 96;
+            let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
+            let work = info.rcWork;
+            Self {
+                work_area: Rect::new(
+                    work.left as f64,
+                    work.top as f64,
+                    (work.right - work.left) as f64,
+                    (work.bottom - work.top) as f64,
+                ),
+                scale: (dpi_x.max(72) as f64) / 96.0,
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Self::fallback()
+        }
+    }
+
+    fn window_rect(self, width: f64, height: f64) -> Rect {
+        let work = self.work_area;
+        let physical_width = (width * self.scale).min((work.width - 32.0).max(1.0));
+        let physical_height = (height * self.scale).min((work.height - 32.0).max(1.0));
+        Rect::new(
+            work.x + (work.width - physical_width) * 0.5,
+            work.y + (work.height - physical_height) * 0.38,
+            physical_width,
+            physical_height,
+        )
+    }
+
+    fn dip_rect(self, rect: Rect) -> Rect {
+        Rect::new(
+            rect.x / self.scale,
+            rect.y / self.scale,
+            rect.width / self.scale,
+            rect.height / self.scale,
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ContextMenuState {
+    item_id: u64,
+    position: Point<Pixels>,
+}
+
+const PASTE_DEDUP_WINDOW: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PasteKey {
+    item_id: u64,
+    action: ClipboardAction,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PasteAttempt {
+    key: PasteKey,
+    at: Instant,
+}
+
+#[derive(Debug, Default)]
+struct PasteDedup {
+    in_flight: Vec<PasteKey>,
+    last_attempts: Vec<PasteAttempt>,
+}
+
+impl PasteDedup {
+    fn can_start(&self, key: PasteKey, now: Instant, cooldown: Duration) -> bool {
+        if self.in_flight.contains(&key) {
+            return false;
+        }
+        !self
+            .last_attempts
+            .iter()
+            .any(|attempt| attempt.key == key && now.duration_since(attempt.at) < cooldown)
+    }
+
+    fn begin_at(&mut self, key: PasteKey, now: Instant, cooldown: Duration) -> bool {
+        if !self.can_start(key, now, cooldown) {
+            return false;
+        }
+        self.in_flight.push(key);
+        self.last_attempts.retain(|attempt| attempt.key != key);
+        self.last_attempts.push(PasteAttempt { key, at: now });
+        true
+    }
+
+    fn finish(&mut self, key: PasteKey) {
+        self.in_flight.retain(|in_flight| *in_flight != key);
+    }
+}
+
+fn should_paste_on_click(single_click_paste: bool, click_count: usize) -> bool {
+    if single_click_paste {
+        click_count == 1
+    } else {
+        click_count >= 2
+    }
+}
+
+struct ClipboardWindow {
+    bridge: Bridge,
+    list: ClipboardListState,
+    settings: ClipboardSettings,
+    focus_handle: FocusHandle,
+    selection: Range<usize>,
+    selection_reversed: bool,
+    marked_text: Option<Range<usize>>,
+    refresh_generation: u64,
+    settings_generation: u64,
+    show_generation: u64,
+    visible: bool,
+    shown_at: Instant,
+    paste_grace_until: Option<Instant>,
+    paste_dedup: PasteDedup,
+    hover_origin: Option<Point<Pixels>>,
+    search_text_bounds: Option<Bounds<Pixels>>,
+    hovered: Option<usize>,
+    context_menu: Option<ContextMenuState>,
+    monitor: MonitorSnapshot,
+    window_rect: Rect,
+    preview_id: Option<u64>,
+    preview_text: Option<String>,
+    loading: bool,
+    status: String,
+}
+
+impl ClipboardWindow {
+    fn new(bridge: Bridge, cx: &mut Context<Self>) -> Self {
+        let monitor = MonitorSnapshot::current();
+        let window_rect = monitor.window_rect(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT);
+        Self {
+            bridge,
+            list: ClipboardListState::new(),
+            settings: ClipboardSettings::default(),
+            focus_handle: cx.focus_handle(),
+            selection: 0..0,
+            selection_reversed: false,
+            marked_text: None,
+            refresh_generation: 0,
+            settings_generation: 0,
+            show_generation: 0,
+            visible: false,
+            shown_at: Instant::now(),
+            paste_grace_until: None,
+            paste_dedup: PasteDedup::default(),
+            hover_origin: Some(global_cursor_position()),
+            search_text_bounds: None,
+            hovered: None,
+            context_menu: None,
+            monitor,
+            window_rect,
+            preview_id: None,
+            preview_text: None,
+            loading: false,
+            status: String::new(),
+        }
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        let generation = self.refresh_generation;
+        let bridge = self.bridge.clone();
+        let filter = self.list.filter;
+        let query = self.list.search.clone();
+        self.loading = true;
+        self.status.clear();
+        self.reset_hover_gate();
+        cx.notify();
+        let Some(window) = window_handle() else {
+            self.loading = false;
+            self.status = "窗口已关闭".to_owned();
+            return;
+        };
+        cx.spawn(async move |_, cx| {
+            let response = match bridge.request(
+                "clipboard.query",
+                json!({
+                    "query": query,
+                    "kind": filter.host_name(),
+                    "limit": 120,
+                    "offset": 0,
+                    "groupId": "",
+                    "excludePinned": false,
+                }),
+            ) {
+                Ok((_, receiver)) => receiver.recv().await.ok(),
+                Err(_) => None,
+            };
+            let page = response
+                .filter(|response| response.status == 0)
+                .and_then(|response| serde_json::from_value::<ClipboardPage>(response.body).ok());
+            if window
+                .update(cx, |view, _, cx| {
+                    if view.refresh_generation != generation {
+                        return;
+                    }
+                    view.loading = false;
+                    if let Some(page) = page {
+                        view.list.set_items(page.items);
+                        if page.total > 0 && view.list.visible_items().is_empty() {
+                            view.status = "没有匹配的剪贴板条目".to_owned();
+                        }
+                    } else {
+                        view.status = "无法读取剪贴板历史".to_owned();
+                    }
+                    view.refresh_preview(cx);
+                    cx.notify();
+                })
+                .is_err()
+            {
+                clear_window_handle();
+            }
+        })
+        .detach();
+    }
+
+    fn reload_on_show(&mut self, cx: &mut Context<Self>) {
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        let generation = self.refresh_generation;
+        self.settings_generation = self.settings_generation.wrapping_add(1);
+        let settings_generation = self.settings_generation;
+        let bridge = self.bridge.clone();
+        let filter = self.list.filter;
+        let query = self.list.search.clone();
+        self.loading = true;
+        self.status.clear();
+        self.reset_hover_gate();
+        cx.notify();
+        let Some(window) = window_handle() else {
+            self.loading = false;
+            self.status = "窗口已关闭".to_owned();
+            return;
+        };
+        cx.spawn(async move |_, cx| {
+            let settings_request = bridge.request("clipboard.getSettings", json!({})).ok();
+            let query_request = bridge
+                .request(
+                    "clipboard.query",
+                    json!({
+                        "query": query,
+                        "kind": filter.host_name(),
+                        "limit": 120,
+                        "offset": 0,
+                        "groupId": "",
+                        "excludePinned": false,
+                    }),
+                )
+                .ok();
+            let settings_response = match settings_request {
+                Some((_, receiver)) => receiver.recv().await.ok(),
+                None => None,
+            };
+            let query_response = match query_request {
+                Some((_, receiver)) => receiver.recv().await.ok(),
+                None => None,
+            };
+            let settings = settings_response
+                .filter(|response| response.status == 0)
+                .map(|response| ClipboardSettings::from_value(&response.body));
+            let page = query_response
+                .filter(|response| response.status == 0)
+                .and_then(|response| serde_json::from_value::<ClipboardPage>(response.body).ok());
+            if window
+                .update(cx, |view, window, cx| {
+                    if view.settings_generation == settings_generation {
+                        if let Some(settings) = settings {
+                            view.apply_settings(settings, window, cx);
+                        }
+                    }
+                    if view.refresh_generation != generation {
+                        return;
+                    }
+                    view.loading = false;
+                    if let Some(page) = page {
+                        view.list.set_items(page.items);
+                        if page.total > 0 && view.list.visible_items().is_empty() {
+                            view.status = "没有匹配的剪贴板条目".to_owned();
+                        }
+                    } else {
+                        view.status = "无法读取剪贴板历史".to_owned();
+                    }
+                    view.refresh_preview(cx);
+                    cx.notify();
+                })
+                .is_err()
+            {
+                clear_window_handle();
+            }
+        })
+        .detach();
+    }
+
+    fn apply_settings(
+        &mut self,
+        settings: ClipboardSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let resized = (self.settings.width - settings.width).abs() > 0.01
+            || (self.settings.height - settings.height).abs() > 0.01;
+        self.settings = settings;
+        if resized && window_shell::is_window_visible(window) {
+            position_main_window(
+                window,
+                self.monitor,
+                self.settings.width,
+                self.settings.height,
+            );
+            self.window_rect = self
+                .monitor
+                .window_rect(self.settings.width, self.settings.height);
+            self.refresh_preview(cx);
+        }
+        cx.notify();
+    }
+
+    fn reset_hover_gate(&mut self) {
+        self.hover_origin = Some(global_cursor_position());
+        self.hovered = None;
+    }
+
+    fn hover_gate_open(&mut self, position: Point<Pixels>) -> bool {
+        let origin = self.hover_origin.unwrap_or_else(global_cursor_position);
+        self.hover_origin = Some(origin);
+        let threshold = drag_threshold_pixels();
+        hover_exceeds_origin(position, origin, threshold)
+    }
+
+    fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+        if !self.visible {
+            hide_preview_window(&mut cx.to_async());
+            return;
+        }
+        let visible = self.list.visible_items();
+        let index = self.hovered.or(self.list.selected);
+        let Some(item) = index.and_then(|index| visible.get(index)).copied() else {
+            self.preview_id = None;
+            self.preview_text = None;
+            hide_preview_window(&mut cx.to_async());
+            return;
+        };
+        if self.preview_id != Some(item.id) {
+            self.preview_id = Some(item.id);
+            self.preview_text = None;
+        }
+        let placement = preview_placement(
+            self.monitor.dip_rect(self.window_rect),
+            self.monitor.dip_rect(self.monitor.work_area),
+            item.kind == ClipboardKind::Image,
+        );
+        update_preview_window(
+            item.clone(),
+            self.preview_text.clone(),
+            placement,
+            self.monitor.scale,
+            &mut cx.to_async(),
+        );
+        if item.text.is_none() {
+            let bridge = self.bridge.clone();
+            let item_id = item.id;
+            let window = window_handle();
+            cx.spawn(async move |_, cx| {
+                let Ok((_, receiver)) =
+                    bridge.request("clipboard.getItem", json!({ "id": item_id }))
+                else {
+                    return;
+                };
+                let Ok(response) = receiver.recv().await else {
+                    return;
+                };
+                if response.status != 0 {
+                    return;
+                }
+                let Some(item) = response
+                    .body
+                    .get("item")
+                    .and_then(|value| serde_json::from_value::<ClipboardItem>(value.clone()).ok())
+                else {
+                    return;
+                };
+                let Some(text) = item.text.clone() else {
+                    return;
+                };
+                if let Some(window) = window {
+                    let current = window
+                        .read_with(cx, |view, _| {
+                            view.visible && view.preview_id == Some(item_id)
+                        })
+                        .unwrap_or(false);
+                    if !current {
+                        return;
+                    }
+                    let _ = window.update(cx, |view, _, cx| {
+                        view.preview_text = Some(text.clone());
+                        let placement = preview_placement(
+                            view.monitor.dip_rect(view.window_rect),
+                            view.monitor.dip_rect(view.monitor.work_area),
+                            item.kind == ClipboardKind::Image,
+                        );
+                        update_preview_window(
+                            item,
+                            Some(text),
+                            placement,
+                            view.monitor.scale,
+                            &mut cx.to_async(),
+                        );
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
+    fn selected_id(&self) -> Option<u64> {
+        self.list.selected_item().map(|item| item.id)
+    }
+
+    fn perform_action(
+        &mut self,
+        action: ClipboardAction,
+        item_id: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        if action == ClipboardAction::Close {
+            hide_clipboard_window(&self.bridge, &mut cx.to_async());
+            return;
+        }
+        let Some(item_id) = item_id.or_else(|| self.selected_id()) else {
+            return;
+        };
+        match action {
+            ClipboardAction::Close => unreachable!(),
+            ClipboardAction::Paste | ClipboardAction::PastePlainText | ClipboardAction::Copy => {
+                let paste_key = PasteKey { item_id, action };
+                if !self
+                    .paste_dedup
+                    .begin_at(paste_key, Instant::now(), PASTE_DEDUP_WINDOW)
+                {
+                    return;
+                }
+                let plain_text_only = action == ClipboardAction::PastePlainText
+                    || (action == ClipboardAction::Paste && self.settings.plain_text_by_default);
+                let auto_paste = action != ClipboardAction::Copy && self.settings.auto_paste;
+                let hide_after = action != ClipboardAction::Copy && self.settings.hide_on_paste;
+                let bridge = self.bridge.clone();
+                let window = window_handle();
+                if auto_paste && !hide_after {
+                    self.paste_grace_until = Some(Instant::now() + Duration::from_millis(1200));
+                }
+                cx.spawn(async move |_, cx| {
+                    let request = bridge.request(
+                        "clipboard.pasteItem",
+                        json!({
+                            "id": item_id,
+                            "plainTextOnly": plain_text_only,
+                            "autoPaste": auto_paste,
+                            "hideAfter": hide_after,
+                        }),
+                    );
+                    // Invoke the host while this window is still foreground so
+                    // the host can resolve the real paste target, then hide GPUI.
+                    if hide_after && request.is_ok() {
+                        hide_clipboard_window(&bridge, cx);
+                    }
+                    if let Ok((_, receiver)) = request {
+                        let _ = receiver.recv().await;
+                    }
+                    if let Some(window) = window {
+                        let _ = window.update(cx, |view, _, _| {
+                            view.paste_dedup.finish(paste_key);
+                        });
+                    }
+                })
+                .detach();
+            }
+            ClipboardAction::TogglePin | ClipboardAction::Delete => {
+                let method = if action == ClipboardAction::TogglePin {
+                    "clipboard.togglePin"
+                } else {
+                    "clipboard.deleteItem"
+                };
+                let bridge = self.bridge.clone();
+                let window = window_handle();
+                cx.spawn(async move |_, cx| {
+                    if let Ok((_, receiver)) = bridge.request(method, json!({ "id": item_id })) {
+                        let _ = receiver.recv().await;
+                    }
+                    if let Some(window) = window {
+                        let _ = window.update(cx, |view, _, cx| view.refresh(cx));
+                    }
+                })
+                .detach();
+            }
+            ClipboardAction::OpenLocation => self.open_location(item_id, cx),
+        }
+    }
+
+    fn open_location(&mut self, item_id: u64, cx: &mut Context<Self>) {
+        let Some(item) = self
+            .list
+            .items
+            .iter()
+            .find(|item| item.id == item_id)
+            .cloned()
+        else {
+            return;
+        };
+        if !can_open_location(item.kind) {
+            self.status = "该类型不支持打开所在位置".to_owned();
+            cx.notify();
+            return;
+        }
+        self.status = "正在打开文件所在位置…".to_owned();
+        cx.notify();
+        let bridge = self.bridge.clone();
+        let window = window_handle();
+        cx.spawn(async move |_, cx| {
+            let success = async {
+                let (_, receiver) = bridge
+                    .request("clipboard.openLocation", json!({ "id": item_id }))
+                    .map_err(|_| ())?;
+                let response = receiver.recv().await.map_err(|_| ())?;
+                Ok::<bool, ()>(
+                    response.status == 0
+                        && response
+                            .body
+                            .get("success")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                )
+            }
+            .await
+            .unwrap_or(false);
+            if let Some(window) = window {
+                let _ = window.update(cx, |view, _, cx| {
+                    view.status = if success {
+                        String::new()
+                    } else {
+                        "宿主无法打开该条目所在位置".to_owned()
+                    };
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn replace_search_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        mark: Option<Range<usize>>,
+        mark_composition: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (selection, marked_text) = apply_search_replacement(
+            &mut self.list.search,
+            &self.selection,
+            self.marked_text.clone(),
+            range,
+            text,
+            mark,
+            mark_composition,
+        );
+        self.selection = selection;
+        self.selection_reversed = false;
+        self.marked_text = marked_text;
+        self.list.set_search(self.list.search.clone());
+        window.notify_text_input_changed(&self.focus_handle);
+        self.refresh(cx);
+    }
+
+    fn edit_key(
+        &mut self,
+        key: &str,
+        control: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let len = self.list.search.len();
+        let (start, end) = (self.selection.start.min(len), self.selection.end.min(len));
+        match key {
+            "backspace" => {
+                let range = if start == end {
+                    let previous = self.list.search[..start]
+                        .char_indices()
+                        .next_back()
+                        .map(|(index, _)| index)
+                        .unwrap_or(0);
+                    previous..start
+                } else {
+                    start..end
+                };
+                self.replace_search_range(
+                    Some(utf16_range(range, &self.list.search)),
+                    "",
+                    None,
+                    false,
+                    window,
+                    cx,
+                );
+                true
+            }
+            "delete" => {
+                let range = if start == end {
+                    let next = self.list.search[end..]
+                        .char_indices()
+                        .nth(1)
+                        .map(|(index, _)| end + index)
+                        .unwrap_or(len);
+                    end..next
+                } else {
+                    start..end
+                };
+                self.replace_search_range(
+                    Some(utf16_range(range, &self.list.search)),
+                    "",
+                    None,
+                    false,
+                    window,
+                    cx,
+                );
+                true
+            }
+            "left" => {
+                let target = if start == end {
+                    self.list.search[..start]
+                        .char_indices()
+                        .next_back()
+                        .map(|(index, _)| index)
+                        .unwrap_or(0)
+                } else {
+                    start
+                };
+                self.selection = target..target;
+                self.selection_reversed = false;
+                window.notify_text_selection_changed(&self.focus_handle);
+                cx.notify();
+                true
+            }
+            "right" => {
+                let target = if start == end {
+                    self.list.search[end..]
+                        .char_indices()
+                        .nth(1)
+                        .map(|(index, _)| end + index)
+                        .unwrap_or(len)
+                } else {
+                    end
+                };
+                self.selection = target..target;
+                self.selection_reversed = false;
+                window.notify_text_selection_changed(&self.focus_handle);
+                cx.notify();
+                true
+            }
+            "a" if control => {
+                self.selection = 0..len;
+                self.selection_reversed = false;
+                window.notify_text_selection_changed(&self.focus_handle);
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let modifiers = KeyModifiers {
+            shift: event.keystroke.modifiers.shift,
+            control: event.keystroke.modifiers.control,
+        };
+        if key == "escape" {
+            cx.stop_propagation();
+            self.perform_action(ClipboardAction::Close, None, cx);
+            return;
+        }
+        if let Some(key) = clipboard_key(key) {
+            let action = self.list.handle_key(key, modifiers);
+            self.refresh_preview(cx);
+            cx.notify();
+            if let Some(action) = action {
+                cx.stop_propagation();
+                self.perform_action(action, None, cx);
+                return;
+            }
+        }
+        if self.edit_key(key, modifiers.control, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    fn on_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let rows = event.delta.pixel_delta(px(window_line_height())).y.as_f32()
+            / layout::CLIPBOARD_ROW_HEIGHT;
+        let delta = match event.delta {
+            ScrollDelta::Pixels(_) => rows.round() as isize,
+            ScrollDelta::Lines(delta) => (delta.y * 3.0).round() as isize,
+        };
+        let count = self.list.visible_items().len();
+        let max_offset = count.saturating_sub(self.list.visible_rows());
+        self.list.scroll_offset =
+            (self.list.scroll_offset as isize + delta).clamp(0, max_offset as isize) as usize;
+        self.reset_hover_gate();
+        cx.notify();
+    }
+
+    fn select_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.list.selected = Some(index);
+        self.list.ensure_selected_visible();
+        self.hovered = None;
+        self.refresh_preview(cx);
+        cx.notify();
+    }
+
+    fn hover_row(&mut self, index: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.hover_gate_open(position) {
+            return;
+        }
+        if self.hovered != Some(index) || self.list.selected != Some(index) {
+            self.hovered = Some(index);
+            self.list.selected = Some(index);
+            self.refresh_preview(cx);
+            cx.notify();
+        }
+    }
+}
+
+impl Render for ClipboardWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible_rows = ((window.bounds().size.height.as_f32() - 174.0)
+            / layout::CLIPBOARD_ROW_HEIGHT)
+            .floor()
+            .max(1.0) as usize;
+        self.list.visible_rows = visible_rows;
+        let visible = self.list.visible_items();
+        let selected = self.list.selected;
+        let now = now_ms();
+        let count = visible.len();
+        let end = (self.list.scroll_offset + visible_rows).min(count);
+        let start = self.list.scroll_offset.min(count);
+        let mut previous_group = None;
+        let mut rows = Vec::new();
+        for index in start..end {
+            let item = visible[index];
+            let group = date_group(item, now);
+            if previous_group != Some(group) {
+                rows.push(
+                    div()
+                        .h(px(layout::CLIPBOARD_GROUP_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .px(px(layout::SPACE_LG))
+                        .text_size(px(typography::CLIPBOARD_COUNT_SIZE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                        .child(date_group_label(item, now))
+                        .into_any_element(),
+                );
+                previous_group = Some(group);
+            }
+            let is_selected = selected == Some(index);
+            let is_hovered = self.hovered == Some(index);
+            let background = if is_selected {
+                colors::SELECTED
+            } else if is_hovered {
+                colors::HOVER
+            } else {
+                colors::CARD
+            };
+            let item_id = item.id;
+            let title = row_title(item);
+            let meta = row_meta(item, now);
+            rows.push(
+                div()
+                    .id(("clipboard-row", item_id))
+                    .h(px(layout::CLIPBOARD_ROW_HEIGHT))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .px(px(layout::SPACE_LG))
+                    .gap(px(2.0))
+                    .bg(rgb(background.to_rgb_u32()))
+                    .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                    .border_b(px(1.0))
+                    .cursor(gpui::CursorStyle::PointingHand)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            this.select_row(index, cx);
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        let click_count = match event {
+                            gpui::ClickEvent::Mouse(event) => event.up.click_count,
+                            _ => 0,
+                        };
+                        if should_paste_on_click(this.settings.single_click_paste, click_count) {
+                            this.perform_action(ClipboardAction::Paste, Some(item_id), cx);
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.list.selected = Some(index);
+                            this.context_menu = Some(ContextMenuState {
+                                item_id,
+                                position: event.position,
+                            });
+                            this.refresh_preview(cx);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(
+                        cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                            if !event.dragging() {
+                                this.hover_row(index, event.position + window.bounds().origin, cx);
+                            }
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(layout::SPACE_SM))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(typography::CLIPBOARD_ROW_TITLE_SIZE))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(title),
+                            )
+                            .when(item.pinned, |this| {
+                                this.child(
+                                    div()
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .rounded(px(layout::RADIUS_SMALL))
+                                        .bg(rgb(colors::ACCENT.to_rgb_u32()))
+                                        .text_size(px(typography::CLIPBOARD_COUNT_SIZE))
+                                        .text_color(gpui::white())
+                                        .child("钉住"),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
+                            .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(meta),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let list_content = if count == 0 {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(typography::LAUNCHER_EMPTY_SIZE))
+                .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                .child(if self.loading {
+                    "正在加载…"
+                } else {
+                    "没有匹配的剪贴板条目"
+                })
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .children(rows)
+                .into_any_element()
+        };
+        let mut root = div().size_full().flex().flex_col().font(gpui::font(typography::FONT_FAMILY))
+            .text_color(rgb(colors::TEXT.to_rgb_u32())).bg(rgb(colors::BG.to_rgb_u32()))
+            .key_context("Clipboard").track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_key_down)).on_scroll(cx.listener(Self::on_scroll))
+            .child(
+                div().h(px(50.0)).flex().items_center().justify_between()
+                    .px(px(layout::SPACE_LG)).border_b(px(1.0))
+                    .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                    .child(div().text_size(px(typography::CLIPBOARD_TITLE_SIZE))
+                        .font_weight(FontWeight::SEMIBOLD).child("剪贴板历史"))
+                    .child(
+                        div().flex().items_center().gap(px(layout::SPACE_SM))
+                            .child(div().text_size(px(typography::CLIPBOARD_COUNT_SIZE))
+                                .text_color(rgb(colors::MUTED.to_rgb_u32())).child(format!("{count} 项")))
+                            .child(
+                                div().id("clipboard-close").w(px(28.0)).h(px(28.0))
+                                    .flex().items_center().justify_center().rounded_full()
+                                    .text_size(px(18.0)).text_color(rgb(colors::MUTED.to_rgb_u32()))
+                                    .cursor(gpui::CursorStyle::PointingHand)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.perform_action(ClipboardAction::Close, None, cx);
+                                    }))
+                                    .child("×"),
+                            ),
+                    ),
+            )
+            .child(self.render_search(cx))
+            .child(self.render_filters(cx))
+            .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(list_content))
+            .child(
+                div().h(px(layout::CLIPBOARD_FOOTER_HEIGHT)).flex().items_center()
+                    .px(px(layout::SPACE_LG)).gap(px(layout::SPACE_MD)).border_t(px(1.0))
+                    .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                    .text_size(px(typography::CLIPBOARD_KEYCAP_SIZE))
+                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .child(if self.status.is_empty() {
+                        "↑↓ 选择 · Enter 粘贴 · Shift+Enter 纯文本 · Ctrl+P 钉住 · Del 删除 · Esc 隐藏".to_owned()
+                    } else { self.status.clone() }),
+            );
+        if let Some(menu) = self.context_menu.clone() {
+            root = root.child(
+                div()
+                    .id("clipboard-menu-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        cx.notify();
+                    })),
+            );
+            root = root.child(self.render_context_menu(menu, cx));
+        }
+        root
+    }
+}
+
+impl ClipboardWindow {
+    fn render_search(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let focus_handle = self.focus_handle.clone();
+        let text = if self.list.search.is_empty() {
+            "搜索剪贴板历史…".to_owned()
+        } else {
+            self.list.search.clone()
+        };
+        let muted = self.list.search.is_empty();
+        div().p(px(layout::SPACE_MD)).child(
+            div()
+                .h(px(40.0))
+                .w_full()
+                .flex()
+                .items_center()
+                .px(px(layout::SPACE_MD))
+                .gap(px(layout::SPACE_SM))
+                .rounded(px(layout::RADIUS_MEDIUM))
+                .bg(rgb(colors::FIELD.to_rgb_u32()))
+                .cursor(gpui::CursorStyle::IBeam)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |_, _, window, cx| {
+                        window.focus(&focus_handle, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .text_size(px(18.0))
+                        .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                        .child("⌕"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .relative()
+                        .text_size(px(typography::CLIPBOARD_SEARCH_SIZE))
+                        .text_color(rgb(
+                            if muted { colors::MUTED } else { colors::TEXT }.to_rgb_u32()
+                        ))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(text)
+                        .child(
+                            canvas(
+                                |_, _, _| {},
+                                move |bounds, _, window, cx| {
+                                    let _ = view.update(cx, |view, _| {
+                                        view.search_text_bounds = Some(bounds);
+                                    });
+                                    window.handle_input(
+                                        &view.read(cx).focus_handle,
+                                        ElementInputHandler::new(bounds, view),
+                                        cx,
+                                    );
+                                },
+                            )
+                            .absolute()
+                            .inset_0()
+                            .size_full(),
+                        ),
+                ),
+        )
+    }
+
+    fn render_filters(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let filters = [
+            (ClipboardFilter::All, "全部"),
+            (ClipboardFilter::Text, "文本"),
+            (ClipboardFilter::Image, "图片"),
+            (ClipboardFilter::Files, "文件"),
+            (ClipboardFilter::Color, "颜色"),
+        ];
+        div()
+            .h(px(42.0))
+            .w_full()
+            .flex()
+            .items_center()
+            .px(px(layout::SPACE_MD))
+            .gap(px(layout::SPACE_SM))
+            .children(filters.into_iter().map(|(filter, label)| {
+                let active = self.list.filter == filter;
+                div()
+                    .id(label)
+                    .px(px(layout::SPACE_MD))
+                    .py(px(5.0))
+                    .rounded_full()
+                    .bg(rgb(if active {
+                        colors::CHIP_ON
+                    } else {
+                        colors::TRACK
+                    }
+                    .to_rgb_u32()))
+                    .text_size(px(typography::CLIPBOARD_COUNT_SIZE))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(rgb(if active {
+                        colors::CHIP_ON_TEXT
+                    } else {
+                        colors::MUTED
+                    }
+                    .to_rgb_u32()))
+                    .cursor(gpui::CursorStyle::PointingHand)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.list.set_filter(filter);
+                        this.reset_hover_gate();
+                        this.refresh(cx);
+                    }))
+                    .child(label)
+            }))
+    }
+
+    fn render_context_menu(
+        &self,
+        menu: ContextMenuState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let actions = [
+            (ClipboardAction::Paste, "粘贴", true),
+            (ClipboardAction::PastePlainText, "纯文本粘贴", true),
+            (ClipboardAction::Copy, "复制", true),
+            (ClipboardAction::TogglePin, "钉住 / 取消钉住", true),
+            (ClipboardAction::OpenLocation, "打开所在位置", true),
+            (ClipboardAction::Delete, "删除", true),
+        ];
+        let x = (menu.position.x.as_f32() - 8.0).max(8.0);
+        let y = (menu.position.y.as_f32() - 8.0).max(8.0);
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(190.0))
+            .p(px(4.0))
+            .rounded(px(layout::RADIUS_MEDIUM))
+            .bg(rgb(colors::SIDEBAR.to_rgb_u32()))
+            .border(px(1.0))
+            .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+            .shadow(vec![gpui::BoxShadow {
+                color: gpui::hsla(0.0, 0.0, 0.0, 0.35),
+                offset: point(px(0.0), px(6.0)),
+                blur_radius: px(18.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(actions.into_iter().map(|(action, label, enabled)| {
+                div()
+                    .id(label)
+                    .h(px(32.0))
+                    .flex()
+                    .items_center()
+                    .px(px(layout::SPACE_SM))
+                    .rounded(px(layout::RADIUS_SMALL))
+                    .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
+                    .text_color(rgb(
+                        if enabled { colors::TEXT } else { colors::MUTED }.to_rgb_u32()
+                    ))
+                    .cursor(if enabled {
+                        gpui::CursorStyle::PointingHand
+                    } else {
+                        gpui::CursorStyle::Arrow
+                    })
+                    .when(enabled, |this| {
+                        this.on_click(cx.listener(move |this, _, _, cx| {
+                            let item_id = this.context_menu.take().map(|menu| menu.item_id);
+                            this.perform_action(action, item_id, cx);
+                            cx.notify();
+                        }))
+                    })
+                    .child(label)
+            }))
+    }
+}
+
+struct ClipboardPreview {
+    item: ClipboardItem,
+    text: Option<String>,
+}
+
+impl Render for ClipboardPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let title = row_title(&self.item);
+        let meta = row_meta(&self.item, now_ms());
+        let body = preview_body(&self.item, self.text.as_deref());
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(px(layout::SPACE_LG))
+            .gap(px(layout::SPACE_SM))
+            .font(gpui::font(typography::FONT_FAMILY))
+            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+            .bg(rgb(colors::BG.to_rgb_u32()))
+            .border(px(1.0))
+            .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+            .rounded(px(layout::RADIUS_PREVIEW))
+            .child(
+                div()
+                    .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(meta),
+            )
+            .child(
+                div()
+                    .text_size(px(typography::CLIPBOARD_ROW_TITLE_SIZE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(layout::RADIUS_MEDIUM))
+                    .bg(rgb(colors::CARD.to_rgb_u32()))
+                    .when(self.item.kind == ClipboardKind::Color, |this| {
+                        let color = parse_hex_color(&self.item.color_hex).unwrap_or(colors::TILE);
+                        this.child(
+                            div()
+                                .w(px(120.0))
+                                .h(px(88.0))
+                                .rounded(px(layout::RADIUS_MEDIUM))
+                                .bg(rgb(color.to_rgb_u32())),
+                        )
+                    })
+                    .when(self.item.kind != ClipboardKind::Color, |this| {
+                        this.child(
+                            div()
+                                .w_full()
+                                .h_full()
+                                .p(px(layout::SPACE_MD))
+                                .text_size(px(typography::CLIPBOARD_PREVIEW_BODY_SIZE))
+                                .line_height(px(20.0))
+                                .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                                .overflow_hidden()
+                                .child(body),
+                        )
+                    }),
+            )
+    }
+}
+
+impl ClipboardWindow {
+    fn shaped_search_line(&self, window: &Window) -> gpui::ShapedLine {
+        let run = TextRun {
+            len: self.list.search.len(),
+            font: gpui::font(typography::FONT_FAMILY),
+            ..Default::default()
+        };
+        window.text_system().shape_line(
+            self.list.search.clone().into(),
+            px(typography::CLIPBOARD_SEARCH_SIZE),
+            &[run],
+            None,
+        )
+    }
+}
+
+impl EntityInputHandler for ClipboardWindow {
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        true
+    }
+
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let utf16_len = self.list.search.encode_utf16().count();
+        let range = range.start.min(utf16_len)..range.end.min(utf16_len);
+        if range.start > range.end {
+            return None;
+        }
+        *adjusted_range = Some(range.clone());
+        let start = utf16_offset_to_byte(&self.list.search, range.start);
+        let end = utf16_offset_to_byte(&self.list.search, range.end);
+        Some(self.list.search.get(start..end)?.to_owned())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: byte_to_utf16(&self.list.search, self.selection.start)
+                ..byte_to_utf16(&self.list.search, self.selection.end),
+            reversed: self.selection_reversed,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.marked_text.clone()
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.marked_text = None;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_search_range(range, text, None, false, window, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_search_range(range, new_text, new_selected_range, true, window, cx);
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        if range_utf16.start > range_utf16.end {
+            return None;
+        }
+        let line = self.shaped_search_line(window);
+        let start_byte = utf16_offset_to_byte(&self.list.search, range_utf16.start);
+        let end_byte = utf16_offset_to_byte(&self.list.search, range_utf16.end);
+        let start_x = line.x_for_index(start_byte).min(element_bounds.size.width);
+        let end_x = line.x_for_index(end_byte).min(element_bounds.size.width);
+        let x = element_bounds.left() + start_x;
+        let width = (end_x - start_x)
+            .max(px(1.0))
+            .min(element_bounds.right() - x);
+        Some(Bounds::new(
+            point(x, element_bounds.top()),
+            size(width, element_bounds.size.height),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point_position: Point<Pixels>,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let bounds = self.search_text_bounds?;
+        let line = self.shaped_search_line(window);
+        let local_x = (point_position.x - bounds.left()).clamp(px(0.0), bounds.size.width);
+        let byte_index = line.closest_index_for_x(local_x);
+        Some(byte_to_utf16(&self.list.search, byte_index))
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let start = utf16_offset_to_byte(&self.list.search, range_utf16.start);
+        let end = utf16_offset_to_byte(&self.list.search, range_utf16.end);
+        self.selection = start..end;
+        self.selection_reversed = false;
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(self.list.search.encode_utf16().count())
+    }
+
+    fn paste(&mut self, item: GpuiClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            self.replace_text_in_range(None, &text.replace(['\r', '\n'], " "), window, cx);
+        }
+    }
+}
+
+pub(crate) fn handle_command(message: &HostMessage, bridge: &Bridge, cx: &mut AsyncApp) -> bool {
+    if !recognizes_command(&message.name) {
+        return false;
+    }
+    match message.name.as_str() {
+        "clipboard.show" => show_clipboard_window(bridge.clone(), cx),
+        "clipboard.toggle" => {
+            let visible = window_handle().and_then(|handle| {
+                handle
+                    .update(cx, |_, window, _| window_shell::is_window_visible(window))
+                    .ok()
+            });
+            match visible {
+                Some(true) => hide_clipboard_window(bridge, cx),
+                _ => show_clipboard_window(bridge.clone(), cx),
+            }
+        }
+        "clipboard.hide" => hide_clipboard_window(bridge, cx),
+        "clipboard.updated" => {
+            if let Some(handle) = window_handle() {
+                let visible = handle
+                    .update(cx, |_, window, _| window_shell::is_window_visible(window))
+                    .unwrap_or(false);
+                if visible {
+                    let settings_changed = is_clipboard_settings_payload(&message.params);
+                    let _ = handle.update(cx, |view, window, cx| {
+                        if settings_changed {
+                            view.settings_generation = view.settings_generation.wrapping_add(1);
+                            view.apply_settings(
+                                ClipboardSettings::from_value(&message.params),
+                                window,
+                                cx,
+                            );
+                        }
+                        view.refresh(cx);
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+fn show_clipboard_window(bridge: Bridge, cx: &mut AsyncApp) {
+    WANTED_VISIBLE.set(true);
+    if let Some(handle) = window_handle() {
+        let generation = handle
+            .update(cx, |view, window, cx| {
+                view.show_generation = view.show_generation.wrapping_add(1);
+                view.visible = true;
+                view.monitor = MonitorSnapshot::current();
+                view.window_rect = view
+                    .monitor
+                    .window_rect(view.settings.width, view.settings.height);
+                if view.settings.follow_mouse {
+                    position_main_window(
+                        window,
+                        view.monitor,
+                        view.settings.width,
+                        view.settings.height,
+                    );
+                }
+                view.shown_at = Instant::now();
+                view.paste_grace_until = None;
+                view.reset_hover_gate();
+                view.context_menu = None;
+                window_shell::show_window(window);
+                window.focus(&view.focus_handle, cx);
+                cx.notify();
+                view.show_generation
+            })
+            .ok();
+        if let Some(generation) = generation {
+            bridge.visibility(1, true);
+            let _ = handle.update(cx, |view, _, cx| view.reload_on_show(cx));
+            watch_focus(handle, bridge, generation, cx);
+            return;
+        }
+        clear_window_handle();
+    }
+    ensure_clipboard_window(bridge, cx);
+}
+
+fn ensure_clipboard_window(bridge: Bridge, cx: &mut AsyncApp) {
+    if CREATING_WINDOW.replace(true) {
+        return;
+    }
+    let monitor = MonitorSnapshot::current();
+    let rect = monitor.window_rect(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT);
+    let bounds = physical_bounds(rect, monitor.scale);
+    let close_bridge = bridge.clone();
+    cx.spawn(async move |cx| {
+        let opening = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                focus: false,
+                show: false,
+                kind: WindowKind::PopUp,
+                is_resizable: false,
+                is_movable: true,
+                ..Default::default()
+            },
+            move |_, cx| cx.new(move |cx| ClipboardWindow::new(bridge, cx)),
+        );
+        match opening.await {
+            Ok(handle) => {
+                WINDOW.with(|slot| *slot.borrow_mut() = Some(handle));
+                let configured = handle.update(cx, |view, window, cx| {
+                    view.show_generation = view.show_generation.wrapping_add(1);
+                    view.visible = WANTED_VISIBLE.get();
+                    view.monitor = monitor;
+                    view.window_rect = rect;
+                    configure_main_window(window);
+                    position_main_window(
+                        window,
+                        monitor,
+                        view.settings.width,
+                        view.settings.height,
+                    );
+                    window.on_window_should_close(cx, move |window, cx| {
+                        window_shell::hide_window(window);
+                        WANTED_VISIBLE.set(false);
+                        if let Some(handle) = window_handle() {
+                            let _ = handle.update(cx, |view, _, _| {
+                                view.visible = false;
+                                view.show_generation = view.show_generation.wrapping_add(1);
+                            });
+                        }
+                        hide_preview_window(&mut cx.to_async());
+                        close_bridge.visibility(1, false);
+                        false
+                    });
+                    if view.visible {
+                        window_shell::show_window(window);
+                        window.focus(&view.focus_handle, cx);
+                    }
+                    cx.notify();
+                });
+                if configured.is_err() {
+                    CREATING_WINDOW.set(false);
+                    clear_window_handle();
+                } else {
+                    let created_bridge = handle
+                        .read_with(cx, |view, _| view.bridge.clone())
+                        .unwrap_or_default();
+                    CREATING_WINDOW.set(false);
+                    if WANTED_VISIBLE.get() {
+                        created_bridge.visibility(1, true);
+                        let _ = handle.update(cx, |view, _, cx| view.reload_on_show(cx));
+                        watch_focus(handle, created_bridge, 1, cx);
+                    } else {
+                        let _ = handle.update(cx, |view, window, cx| {
+                            view.visible = false;
+                            window_shell::hide_window(window);
+                            cx.notify();
+                        });
+                        created_bridge.visibility(1, false);
+                    }
+                }
+            }
+            Err(_) => CREATING_WINDOW.set(false),
+        }
+    })
+    .detach();
+}
+
+fn hide_clipboard_window(bridge: &Bridge, cx: &mut AsyncApp) {
+    WANTED_VISIBLE.set(false);
+    hide_preview_window(cx);
+    if let Some(handle) = window_handle() {
+        if handle
+            .update(cx, |view, window, cx| {
+                window_shell::hide_window(window);
+                view.visible = false;
+                view.show_generation = view.show_generation.wrapping_add(1);
+                view.context_menu = None;
+                view.reset_hover_gate();
+                cx.notify();
+            })
+            .is_err()
+        {
+            clear_window_handle();
+        }
+    }
+    bridge.visibility(1, false);
+}
+
+fn watch_focus(
+    handle: WindowHandle<ClipboardWindow>,
+    bridge: Bridge,
+    generation: u64,
+    cx: &mut AsyncApp,
+) {
+    cx.spawn(async move |cx| loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(150))
+            .await;
+        let decision = handle.update(cx, |view, window, _| {
+            if view.show_generation != generation {
+                return Some(false);
+            }
+            if !window_shell::is_window_visible(window) {
+                return Some(false);
+            }
+            let grace = view
+                .paste_grace_until
+                .is_some_and(|until| Instant::now() < until);
+            if view.settings.hide_on_blur
+                && !grace
+                && view.shown_at.elapsed() >= Duration::from_millis(200)
+                && !window.is_window_active()
+            {
+                return Some(true);
+            }
+            None
+        });
+        match decision {
+            Ok(Some(true)) => {
+                hide_clipboard_window(&bridge, cx);
+                break;
+            }
+            Ok(Some(false)) | Err(_) => break,
+            Ok(None) => {}
+        }
+    })
+    .detach();
+}
+
+fn update_preview_window(
+    item: ClipboardItem,
+    text: Option<String>,
+    placement: crate::clipboard_model::PreviewPlacement,
+    scale: f64,
+    cx: &mut AsyncApp,
+) {
+    if let Some(handle) = preview_handle() {
+        if handle
+            .update(cx, |preview, window, cx| {
+                preview.item = item.clone();
+                preview.text = text.clone();
+                position_preview_window(window, placement.rect, scale);
+                cx.notify();
+            })
+            .is_err()
+        {
+            clear_preview_handle();
+        } else {
+            return;
+        }
+    }
+    if CREATING_PREVIEW.replace(true) {
+        PENDING_PREVIEW.with(|slot| {
+            *slot.borrow_mut() = Some((item, text, placement, scale));
+        });
+        return;
+    }
+    let bounds = physical_bounds(placement.rect, scale);
+    cx.spawn(async move |cx| {
+        let opening = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                focus: false,
+                show: false,
+                kind: WindowKind::PopUp,
+                is_resizable: false,
+                is_movable: false,
+                ..Default::default()
+            },
+            move |_, cx| cx.new(|_| ClipboardPreview { item, text }),
+        );
+        match opening.await {
+            Ok(handle) => {
+                PREVIEW.with(|slot| *slot.borrow_mut() = Some(handle));
+                let result = handle.update(cx, |_, window, cx| {
+                    position_preview_window(window, placement.rect, scale);
+                    cx.notify();
+                });
+                if result.is_err() {
+                    clear_preview_handle();
+                }
+                CREATING_PREVIEW.set(false);
+                if let Some((item, text, placement, scale)) =
+                    PENDING_PREVIEW.with(|slot| slot.borrow_mut().take())
+                {
+                    update_preview_window(item, text, placement, scale, cx);
+                }
+            }
+            Err(_) => CREATING_PREVIEW.set(false),
+        }
+    })
+    .detach();
+}
+
+fn hide_preview_window(cx: &mut AsyncApp) {
+    if let Some(handle) = preview_handle() {
+        if handle
+            .update(cx, |_, window, _| window_shell::hide_window(window))
+            .is_err()
+        {
+            clear_preview_handle();
+        }
+    }
+}
+
+fn window_handle() -> Option<WindowHandle<ClipboardWindow>> {
+    WINDOW.with(|slot| *slot.borrow())
+}
+fn clear_window_handle() {
+    WINDOW.with(|slot| *slot.borrow_mut() = None);
+    CREATING_WINDOW.set(false);
+}
+fn preview_handle() -> Option<WindowHandle<ClipboardPreview>> {
+    PREVIEW.with(|slot| *slot.borrow())
+}
+fn clear_preview_handle() {
+    PREVIEW.with(|slot| *slot.borrow_mut() = None);
+    CREATING_PREVIEW.set(false);
+}
+
+fn physical_bounds(rect: Rect, scale: f64) -> Bounds<Pixels> {
+    Bounds::new(
+        point(px((rect.x * scale) as f32), px((rect.y * scale) as f32)),
+        size(
+            px((rect.width * scale) as f32),
+            px((rect.height * scale) as f32),
+        ),
+    )
+}
+
+#[cfg(windows)]
+fn position_main_window(window: &Window, monitor: MonitorSnapshot, width: f64, height: f64) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE};
+    let Some(hwnd) = window_shell::window_hwnd(window) else {
+        return;
+    };
+    let rect = monitor.window_rect(width, height);
+    unsafe {
+        SetWindowPos(
+            hwnd as HWND,
+            HWND_TOPMOST,
+            rect.x.round() as i32,
+            rect.y.round() as i32,
+            rect.width.round() as i32,
+            rect.height.round() as i32,
+            SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn position_main_window(_window: &Window, _monitor: MonitorSnapshot, _width: f64, _height: f64) {}
+
+#[cfg(windows)]
+fn configure_main_window(window: &Window) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    };
+    let Some(hwnd) = window_shell::window_hwnd(window) else {
+        return;
+    };
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd as _, GWL_EXSTYLE) as isize;
+        SetWindowLongPtrW(
+            hwnd as _,
+            GWL_EXSTYLE,
+            style | WS_EX_TOOLWINDOW as isize | WS_EX_TOPMOST as isize,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn configure_main_window(_window: &Window) {}
+
+#[cfg(windows)]
+fn position_preview_window(window: &Window, rect: Rect, scale: f64) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
+        SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT,
+    };
+    let Some(hwnd) = window_shell::window_hwnd(window) else {
+        return;
+    };
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd as _, GWL_EXSTYLE) as isize;
+        SetWindowLongPtrW(
+            hwnd as _,
+            GWL_EXSTYLE,
+            style
+                | WS_EX_NOACTIVATE as isize
+                | WS_EX_TRANSPARENT as isize
+                | WS_EX_TOOLWINDOW as isize
+                | WS_EX_TOPMOST as isize,
+        );
+        SetWindowPos(
+            hwnd as HWND,
+            HWND_TOPMOST,
+            (rect.x * scale).round() as i32,
+            (rect.y * scale).round() as i32,
+            (rect.width * scale).round() as i32,
+            (rect.height * scale).round() as i32,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn position_preview_window(_window: &Window, _rect: Rect, _scale: f64) {}
+
+#[cfg(windows)]
+fn drag_threshold_pixels() -> f32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG, SM_CYDRAG};
+    unsafe { GetSystemMetrics(SM_CXDRAG).max(GetSystemMetrics(SM_CYDRAG)) as f32 }
+}
+
+#[cfg(windows)]
+fn global_cursor_position() -> Point<Pixels> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut cursor = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut cursor) } == 0 {
+        return point(px(0.0), px(0.0));
+    }
+    point(px(cursor.x as f32), px(cursor.y as f32))
+}
+
+#[cfg(not(windows))]
+fn drag_threshold_pixels() -> f32 {
+    4.0
+}
+
+#[cfg(not(windows))]
+fn global_cursor_position() -> Point<Pixels> {
+    point(px(0.0), px(0.0))
+}
+
+fn window_line_height() -> f32 {
+    20.0
+}
+
+fn hover_exceeds_origin(position: Point<Pixels>, origin: Point<Pixels>, threshold: f32) -> bool {
+    (position.x - origin.x).abs() > px(threshold) || (position.y - origin.y).abs() > px(threshold)
+}
+
+impl ClipboardFilter {
+    fn host_name(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Text => "text",
+            Self::Image => "image",
+            Self::Files => "files",
+            Self::Color => "color",
+        }
+    }
+}
+
+fn clipboard_key(key: &str) -> Option<ClipboardKey> {
+    match key {
+        "up" => Some(ClipboardKey::Up),
+        "down" => Some(ClipboardKey::Down),
+        "pageup" => Some(ClipboardKey::PageUp),
+        "pagedown" => Some(ClipboardKey::PageDown),
+        "home" => Some(ClipboardKey::Home),
+        "end" => Some(ClipboardKey::End),
+        "enter" => Some(ClipboardKey::Enter),
+        "delete" => Some(ClipboardKey::Delete),
+        "escape" => Some(ClipboardKey::Escape),
+        _ => key.chars().next().map(ClipboardKey::Character),
+    }
+}
+
+fn row_title(item: &ClipboardItem) -> String {
+    match item.kind {
+        ClipboardKind::Text => sanitize_preview(&item.preview, 96),
+        ClipboardKind::Image => format!("图片 {}×{}", item.image_width, item.image_height),
+        ClipboardKind::Files => {
+            let first = item.preview.lines().next().unwrap_or("文件");
+            let name = first.rsplit(['\\', '/']).next().unwrap_or(first);
+            let count = item.text.as_deref().map(count_file_lines).unwrap_or(1);
+            if count > 1 {
+                format!("{name} 等 {count} 项")
+            } else {
+                name.to_owned()
+            }
+        }
+        ClipboardKind::Color => {
+            if item.color_hex.is_empty() {
+                sanitize_preview(&item.preview, 32)
+            } else {
+                item.color_hex.clone()
+            }
+        }
+    }
+}
+
+fn row_meta(item: &ClipboardItem, now: u64) -> String {
+    let kind = match item.kind {
+        ClipboardKind::Text => "文本",
+        ClipboardKind::Image => "图片",
+        ClipboardKind::Files => "文件",
+        ClipboardKind::Color => "颜色",
+    };
+    let relative = format_relative_time(item.created_at, now);
+    let source = if item.source_app.is_empty() {
+        "未知来源".to_owned()
+    } else {
+        item.source_app.clone()
+    };
+    format!("{kind} · {relative} · {source}")
+}
+
+fn preview_body(item: &ClipboardItem, detail: Option<&str>) -> String {
+    match item.kind {
+        ClipboardKind::Image => format!(
+            "图片预览\n{} × {}\n{}\n\n当前版本展示图片元信息与占位，不异步解码图片。",
+            item.image_width,
+            item.image_height,
+            if item.image_file.is_empty() {
+                "存储于剪贴板历史"
+            } else {
+                &item.image_file
+            },
+        ),
+        ClipboardKind::Files => sanitize_multiline_preview(
+            detail.or(item.text.as_deref()).unwrap_or(&item.preview),
+            1200,
+        ),
+        _ => sanitize_multiline_preview(
+            detail.or(item.text.as_deref()).unwrap_or(&item.preview),
+            4000,
+        ),
+    }
+}
+
+fn sanitize_preview(value: &str, max_chars: usize) -> String {
+    sanitize_text(value, max_chars, false)
+}
+
+fn sanitize_multiline_preview(value: &str, max_chars: usize) -> String {
+    sanitize_text(value, max_chars, true)
+}
+
+fn sanitize_text(value: &str, max_chars: usize, preserve_newlines: bool) -> String {
+    let mut output = String::new();
+    let mut count = 0;
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if count >= max_chars {
+            output.push('…');
+            break;
+        }
+        if ch == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if next == 'm' {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if ch.is_control() && ch != '\n' && ch != '\t' && ch != '\r' {
+            continue;
+        }
+        if ch == '\r' {
+            continue;
+        }
+        output.push(if ch == '\t' || (ch == '\n' && !preserve_newlines) {
+            ' '
+        } else {
+            ch
+        });
+        count += 1;
+    }
+    output.trim().to_owned()
+}
+
+fn count_file_lines(text: &str) -> usize {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .count()
+        .max(1)
+}
+
+fn parse_hex_color(value: &str) -> Option<ColorToken> {
+    let value = value.trim().trim_start_matches('#');
+    if value.len() == 6 {
+        Some(ColorToken::new(
+            u8::from_str_radix(&value[0..2], 16).ok()?,
+            u8::from_str_radix(&value[2..4], 16).ok()?,
+            u8::from_str_radix(&value[4..6], 16).ok()?,
+        ))
+    } else if value.len() == 3 {
+        Some(ColorToken::new(
+            u8::from_str_radix(&value[0..1].repeat(2), 16).ok()?,
+            u8::from_str_radix(&value[1..2].repeat(2), 16).ok()?,
+            u8::from_str_radix(&value[2..3].repeat(2), 16).ok()?,
+        ))
+    } else {
+        None
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn byte_to_utf16(value: &str, byte_offset: usize) -> usize {
+    value[..byte_offset.min(value.len())].encode_utf16().count()
+}
+
+fn utf16_offset_to_byte(value: &str, utf16_offset: usize) -> usize {
+    let mut units = 0usize;
+    for (byte, ch) in value.char_indices() {
+        if units >= utf16_offset {
+            return byte;
+        }
+        units += ch.len_utf16();
+    }
+    value.len()
+}
+
+#[cfg(test)]
+fn utf16_range_to_bytes(value: &str, range: Range<usize>) -> Range<usize> {
+    utf16_offset_to_byte(value, range.start)..utf16_offset_to_byte(value, range.end)
+}
+
+fn utf16_range(range: Range<usize>, value: &str) -> Range<usize> {
+    byte_to_utf16(value, range.start)..byte_to_utf16(value, range.end)
+}
+
+/// Applies a platform text edit. `range`, `marked_text`, and
+/// `new_selected_range` are UTF-16 offsets; the returned selection is a byte
+/// range for internal string editing, while the returned mark remains UTF-16.
+fn apply_search_replacement(
+    search: &mut String,
+    selection: &Range<usize>,
+    marked_text: Option<Range<usize>>,
+    range: Option<Range<usize>>,
+    text: &str,
+    new_selected_range: Option<Range<usize>>,
+    mark_composition: bool,
+) -> (Range<usize>, Option<Range<usize>>) {
+    let utf16_len = search.encode_utf16().count();
+    let replacement = range
+        .or(marked_text)
+        .unwrap_or_else(|| utf16_range(selection.clone(), search));
+    let start_utf16 = replacement.start.min(utf16_len);
+    let end_utf16 = replacement.end.min(utf16_len).max(start_utf16);
+    let start_byte = utf16_offset_to_byte(search, start_utf16);
+    let end_byte = utf16_offset_to_byte(search, end_utf16);
+    let sanitized = text.replace(['\r', '\n'], " ");
+    let sanitized_utf16_len = sanitized.encode_utf16().count();
+    search.replace_range(start_byte..end_byte, &sanitized);
+
+    let replacement_end_utf16 = start_utf16 + sanitized_utf16_len;
+    let marked_text =
+        (mark_composition && !sanitized.is_empty()).then_some(start_utf16..replacement_end_utf16);
+    let selected_utf16 = if sanitized.is_empty() {
+        replacement_end_utf16..replacement_end_utf16
+    } else {
+        new_selected_range.map_or(replacement_end_utf16..replacement_end_utf16, |selected| {
+            let selected_start = selected.start.min(sanitized_utf16_len);
+            let selected_end = selected.end.min(sanitized_utf16_len).max(selected_start);
+            start_utf16 + selected_start..start_utf16 + selected_end
+        })
+    };
+    let selection = utf16_offset_to_byte(search, selected_utf16.start)
+        ..utf16_offset_to_byte(search, selected_utf16.end);
+    (selection, marked_text)
 }
 
 pub(crate) fn recognizes_command(name: &str) -> bool {
@@ -19,6 +2224,21 @@ pub(crate) fn recognizes_command(name: &str) -> bool {
         name,
         "clipboard.show" | "clipboard.toggle" | "clipboard.hide" | "clipboard.updated"
     )
+}
+
+fn is_clipboard_settings_payload(params: &Value) -> bool {
+    [
+        "autoPaste",
+        "plainTextByDefault",
+        "hideOnBlur",
+        "hideOnPaste",
+        "singleClickPaste",
+        "windowPositionMode",
+        "windowWidthDip",
+        "windowHeightDip",
+    ]
+    .iter()
+    .any(|key| params.get(*key).is_some())
 }
 
 #[cfg(test)]
@@ -36,5 +2256,238 @@ mod tests {
             assert!(recognizes_command(name));
         }
         assert!(!recognizes_command("launcher.show"));
+    }
+
+    #[test]
+    fn clipboard_capability_is_bit_one() {
+        assert_eq!(CAPABILITY, 1 << 1);
+    }
+
+    #[test]
+    fn settings_defaults_and_clamps_match_host_contract() {
+        let defaults = ClipboardSettings::from_value(&json!({}));
+        assert_eq!(defaults.width, 440.0);
+        assert_eq!(defaults.height, 560.0);
+        assert!(defaults.follow_mouse);
+        assert!(defaults.single_click_paste);
+        let clamped = ClipboardSettings::from_value(&json!({
+            "windowWidthDip": 10, "windowHeightDip": 9999,
+            "windowPositionMode": "fixed", "singleClickPaste": false,
+        }));
+        assert_eq!(clamped.width, MIN_WINDOW_WIDTH);
+        assert_eq!(clamped.height, MAX_WINDOW_HEIGHT);
+        assert!(!clamped.follow_mouse);
+        assert!(!clamped.single_click_paste);
+    }
+
+    #[test]
+    fn key_mapping_covers_list_navigation() {
+        assert_eq!(clipboard_key("pageup"), Some(ClipboardKey::PageUp));
+        assert_eq!(clipboard_key("pagedown"), Some(ClipboardKey::PageDown));
+        assert_eq!(clipboard_key("enter"), Some(ClipboardKey::Enter));
+        assert_eq!(clipboard_key("p"), Some(ClipboardKey::Character('p')));
+    }
+
+    #[test]
+    fn utf16_ranges_round_trip_for_surrogate_pairs() {
+        let text = "a😀b";
+        assert_eq!(byte_to_utf16(text, 1), 1);
+        assert_eq!(byte_to_utf16(text, 5), 3);
+        assert_eq!(utf16_range_to_bytes(text, 1..3), 1..5);
+        assert_eq!(utf16_offset_to_byte(text, 2), 5);
+    }
+
+    #[test]
+    fn row_titles_and_colors_are_safe_and_readable() {
+        let image = ClipboardItem {
+            kind: ClipboardKind::Image,
+            image_width: 640,
+            image_height: 480,
+            ..Default::default()
+        };
+        assert_eq!(row_title(&image), "图片 640×480");
+        let color = ClipboardItem {
+            kind: ClipboardKind::Color,
+            color_hex: "#0A84FF".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(row_title(&color), "#0A84FF");
+        assert_eq!(parse_hex_color("#0A84FF"), Some(colors::ACCENT));
+        assert_eq!(
+            sanitize_preview("\u{1b}[31mred\u{1b}[0m\nnext", 20),
+            "red next"
+        );
+    }
+
+    #[test]
+    fn filter_host_names_match_query_contract() {
+        assert_eq!(ClipboardFilter::All.host_name(), "all");
+        assert_eq!(ClipboardFilter::Image.host_name(), "image");
+        assert_eq!(ClipboardFilter::Files.host_name(), "files");
+        assert_eq!(ClipboardFilter::Color.host_name(), "color");
+    }
+
+    #[test]
+    fn open_location_allows_host_supported_image_and_files() {
+        assert!(can_open_location(ClipboardKind::Image));
+        assert!(can_open_location(ClipboardKind::Files));
+        assert!(!can_open_location(ClipboardKind::Text));
+        assert!(!can_open_location(ClipboardKind::Color));
+    }
+
+    #[test]
+    fn follow_mouse_geometry_keeps_dip_size_at_multiple_dpis() {
+        let at_96 = MonitorSnapshot {
+            work_area: Rect::new(0.0, 0.0, 1920.0, 1040.0),
+            scale: 1.0,
+        }
+        .window_rect(440.0, 560.0);
+        assert!((at_96.width - 440.0).abs() < 1e-9);
+        assert!((at_96.height - 560.0).abs() < 1e-9);
+        assert!((at_96.x - 740.0).abs() < 1e-9);
+
+        let at_150 = MonitorSnapshot {
+            work_area: Rect::new(0.0, 0.0, 2880.0, 1560.0),
+            scale: 1.5,
+        }
+        .window_rect(440.0, 560.0);
+        assert!((at_150.width / 1.5 - 440.0).abs() < 1e-9);
+        assert!((at_150.height / 1.5 - 560.0).abs() < 1e-9);
+        assert!((at_150.x - 1110.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn multiline_preview_keeps_line_breaks_but_strips_controls() {
+        assert_eq!(
+            sanitize_multiline_preview("one\ntwo\u{1b}[31m!\u{1b}[0m", 20),
+            "one\ntwo!"
+        );
+        assert_eq!(sanitize_preview("one\ntwo", 20), "one two");
+    }
+
+    #[test]
+    fn ime_replacement_prioritizes_mark_and_round_trips_non_bmp() {
+        let mut search = "a😀b".to_owned();
+        let (selection, marked) = apply_search_replacement(
+            &mut search,
+            &(5..5),
+            Some(1..3),
+            None,
+            "界",
+            Some(0..1),
+            true,
+        );
+        assert_eq!(search, "a界b");
+        assert_eq!(selection, 1..4);
+        assert_eq!(marked, Some(1..2));
+
+        let (selection, marked) =
+            apply_search_replacement(&mut search, &selection, marked, None, "好", None, false);
+        assert_eq!(search, "a好b");
+        assert_eq!(selection, 4..4);
+        assert_eq!(marked, None);
+    }
+
+    #[test]
+    fn ime_combining_input_and_empty_composition_are_handled() {
+        let mut search = "e".to_owned();
+        let (selection, marked) = apply_search_replacement(
+            &mut search,
+            &(1..1),
+            None,
+            None,
+            "\u{301}",
+            Some(0..1),
+            true,
+        );
+        assert_eq!(search, "e\u{301}");
+        assert_eq!(selection, 1..3);
+        assert_eq!(marked, Some(1..2));
+
+        let (selection, marked) =
+            apply_search_replacement(&mut search, &selection, marked, None, "", None, true);
+        assert_eq!(search, "e");
+        assert_eq!(selection, 1..1);
+        assert_eq!(marked, None);
+    }
+
+    #[test]
+    fn ime_selected_range_is_relative_to_replacement_text() {
+        let mut search = "ab".to_owned();
+        let (selection, marked) = apply_search_replacement(
+            &mut search,
+            &(2..2),
+            Some(1..2),
+            None,
+            "😀",
+            Some(0..2),
+            true,
+        );
+        assert_eq!(search, "a😀");
+        assert_eq!(selection, 1..5);
+        assert_eq!(marked, Some(1..3));
+    }
+
+    #[test]
+    fn hover_gate_uses_strictly_greater_than_threshold() {
+        let origin = point(px(100.0), px(100.0));
+        assert!(!hover_exceeds_origin(
+            point(px(104.0), px(100.0)),
+            origin,
+            4.0
+        ));
+        assert!(hover_exceeds_origin(
+            point(px(104.1), px(100.0)),
+            origin,
+            4.0
+        ));
+    }
+
+    #[test]
+    fn click_paste_policy_never_pastes_on_both_click_counts() {
+        assert!(should_paste_on_click(true, 1));
+        assert!(!should_paste_on_click(true, 2));
+        assert!(!should_paste_on_click(true, 3));
+        assert!(!should_paste_on_click(false, 1));
+        assert!(should_paste_on_click(false, 2));
+        assert!(should_paste_on_click(false, 3));
+        assert!(!should_paste_on_click(true, 0));
+        assert!(!should_paste_on_click(false, 0));
+    }
+
+    #[test]
+    fn paste_dedup_blocks_in_flight_and_cooldown_for_same_action() {
+        let now = Instant::now();
+        let cooldown = Duration::from_millis(500);
+        let paste = PasteKey {
+            item_id: 7,
+            action: ClipboardAction::Paste,
+        };
+        let plain_text = PasteKey {
+            item_id: 7,
+            action: ClipboardAction::PastePlainText,
+        };
+        let mut dedup = PasteDedup::default();
+
+        assert!(dedup.begin_at(paste, now, cooldown));
+        assert!(!dedup.begin_at(paste, now, cooldown));
+        assert!(dedup.begin_at(plain_text, now, cooldown));
+
+        dedup.finish(paste);
+        assert!(!dedup.can_start(paste, now + Duration::from_millis(499), cooldown));
+        assert!(dedup.can_start(paste, now + cooldown, cooldown));
+
+        dedup.finish(plain_text);
+        assert!(dedup.can_start(plain_text, now + cooldown, cooldown));
+    }
+
+    #[test]
+    fn settings_change_payloads_are_distinguished_from_item_updates() {
+        assert!(is_clipboard_settings_payload(
+            &json!({ "windowWidthDip": 440 })
+        ));
+        assert!(!is_clipboard_settings_payload(
+            &json!({ "id": 7, "pinned": true })
+        ));
     }
 }

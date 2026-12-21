@@ -22,7 +22,7 @@ or `event` are treated as `params` when `params` is absent.
 | command | `launcher.show` / `launcher.toggle` / `launcher.hide` | No HWND. Host captures foreground/warmup before show. |
 | event | `launcher.results` | `requestId`, `rows`, `everythingAvailable`; completes a prior `launcher.query`. |
 | command | `clipboard.show` / `clipboard.toggle` / `clipboard.hide` | Host captures the paste target before show. |
-| event | `clipboard.updated` | Clipboard manager changed; refresh only visible UI. |
+| event | `clipboard.updated` | Clipboard manager changed; refresh only visible UI. Settings-change payloads include fields such as `windowWidthDip` / `singleClickPaste` and are applied without re-fetching settings. |
 | command | `settings.show` / `settings.hide` | `windowId="settings"`. |
 | command | `settings.navigate` | `windowId="settings"`, `page`. |
 | event | `appearance.changed` | Appearance payload; acknowledged by the settings skeleton until the theme PR. |
@@ -50,9 +50,11 @@ or already-completed id is ignored by the bridge.
 | --- | --- |
 | `launcher.query` | `query`, `category`; host returns `LauncherQueryResult` via `HostResponse`. |
 | `launcher.activate` | `rowId`, a complete `LauncherRow` DTO, or `{ "everything": true, "query": "original input" }` for Ctrl+Enter; host returns `LauncherActivationResult` via `HostResponse`. The launcher hides only when `should_hide_after_activation` approves the result. |
+| `clipboard.getSettings` | Empty object; returns the full clipboard settings DTO. |
 | `clipboard.query` | Clipboard list query/filter payload. |
 | `clipboard.getItem` | Clipboard item id. |
 | `clipboard.pasteItem` | Clipboard item id; host owns the saved paste target. |
+| `clipboard.openLocation` | Clipboard item id; host reveals the file/image location and returns `{ "success": boolean }`. |
 | `clipboard.togglePin` | Clipboard item id. |
 | `clipboard.deleteItem` | Clipboard item id. |
 | `settings.get` | Settings key/page payload. |
