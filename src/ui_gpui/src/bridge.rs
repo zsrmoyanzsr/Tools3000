@@ -8,8 +8,9 @@ use async_channel::{Receiver, Sender};
 use serde_json::{json, Value};
 
 pub(crate) const ABI_VERSION: u32 = 1;
-/// No daily window is implemented yet. Each UI PR opts in by setting its capability bit.
-pub(crate) const CAPABILITIES: u32 = 0;
+/// Aggregated capability bits; each window module opts in via its own CAPABILITY constant.
+pub(crate) const CAPABILITIES: u32 =
+    crate::launcher::CAPABILITY | crate::clipboard::CAPABILITY | crate::settings::CAPABILITY;
 
 pub(crate) type T3kGpuiReadyFn = unsafe extern "C" fn(u32, *mut c_void);
 pub(crate) type T3kGpuiFatalFn = unsafe extern "C" fn(i32, *const u8, u32, *mut c_void);

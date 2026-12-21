@@ -246,7 +246,7 @@ impl RuntimeInner {
                                     cx.update(|cx| cx.quit());
                                     break;
                                 }
-                                if !runtime.dispatch(&message) {
+                                if !runtime.dispatch(&message, cx) {
                                     eprintln!(
                                         "Tools3000 GPUI: unhandled host command {}",
                                         message.name
@@ -287,10 +287,10 @@ impl RuntimeInner {
         self.lifecycle.finish(exit_code);
     }
 
-    fn dispatch(&self, message: &HostMessage) -> bool {
-        crate::clipboard::handle_command(message, &self.bridge)
-            || crate::launcher::handle_command(message, &self.bridge)
-            || crate::settings::handle_command(message, &self.bridge)
+    fn dispatch(&self, message: &HostMessage, cx: &mut gpui::AsyncApp) -> bool {
+        crate::clipboard::handle_command(message, &self.bridge, cx)
+            || crate::launcher::handle_command(message, &self.bridge, cx)
+            || crate::settings::handle_command(message, &self.bridge, cx)
     }
 
     #[cfg(test)]
@@ -323,7 +323,8 @@ mod tests {
     #[test]
     fn abi_version_and_capabilities_are_stable() {
         assert_eq!(ABI_VERSION, 1);
-        assert_eq!(CAPABILITIES, 0);
+        assert_eq!(CAPABILITIES, crate::launcher::CAPABILITY | crate::clipboard::CAPABILITY | crate::settings::CAPABILITY);
+        assert_eq!(CAPABILITIES & !0b111, 0);
     }
 
     #[cfg(target_pointer_width = "64")]

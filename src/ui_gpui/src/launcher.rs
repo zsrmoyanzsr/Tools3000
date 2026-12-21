@@ -1,9 +1,22 @@
+use gpui::AsyncApp;
+
 use crate::bridge::{Bridge, HostMessage};
 
+/// Capability bit enabled by the launcher UI PR.
+pub(crate) const CAPABILITY: u32 = 0;
+
 /// Launcher UI module skeleton. Window/entity creation belongs to the launcher UI PR.
-pub(crate) fn handle_command(message: &HostMessage, _bridge: &Bridge) -> bool {
+pub(crate) fn handle_command(
+    message: &HostMessage,
+    _bridge: &Bridge,
+    _cx: &mut AsyncApp,
+) -> bool {
+    recognizes_command(&message.name)
+}
+
+pub(crate) fn recognizes_command(name: &str) -> bool {
     matches!(
-        message.name.as_str(),
+        name,
         "launcher.show" | "launcher.toggle" | "launcher.hide" | "launcher.results"
     )
 }
@@ -11,31 +24,17 @@ pub(crate) fn handle_command(message: &HostMessage, _bridge: &Bridge) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn recognizes_launcher_commands() {
-        let bridge = Bridge::default();
         for name in [
             "launcher.show",
             "launcher.toggle",
             "launcher.hide",
             "launcher.results",
         ] {
-            assert!(handle_command(
-                &HostMessage {
-                    name: name.to_owned(),
-                    params: json!({}),
-                },
-                &bridge,
-            ));
+            assert!(recognizes_command(name));
         }
-        assert!(!handle_command(
-            &HostMessage {
-                name: "settings.show".to_owned(),
-                params: json!({}),
-            },
-            &bridge,
-        ));
+        assert!(!recognizes_command("settings.show"));
     }
 }

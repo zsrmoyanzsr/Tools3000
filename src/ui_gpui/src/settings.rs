@@ -1,9 +1,22 @@
+use gpui::AsyncApp;
+
 use crate::bridge::{Bridge, HostMessage};
 
-/// Settings UI module skeleton. Appearance is acknowledged here until the theme PR lands.
-pub(crate) fn handle_command(message: &HostMessage, _bridge: &Bridge) -> bool {
+/// Capability bit enabled by the settings UI PR.
+pub(crate) const CAPABILITY: u32 = 0;
+
+/// Settings UI module skeleton. Window/entity creation belongs to the settings UI PR.
+pub(crate) fn handle_command(
+    message: &HostMessage,
+    _bridge: &Bridge,
+    _cx: &mut AsyncApp,
+) -> bool {
+    recognizes_command(&message.name)
+}
+
+pub(crate) fn recognizes_command(name: &str) -> bool {
     matches!(
-        message.name.as_str(),
+        name,
         "settings.show" | "settings.hide" | "settings.navigate" | "appearance.changed"
     )
 }
@@ -11,31 +24,17 @@ pub(crate) fn handle_command(message: &HostMessage, _bridge: &Bridge) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn recognizes_settings_commands() {
-        let bridge = Bridge::default();
         for name in [
             "settings.show",
             "settings.hide",
             "settings.navigate",
             "appearance.changed",
         ] {
-            assert!(handle_command(
-                &HostMessage {
-                    name: name.to_owned(),
-                    params: json!({}),
-                },
-                &bridge,
-            ));
+            assert!(recognizes_command(name));
         }
-        assert!(!handle_command(
-            &HostMessage {
-                name: "clipboard.show".to_owned(),
-                params: json!({}),
-            },
-            &bridge,
-        ));
+        assert!(!recognizes_command("clipboard.show"));
     }
 }
