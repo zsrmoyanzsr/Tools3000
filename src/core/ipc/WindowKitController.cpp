@@ -31,6 +31,11 @@ namespace {
 constexpr DWORD kGracefulShutdownTimeoutMs = 1500;
 constexpr int kCrashWindowSeconds = 30;
 constexpr size_t kMaxCrashesInWindow = 2;
+constexpr const char* kWindowKitDisabledError = "window manager disabled by GPUI migration policy";
+
+nlohmann::json windowKitDisabledResponse() {
+    return {{"success", false}, {"disabled", true}, {"error", kWindowKitDisabledError}};
+}
 
 const char* const kWindowKitHotkeyNames[] = {
     "WindowKit: Toggle Always on Top",
@@ -600,7 +605,7 @@ WindowKitController::~WindowKitController() {
 }
 
 bool WindowKitController::isRunningDesired() const noexcept {
-    return m_shouldRun.load(std::memory_order_acquire);
+    return false;
 }
 
 nlohmann::json WindowKitController::buildDefaultSettingsJson() {
@@ -1654,6 +1659,9 @@ void WindowKitController::reconcileProcessStateLocked(bool allowResetBreaker) {
 }
 
 void WindowKitController::initialize() {
+    LOG_INFO("[WindowKit] Disabled by GPUI migration policy; controller remains inactive");
+    return;
+#if 0
     bool shouldWatch = false;
     {
         std::lock_guard lock(m_mutex);
@@ -1670,6 +1678,7 @@ void WindowKitController::initialize() {
     } else {
         LOG_DEBUG("[WindowKit] Controller initialized in default-off zero-footprint mode");
     }
+#endif
 }
 
 void WindowKitController::shutdown() {
@@ -1681,15 +1690,21 @@ void WindowKitController::shutdown() {
         std::lock_guard lock(m_mutex);
         stopManagedProcessLocked(kGracefulShutdownTimeoutMs);
         m_initialized = false;
-    }
+}
 }
 
 nlohmann::json WindowKitController::getSettingsJson() const {
-    std::lock_guard lock(m_mutex);
-    return buildResponseJsonLocked();
+    auto response = windowKitDisabledResponse();
+    response["enabled"] = false;
+    response["running"] = false;
+    response["settings"] = buildDefaultSettingsJson();
+    return response;
 }
 
 nlohmann::json WindowKitController::updateSettings(const nlohmann::json& params) {
+    (void)params;
+    return windowKitDisabledResponse();
+#if 0
     if (!params.is_object()) {
         return {{"success", false}, {"error", "invalid params"}};
     }
@@ -1739,9 +1754,14 @@ nlohmann::json WindowKitController::updateSettings(const nlohmann::json& params)
     pushStateChangedEvents();
     response["success"] = true;
     return response;
+#endif
 }
 
 bool WindowKitController::setMasterEnabled(bool enabled, std::string& error) {
+    (void)enabled;
+    error = kWindowKitDisabledError;
+    return false;
+#if 0
     if (enabled && !isBinaryInstalled()) {
         error = "Tools3000_WindowKit.exe not found";
         return false;
@@ -1752,9 +1772,14 @@ bool WindowKitController::setMasterEnabled(bool enabled, std::string& error) {
         return false;
     }
     return true;
+#endif
 }
 
 nlohmann::json WindowKitController::execAction(const std::string& actionName, const nlohmann::json& arg) {
+    (void)actionName;
+    (void)arg;
+    return windowKitDisabledResponse();
+#if 0
     const WPARAM code = resolveActionCode(actionName);
     if (code == 0) {
         return {{"success", false}, {"error", "unknown action"}};
@@ -2003,6 +2028,7 @@ nlohmann::json WindowKitController::execAction(const std::string& actionName, co
         pushStateChangedEvents();
     }
     return {{"success", true}, {"action", actionName}};
+#endif
 }
 
 void WindowKitController::syncMutedFlags(bool fullscreenMuted, bool remoteMuted) {
@@ -2038,6 +2064,8 @@ uint32_t WindowKitController::getMutedFlags() const noexcept {
 }
 
 void WindowKitController::notifyHostEnvironmentChanged() {
+    return;
+#if 0
     if (!m_shouldRun.load(std::memory_order_acquire)) return;
     std::lock_guard lock(m_mutex);
     if (isProcessAliveLocked()) {
@@ -2046,6 +2074,7 @@ void WindowKitController::notifyHostEnvironmentChanged() {
             postControlMessageLocked(kWindowKitMsgReloadConfig, 0, 0);
         }
     }
+#endif
 }
 
 nlohmann::json WindowKitController::runBoundedOneShotCli(
@@ -2117,6 +2146,8 @@ nlohmann::json WindowKitController::runBoundedOneShotCli(
 }
 
 nlohmann::json WindowKitController::getMonitorsJson() {
+    return windowKitDisabledResponse();
+#if 0
     const auto outFile = WinUtils::getConfigDirectory() /
         (L"wk_monitors_" + std::to_wstring(GetTickCount64()) + L".json");
     const auto res = runBoundedOneShotCli(L"--dump-monitors \"" + outFile.wstring() + L"\"", outFile, 4000);
@@ -2163,9 +2194,12 @@ nlohmann::json WindowKitController::getMonitorsJson() {
         {"virtualDesktops", vd.value("desktops", nlohmann::json::array())},
         {"currentDesktopId", vd.value("currentDesktopId", std::string{})}
     };
+#endif
 }
 
 nlohmann::json WindowKitController::getVirtualDesktopsJson() const {
+    return windowKitDisabledResponse();
+#if 0
     nlohmann::json desktops = nlohmann::json::array();
     std::string currentDesktopId;
 
@@ -2246,9 +2280,13 @@ nlohmann::json WindowKitController::getVirtualDesktopsJson() const {
         {"currentDesktopId", currentDesktopId},
         {"desktops", desktops}
     };
+#endif
 }
 
 bool WindowKitController::handleLayoutEditorResult(bool saved) {
+    (void)saved;
+    return false;
+#if 0
     m_pendingEditorRestoreSettings.store(false, std::memory_order_release);
     const auto resultPath = resolveEditorResultPath();
     if (!saved) {
@@ -2397,9 +2435,13 @@ bool WindowKitController::handleLayoutEditorResult(bool saved) {
     LOG_INFO("[WindowKit] Persisted 1:1 fullscreen layout editor result id={} monitor={} desktop={}",
              layoutId, monitorId, desktopId);
     return true;
+#endif
 }
 
 bool WindowKitController::handleWorkspaceCaptureResult(bool captured) {
+    (void)captured;
+    return false;
+#if 0
     m_pendingCaptureRestoreSettings.store(false, std::memory_order_release);
     const auto resultPath = resolveWorkspaceCaptureResultPath();
     auto& mb = MessageBridge::instance();
@@ -2493,9 +2535,12 @@ bool WindowKitController::handleWorkspaceCaptureResult(bool captured) {
     LOG_INFO("[WindowKit] Delivered workspace capture snapshot (apps={}, targetWs='{}')",
              apps.size(), targetWsId);
     return true;
+#endif
 }
 
 bool WindowKitController::handleQuickSwitchBoundsResult() {
+    return false;
+#if 0
     const auto boundsPath = resolveQuickSwitchBoundsPath();
     const std::string raw = readFileUtf8(boundsPath);
     std::error_code ec;
@@ -2549,9 +2594,12 @@ bool WindowKitController::handleQuickSwitchBoundsResult() {
     }
     LOG_DEBUG("[WindowKit] Persisted Quick Switch v2 custom bounds silently");
     return true;
+#endif
 }
 
 bool WindowKitController::handleWorkspaceDialogJumpResult() {
+    return false;
+#if 0
     const auto jumpPath = resolveWorkspaceDialogJumpPath();
     const std::string raw = readFileUtf8(jumpPath);
     std::error_code ec;
@@ -2586,11 +2634,16 @@ bool WindowKitController::handleWorkspaceDialogJumpResult() {
     const bool ok = res.is_object() && res.value("success", false);
     LOG_INFO("[WindowKit] Dispatched workspace hub file dialog jump path='{}' ok={}", folderPath, ok);
     return ok;
+#endif
 }
 
 bool WindowKitController::syncHotkeyFromOverview(
     const std::string& registeredName,
     const std::string& shortcutStr) {
+    (void)registeredName;
+    (void)shortcutStr;
+    return false;
+#if 0
     const char* configKey = mapWindowKitHotkeyRegNameToConfigKey(registeredName);
     if (!configKey) {
         return false;
@@ -2614,9 +2667,12 @@ bool WindowKitController::syncHotkeyFromOverview(
 
     pushStateChangedEvents();
     return true;
+#endif
 }
 
 nlohmann::json WindowKitController::browseWorkspaceFolderJson() const {
+    return windowKitDisabledResponse();
+#if 0
     FileDialogRequest req;
     req.mode = FileDialogMode::PickFolder;
     req.title = trW(L"选择要加入工作区的文件夹", L"Select Folder for Workspace");
@@ -2656,9 +2712,12 @@ nlohmann::json WindowKitController::browseWorkspaceFolderJson() const {
         {"args", launchArg},
         {"titleHint", displayName}
     };
+#endif
 }
 
 nlohmann::json WindowKitController::browseWorkspaceExecutableJson() const {
+    return windowKitDisabledResponse();
+#if 0
     FileDialogRequest req;
     req.mode = FileDialogMode::OpenFile;
     req.title = trW(L"选择要加入工作区的应用程序", L"Select Application for Workspace");
@@ -2722,6 +2781,7 @@ nlohmann::json WindowKitController::browseWorkspaceExecutableJson() const {
         {"args", resolvedArgs},
         {"titleHint", appName}
     };
+#endif
 }
 
 nlohmann::json WindowKitController::startWorkspaceCapture(const nlohmann::json& params) {
@@ -2731,6 +2791,10 @@ nlohmann::json WindowKitController::startWorkspaceCapture(const nlohmann::json& 
 nlohmann::json WindowKitController::createWorkspaceShortcutJson(
     const std::string& workspaceId,
     const std::string& name) {
+    (void)workspaceId;
+    (void)name;
+    return windowKitDisabledResponse();
+#if 0
     if (workspaceId.empty()) {
         return {{"success", false}, {"error", "workspaceId is required"}};
     }
@@ -2806,9 +2870,12 @@ nlohmann::json WindowKitController::createWorkspaceShortcutJson(
         {"success", true},
         {"shortcutPath", WinUtils::pathToUtf8(lnkPath)}
     };
+#endif
 }
 
 nlohmann::json WindowKitController::auditBindingsJson() {
+    return windowKitDisabledResponse();
+#if 0
     std::unordered_set<std::string> liveMonitors;
     const auto monRes = getMonitorsJson();
     if (monRes.value("success", false) && monRes.contains("monitors") && monRes["monitors"].is_array()) {
@@ -2900,9 +2967,16 @@ nlohmann::json WindowKitController::auditBindingsJson() {
     };
 }
 
+#endif
+}
+
 nlohmann::json WindowKitController::cleanStaleBindingsJson(
     bool cleanOfflineMonitors,
     bool cleanRemovedDesktops) {
+    (void)cleanOfflineMonitors;
+    (void)cleanRemovedDesktops;
+    return windowKitDisabledResponse();
+#if 0
     const auto audit = auditBindingsJson();
     if (!audit.value("success", false)) {
         return audit;
@@ -2952,6 +3026,7 @@ nlohmann::json WindowKitController::cleanStaleBindingsJson(
         {"success", true},
         {"removedCount", removedCount}
     };
+#endif
 }
 
 nlohmann::json WindowKitController::previewBorderStyle(const nlohmann::json& params) {
@@ -2959,6 +3034,9 @@ nlohmann::json WindowKitController::previewBorderStyle(const nlohmann::json& par
 }
 
 nlohmann::json WindowKitController::launchWorkspaceById(const std::string& workspaceId) {
+    (void)workspaceId;
+    return windowKitDisabledResponse();
+#if 0
     if (workspaceId.empty()) {
         return {{"success", false}, {"error", "workspaceId is required"}};
     }
@@ -2977,9 +3055,13 @@ nlohmann::json WindowKitController::launchWorkspaceById(const std::string& works
         }
     }
     return execAction("launch_workspace", {{"workspaceId", workspaceId}});
+#endif
 }
 
 nlohmann::json WindowKitController::captureWorkspaceJson(const std::string& name) {
+    (void)name;
+    return windowKitDisabledResponse();
+#if 0
     const auto outFile = WinUtils::getConfigDirectory() /
         (L"wk_capture_" + std::to_wstring(GetTickCount64()) + L".json");
     const auto res = runBoundedOneShotCli(L"--capture-workspace \"" + outFile.wstring() + L"\"", outFile, 4500);
@@ -3016,9 +3098,13 @@ nlohmann::json WindowKitController::captureWorkspaceJson(const std::string& name
             {"apps", apps}
         }}
     };
+#endif
 }
 
 nlohmann::json WindowKitController::importPowerToysLayoutsJson(const std::string& sourcePath) {
+    (void)sourcePath;
+    return windowKitDisabledResponse();
+#if 0
     const auto outFile = WinUtils::getConfigDirectory() /
         (L"wk_pt_import_" + std::to_wstring(GetTickCount64()) + L".json");
     std::wstring args = L"--import-powertoys \"" + outFile.wstring() + L"\"";
@@ -3043,14 +3129,31 @@ nlohmann::json WindowKitController::importPowerToysLayoutsJson(const std::string
         {"importedCount", uiLayouts.size()},
         {"layouts", uiLayouts}
     };
+#endif
 }
 
 nlohmann::json WindowKitController::getRuntimeStatsJson() const {
+    return {
+        {"success", false},
+        {"disabled", true},
+        {"error", kWindowKitDisabledError},
+        {"installed", false},
+        {"running", false},
+        {"processId", 0},
+        {"workingSetBytes", 0},
+        {"handleCount", 0}
+    };
+}
+
+#if 0
     std::lock_guard lock(m_mutex);
     return buildRuntimeStatsLocked();
 }
+#endif
 
 nlohmann::json WindowKitController::listSearchableWorkspacesJson() const {
+    return nlohmann::json::array();
+#if 0
     std::lock_guard lock(m_mutex);
     if (!m_masterEnabled ||
         !m_settings.contains("features") ||
@@ -3064,6 +3167,7 @@ nlohmann::json WindowKitController::listSearchableWorkspacesJson() const {
         return nlohmann::json::array();
     }
     return m_settings["workspaces"]["items"];
+#endif
 }
 
 void WindowKitController::pushStateChangedEvents() const {

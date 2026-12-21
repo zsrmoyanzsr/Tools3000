@@ -58,6 +58,7 @@ bool isHostSignedForElevatedPluginGate() noexcept {
 
 bool configuredEnabled(const std::string& id) {
     auto& config = ConfigManager::instance();
+    if (PluginManager::isDroppedPluginId(id)) return false;
     if (id == "dialogenhancer" || id == "dialog_enhancer") {
         if (config.has("/plugins/dialogenhancer/enabled")) return config.get<bool>("/plugins/dialogenhancer/enabled", true);
         if (config.has("/plugins/dialog_enhancer/enabled")) return config.get<bool>("/plugins/dialog_enhancer/enabled", true);
@@ -84,11 +85,6 @@ bool configuredEnabled(const std::string& id) {
     if (id == "file_locksmith" || id == "filelocksmith") {
         if (config.has("/plugins/file_locksmith/enabled")) return config.get<bool>("/plugins/file_locksmith/enabled", false);
         if (config.has("/general/shellMenuLocksmithEnabled")) return config.get<bool>("/general/shellMenuLocksmithEnabled", false);
-        return false;
-    }
-    if (id == "gesture") {
-        // 用户不要手势：即使配置被改成 true 也不加载 Plugin_Gesture。
-        (void)config;
         return false;
     }
     if (id == "search") {
@@ -133,11 +129,29 @@ PluginManager& PluginManager::instance() {
     return inst;
 }
 
+std::string PluginManager::normalizePluginId(const std::string& id) {
+    std::string normalized;
+    normalized.reserve(id.size());
+    for (const unsigned char ch : id) {
+        if (std::isalnum(ch)) normalized.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return normalized;
+}
+
+bool PluginManager::isDroppedPluginId(const std::string& id) {
+    static const std::unordered_set<std::string> droppedIds = {
+        "gesture", "hotcorner", "keycast", "quicklook", "textexpander",
+        "keyboardremapper", "windowmanager", "windowkit", "filelocksmith",
+        "picasaviewer", "picasa", "remote", "remoteboost", "feedback"
+    };
+    return droppedIds.contains(normalizePluginId(id));
+}
+
 void PluginManager::reconcilePluginConfigs() {
     auto& cfg = ConfigManager::instance();
     nlohmann::json patch = nlohmann::json::object();
 
-    // 1. dialogenhancer: /dialog/enabled 与 /plugins/dialogenhancer/enabled 强同构
+    // 仅同步保留模块。舍去模块的配置可能缺失或残留 true，但不得被本流程新增、改写或修复。
     bool dialogEnabled = true;
     if (cfg.has("/plugins/dialogenhancer/enabled")) {
         dialogEnabled = cfg.get<bool>("/plugins/dialogenhancer/enabled", true);
@@ -148,20 +162,6 @@ void PluginManager::reconcilePluginConfigs() {
     patch["plugins"]["dialogenhancer"]["enabled"] = dialogEnabled;
     patch["plugins"]["dialog_enhancer"]["enabled"] = dialogEnabled;
 
-    // 2. keycast: /keycast/enabled, /general/keycastEnabled, /plugins/keycast/enabled
-    bool keycastEnabled = true;
-    if (cfg.has("/plugins/keycast/enabled")) {
-        keycastEnabled = cfg.get<bool>("/plugins/keycast/enabled", true);
-    } else if (cfg.has("/keycast/enabled")) {
-        keycastEnabled = cfg.get<bool>("/keycast/enabled", true);
-    } else if (cfg.has("/general/keycastEnabled")) {
-        keycastEnabled = cfg.get<bool>("/general/keycastEnabled", true);
-    }
-    patch["keycast"]["enabled"] = keycastEnabled;
-    patch["general"]["keycastEnabled"] = keycastEnabled;
-    patch["plugins"]["keycast"]["enabled"] = keycastEnabled;
-
-    // 3. spotlight: /spotlight/enabled 与 /plugins/spotlight/enabled
     bool spotlightEnabled = true;
     if (cfg.has("/plugins/spotlight/enabled")) {
         spotlightEnabled = cfg.get<bool>("/plugins/spotlight/enabled", true);
@@ -171,28 +171,6 @@ void PluginManager::reconcilePluginConfigs() {
     patch["spotlight"]["enabled"] = spotlightEnabled;
     patch["plugins"]["spotlight"]["enabled"] = spotlightEnabled;
 
-    // 4. remote_boost: /remote_boost/enabled 与 /plugins/remote_boost/enabled（默认关闭，按需开启）
-    bool remoteEnabled = false;
-    if (cfg.has("/plugins/remote_boost/enabled")) {
-        remoteEnabled = cfg.get<bool>("/plugins/remote_boost/enabled", false);
-    } else if (cfg.has("/plugins/remote/enabled")) {
-        remoteEnabled = cfg.get<bool>("/plugins/remote/enabled", false);
-    } else if (cfg.has("/remote_boost/enabled")) {
-        remoteEnabled = cfg.get<bool>("/remote_boost/enabled", false);
-    }
-    patch["remote_boost"]["enabled"] = remoteEnabled;
-    patch["plugins"]["remote_boost"]["enabled"] = remoteEnabled;
-    patch["plugins"]["remote"]["enabled"] = remoteEnabled;
-
-    // 5. gesture:
-    //    - /plugins/gesture/enabled 控制插件模块生命周期（承载鼠标手势与屏幕触发角）；
-    //    - /gesture/enabled 为鼠标手势持久化主开关（跨重启/更新 100% 严格保留，绝不覆写复活）；
-    //    - /gesture/paused 仅为运行期快捷键临时暂停快照，冷启动固定复位为 false，绝不污染持久开关。
-    patch["plugins"]["gesture"]["enabled"] = false;
-    patch["gesture"]["enabled"] = false;
-    patch["gesture"]["paused"] = false;
-
-    // 6. search: /search/enabled 与 /plugins/search/enabled
     bool searchEnabled = true;
     if (cfg.has("/plugins/search/enabled")) {
         searchEnabled = cfg.get<bool>("/plugins/search/enabled", true);
@@ -202,24 +180,12 @@ void PluginManager::reconcilePluginConfigs() {
     patch["search"]["enabled"] = searchEnabled;
     patch["plugins"]["search"]["enabled"] = searchEnabled;
 
-    // 7. capture: /plugins/capture/enabled 默认开启，全新冷启动显式落盘同构状态，同时尊重用户显式禁用
     bool captureEnabled = true;
     if (cfg.has("/plugins/capture/enabled")) {
         captureEnabled = cfg.get<bool>("/plugins/capture/enabled", true);
     }
     patch["plugins"]["capture"]["enabled"] = captureEnabled;
 
-    // 8. picasa_viewer: Rust 复刻轻量 Picasa 图片查看器，默认关闭；仅当安装器勾选或用户显式启用时开启
-    bool picasaViewerEnabled = false;
-    if (cfg.has("/plugins/picasa_viewer/enabled")) {
-        picasaViewerEnabled = cfg.get<bool>("/plugins/picasa_viewer/enabled", false);
-    } else if (cfg.has("/picasa_viewer/enabled")) {
-        picasaViewerEnabled = cfg.get<bool>("/picasa_viewer/enabled", false);
-    }
-    patch["picasa_viewer"]["enabled"] = picasaViewerEnabled;
-    patch["plugins"]["picasa_viewer"]["enabled"] = picasaViewerEnabled;
-
-    // 9. clipboard: /clipboard/enabled 与 /plugins/clipboard/enabled 强同构，默认开启
     bool clipboardEnabled = true;
     if (cfg.has("/plugins/clipboard/enabled")) {
         clipboardEnabled = cfg.get<bool>("/plugins/clipboard/enabled", true);
@@ -229,63 +195,14 @@ void PluginManager::reconcilePluginConfigs() {
     patch["clipboard"]["enabled"] = clipboardEnabled;
     patch["plugins"]["clipboard"]["enabled"] = clipboardEnabled;
 
-    // 10. text_expander: /textExpander/enabled 与 /plugins/text_expander/enabled 强同构，默认开启（关闭时零钩子零内存）
-    bool textExpanderEnabled = true;
-    if (cfg.has("/plugins/text_expander/enabled")) {
-        textExpanderEnabled = cfg.get<bool>("/plugins/text_expander/enabled", true);
-    } else if (cfg.has("/textExpander/enabled")) {
-        textExpanderEnabled = cfg.get<bool>("/textExpander/enabled", true);
-    }
-    patch["textExpander"]["enabled"] = textExpanderEnabled;
-    patch["plugins"]["text_expander"]["enabled"] = textExpanderEnabled;
-
-    // 11. window_manager: 纯 Rust 独立窗口管理套件 (Tools3000_WindowKit.exe)，默认关闭 0 进程 0 占用
-    bool windowManagerEnabled = false;
-    if (cfg.has("/plugins/window_manager/enabled")) {
-        windowManagerEnabled = cfg.get<bool>("/plugins/window_manager/enabled", false);
-    } else if (cfg.has("/windowManager/enabled")) {
-        windowManagerEnabled = cfg.get<bool>("/windowManager/enabled", false);
-    }
-    patch["windowManager"]["enabled"] = windowManagerEnabled;
-    patch["plugins"]["window_manager"]["enabled"] = windowManagerEnabled;
-
-    // 12. keyboard_remapper: 纯 Rust 统一键盘映射与分应用改键，默认关闭 0 线程 <1ns 短路
-    // 若存在尚未迁移的历史 /capsLayer 配置，此处暂不覆盖，交由 KeyboardRemapper::initialize() 一次性无损迁入
-    if (cfg.has("/keyboardRemapper") || cfg.has("/plugins/keyboard_remapper/enabled") || !cfg.has("/capsLayer")) {
-        bool keyboardRemapperEnabled = false;
-        if (cfg.has("/plugins/keyboard_remapper/enabled")) {
-            keyboardRemapperEnabled = cfg.get<bool>("/plugins/keyboard_remapper/enabled", false);
-        } else if (cfg.has("/keyboardRemapper/enabled")) {
-            keyboardRemapperEnabled = cfg.get<bool>("/keyboardRemapper/enabled", false);
-        }
-        patch["keyboardRemapper"]["enabled"] = keyboardRemapperEnabled;
-        patch["plugins"]["keyboard_remapper"]["enabled"] = keyboardRemapperEnabled;
-    }
-
-    // 13. quick_look: 资源管理器全局空格预览默认关闭（避让第三方 QuickLook），双向强同构保留用户配置
-    bool quickLookEnabled = false;
-    if (cfg.has("/plugins/quick_look/enabled")) {
-        quickLookEnabled = cfg.get<bool>("/plugins/quick_look/enabled", false);
-    } else if (cfg.has("/quicklook/enabled")) {
-        quickLookEnabled = cfg.get<bool>("/quicklook/enabled", false);
-    }
-    patch["quicklook"]["enabled"] = quickLookEnabled;
-    patch["plugins"]["quick_look"]["enabled"] = quickLookEnabled;
-
-    // 14. file_locksmith: 右键查看文件占用菜单默认关闭，双向强同构保留用户配置
-    bool fileLocksmithEnabled = false;
-    if (cfg.has("/plugins/file_locksmith/enabled")) {
-        fileLocksmithEnabled = cfg.get<bool>("/plugins/file_locksmith/enabled", false);
-    } else if (cfg.has("/general/shellMenuLocksmithEnabled")) {
-        fileLocksmithEnabled = cfg.get<bool>("/general/shellMenuLocksmithEnabled", false);
-    }
-    patch["general"]["shellMenuLocksmithEnabled"] = fileLocksmithEnabled;
-    patch["plugins"]["file_locksmith"]["enabled"] = fileLocksmithEnabled;
-
     cfg.mergePatch(patch, "/plugins");
 }
-
 bool PluginManager::loadPluginBinaryLocked(PluginInstance& inst) {
+    if (PluginManager::isDroppedPluginId(inst.id) ||
+        PluginManager::isDroppedPluginId(inst.manifest.id)) {
+        inst.error = "plugin disabled by GPUI migration policy";
+        return false;
+    }
     if (inst.plugin && inst.handle) {
         return true;
     }
@@ -528,6 +445,14 @@ bool PluginManager::loadPlugins(const std::filesystem::path& directory) {
         inst.manifest = std::move(manifestResult.manifest);
         inst.name = inst.manifest.name;
         inst.version = inst.manifest.version;
+        if (PluginManager::isDroppedPluginId(inst.manifest.id)) {
+            inst.configuredEnabled = false;
+            inst.enabledAtLaunch = false;
+            inst.error = "plugin disabled by GPUI migration policy";
+            LOG_INFO("舍去插件未加载: {} ({})", inst.id, inst.manifest.id);
+            m_plugins.push_back(std::move(inst));
+            continue;
+        }
         if (!pluginNames.insert(inst.name).second) {
             inst.error = "duplicate plugin name";
             LOG_ERROR("插件名称重复，已拒绝加载: {}", inst.name);
@@ -637,6 +562,11 @@ std::vector<PluginStatus> PluginManager::getPluginStatuses() const {
 
 bool PluginManager::setPluginEnabled(const std::string& id, bool enabled,
                                      bool& restartRequired, std::string& error) {
+    restartRequired = false;
+    if (enabled && PluginManager::isDroppedPluginId(id)) {
+        error = "plugin disabled by GPUI migration policy";
+        return false;
+    }
     std::unique_lock lock(m_mutex);
     if (m_shuttingDown) {
         error = "application is shutting down";
@@ -654,13 +584,6 @@ bool PluginManager::setPluginEnabled(const std::string& id, bool enabled,
         error = it->error;
         return false;
     }
-    if ((it->id == "gesture" || normalizedId == "gesture") && enabled) {
-        error = "gesture plugin is disabled";
-        enabled = false;
-        restartRequired = false;
-        return false;
-    }
-
     nlohmann::json patch = {{"plugins", {{it->id, {{"enabled", enabled}}}}}};
     if (it->id == "keycast") {
         patch["general"] = {{"keycastEnabled", enabled}};
@@ -802,6 +725,7 @@ bool PluginManager::setPluginEnabled(const std::string& id, bool enabled,
 }
 
 bool PluginManager::isEnabledAtLaunch(const std::string& id) const {
+    if (PluginManager::isDroppedPluginId(id)) return false;
     std::lock_guard lock(m_mutex);
     if (m_shuttingDown) return false;
     const auto it = std::find_if(m_plugins.begin(), m_plugins.end(), [&](const PluginInstance& item) {

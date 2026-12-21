@@ -709,11 +709,11 @@ nlohmann::json TextExpanderManager::exportRulesJson() const {
 
 void TextExpanderManager::loadSettingsFromConfigLocked() {
     auto& cfg = tools3000::core::ConfigManager::instance();
-    bool enabled = true;
+    bool enabled = false;
     if (cfg.has("/plugins/text_expander/enabled")) {
-        enabled = cfg.get<bool>("/plugins/text_expander/enabled", true);
+        enabled = cfg.get<bool>("/plugins/text_expander/enabled", false);
     } else if (cfg.has("/textExpander/enabled")) {
-        enabled = cfg.get<bool>("/textExpander/enabled", true);
+        enabled = cfg.get<bool>("/textExpander/enabled", false);
     }
     m_settings.enabled = enabled;
     m_settings.autoExcludeSensitiveApps = cfg.get<bool>("/textExpander/autoExcludeSensitiveApps", true);

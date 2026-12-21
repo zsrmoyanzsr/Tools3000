@@ -58,6 +58,10 @@ class TOOLS3000CORE_API PluginManager {
 public:
     static PluginManager& instance();
 
+    /// GPUI 迁移范围已舍去的模块 ID 归一化与 fail-closed 判定。
+    static std::string normalizePluginId(const std::string& id);
+    static bool isDroppedPluginId(const std::string& id);
+
     /// 从指定目录扫描并加载所有以 Plugin_ 开头的 DLL（优先宽路径重载，免疫全 8 语种跨代码页乱码）
     bool loadPlugins(const std::filesystem::path& directory);
 

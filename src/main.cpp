@@ -208,7 +208,7 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
         return;
     }
     s_lastFingerprint = cur;
-    if (hwndChanged) {
+    if (hwndChanged && !tools3000::core::PluginManager::isDroppedPluginId("text_expander")) {
         tools3000::text_expander::TextExpanderManager::instance().notifyForegroundChanged();
     }
 
@@ -224,11 +224,15 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
     auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
     const std::string fgProcName = fg ? tools3000::core::WinUtils::getProcessNameFromWindow(fg) : std::string{};
     hotkeyMgr.updateForegroundProcess(fgProcName);
-    tools3000::keyboard_remapper::KeyboardRemapper::instance().updateForegroundProcess(fgProcName);
+    if (!tools3000::core::PluginManager::isDroppedPluginId("keyboard_remapper")) {
+        tools3000::keyboard_remapper::KeyboardRemapper::instance().updateForegroundProcess(fgProcName);
+    }
     if (hotkeyMgr.isFullscreenSuspended() != suspendHotkeys) {
         hotkeyMgr.setFullscreenSuspended(suspendHotkeys);
         if (suspendHotkeys) {
-            tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
+            if (!tools3000::core::PluginManager::isDroppedPluginId("keyboard_remapper")) {
+                tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
+            }
         }
     }
 
@@ -630,6 +634,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
             }
         }
         if (!unlockTarget.empty()) {
+            if (tools3000::core::PluginManager::isDroppedPluginId("file_locksmith")) {
+                LOG_WARN("File Locksmith disabled by GPUI migration policy; ignoring --unlock");
+                return 0;
+            }
             return tools3000::ui::runFileLocksmithWindow(hInstance, unlockTarget);
         }
     }
@@ -843,7 +851,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
                             cfgMgr.flush();
                             LOG_INFO("成功从安装包初始配置同步模块开关并写入当前用户配置");
 
-                            if (picasaEnabledByInstaller) {
+                            if (!tools3000::core::PluginManager::isDroppedPluginId("picasa_viewer") &&
+                                picasaEnabledByInstaller) {
                                 // 若安装器已通过 runasoriginaluser 完成当前用户关联注册，则跳过二次重复调用
                                 HKEY hCheckKey = nullptr;
                                 const bool alreadyRegistered =
@@ -1090,6 +1099,10 @@ bool checkSingleInstance() {
 
     // 若携带 --launch-workspace 参数，通过受控文件信号 + 注册消息通知已有运行实例直接拉起工作区（不唤醒设置窗口）
     if (const auto wsArg = extractLaunchWorkspaceArg(); wsArg.has_value() && !wsArg->empty()) {
+        if (tools3000::core::PluginManager::isDroppedPluginId("windowkit")) {
+            LOG_WARN("WindowKit disabled by GPUI migration policy; ignoring --launch-workspace");
+            return false;
+        }
         const auto cfgDir = tools3000::core::WinUtils::getConfigDirectory();
         std::error_code ec;
         std::filesystem::create_directories(cfgDir, ec);
@@ -2636,15 +2649,18 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     });
 
     // 5.5. 远程协助主控单边增强引擎 (沉浸热键直通、修饰键急救冲刷、输入法智能脱敏)
-    try {
-        tools3000::core::RemoteMasterEngine::instance().initialize();
-    } catch (const std::exception& e) {
-        LOG_ERROR("[RemoteMaster] Failed to initialize: {}", e.what());
-    } catch (...) {
-        LOG_ERROR("[RemoteMaster] Failed to initialize: unknown exception");
+    if (!tools3000::core::PluginManager::isDroppedPluginId("remote_boost")) {
+        try {
+            tools3000::core::RemoteMasterEngine::instance().initialize();
+        } catch (const std::exception& e) {
+            LOG_ERROR("[RemoteMaster] Failed to initialize: {}", e.what());
+        } catch (...) {
+            LOG_ERROR("[RemoteMaster] Failed to initialize: unknown exception");
+        }
     }
     tools3000::core::KeyboardHook::instance().setLowLevelKeyInterceptor([](const KBDLLHOOKSTRUCT& data, WPARAM wp) -> bool {
-        if (tools3000::core::RemoteMasterEngine::instance().onLowLevelKeyboardEvent(data, wp)) {
+        if (!tools3000::core::PluginManager::isDroppedPluginId("remote_boost") &&
+            tools3000::core::RemoteMasterEngine::instance().onLowLevelKeyboardEvent(data, wp)) {
             return true;
         }
         auto& kh = tools3000::core::KeyboardHook::instance();
@@ -2654,7 +2670,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 return true;
             }
             auto& remapper = tools3000::keyboard_remapper::KeyboardRemapper::instance();
-            if (remapper.isEnabled()) {
+            if (!tools3000::core::PluginManager::isDroppedPluginId("keyboard_remapper") &&
+                remapper.isEnabled()) {
                 return remapper.handleLowLevelKey(data, wp);
             }
         }
@@ -3489,7 +3506,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
 
     // 5.7. 系统级文本扩展器 (Text Expander，默认关闭 opt-in 零钩子，支持动态宏与无痕防污染展开)
     {
-        tools3000::text_expander::TextExpanderManager::instance().initialize();
+        if (!tools3000::core::PluginManager::isDroppedPluginId("text_expander")) {
+            tools3000::text_expander::TextExpanderManager::instance().initialize();
+        }
 
         auto& mb = tools3000::core::MessageBridge::instance();
         mb.registerHostHandler("textExpander.getSettings", [](const nlohmann::json&) -> nlohmann::json {
@@ -3523,7 +3542,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
 
     // 5.8. KeyboardRemapper 统一键盘映射与分应用改键 (纯 Rust 零分配状态机，出厂默认关闭 <1ns 短路)
     {
-        tools3000::keyboard_remapper::KeyboardRemapper::instance().initialize();
+        if (!tools3000::core::PluginManager::isDroppedPluginId("keyboard_remapper")) {
+            tools3000::keyboard_remapper::KeyboardRemapper::instance().initialize();
+        }
         auto& mb = tools3000::core::MessageBridge::instance();
         mb.registerHostHandler("keyboardRemapper.getSettings", [](const nlohmann::json&) -> nlohmann::json {
             return tools3000::keyboard_remapper::KeyboardRemapper::instance().getSettingsJson();
@@ -4323,6 +4344,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
 
     if (g_wmWindowKitEditorResult != 0 && msg == g_wmWindowKitEditorResult) {
+        if (tools3000::core::PluginManager::isDroppedPluginId("windowkit")) return 0;
         const bool saved = (wParam != 0);
         const bool restoreSettings = (lParam != 0);
         tools3000::core::WindowKitController::instance().handleLayoutEditorResult(saved);
@@ -4333,6 +4355,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
 
     if (g_wmWindowKitWorkspaceCaptureResult != 0 && msg == g_wmWindowKitWorkspaceCaptureResult) {
+        if (tools3000::core::PluginManager::isDroppedPluginId("windowkit")) return 0;
         const bool captured = (wParam != 0);
         const bool restoreSettings = (lParam != 0);
         tools3000::core::WindowKitController::instance().handleWorkspaceCaptureResult(captured);
@@ -4343,16 +4366,19 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
 
     if (g_wmWindowKitQuickSwitchBounds != 0 && msg == g_wmWindowKitQuickSwitchBounds) {
+        if (tools3000::core::PluginManager::isDroppedPluginId("windowkit")) return 0;
         tools3000::core::WindowKitController::instance().handleQuickSwitchBoundsResult();
         return 0;
     }
 
     if (g_wmWindowKitWorkspaceDialogJump != 0 && msg == g_wmWindowKitWorkspaceDialogJump) {
+        if (tools3000::core::PluginManager::isDroppedPluginId("windowkit")) return 0;
         tools3000::core::WindowKitController::instance().handleWorkspaceDialogJumpResult();
         return 0;
     }
 
     if (g_wmWindowKitOpenWorkspaceManager != 0 && msg == g_wmWindowKitOpenWorkspaceManager) {
+        if (tools3000::core::PluginManager::isDroppedPluginId("windowkit")) return 0;
         showSettingsWindow();
         tools3000::core::MessageBridge::instance().pushEvent("settings:navigate", {
             {"page", "window_manager"},
@@ -4362,6 +4388,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
 
     if (g_wmLaunchWorkspaceRequest != 0 && msg == g_wmLaunchWorkspaceRequest) {
+        if (tools3000::core::PluginManager::isDroppedPluginId("windowkit")) return 0;
         const auto reqPath = tools3000::core::WinUtils::getConfigDirectory() / L"window_kit_cli_launch.json";
         std::ifstream ifs(reqPath, std::ios::binary);
         std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());

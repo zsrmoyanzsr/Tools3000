@@ -659,7 +659,8 @@ TEST(MessageBridgeTest, IPCChannelDispatch) {
 
     auto toggleRemote = nlohmann::json::parse(bridge.handleMessage(
         R"({"id":801,"method":"plugins.setEnabled","params":{"id":"remote_boost","enabled":true}})"));
-    EXPECT_TRUE(toggleRemote["result"]["success"].get<bool>());
+    EXPECT_FALSE(toggleRemote["result"]["success"].get<bool>());
+    EXPECT_TRUE(toggleRemote["result"]["disabled"].get<bool>());
     EXPECT_FALSE(toggleRemote["result"]["restartRequired"].get<bool>());
     auto invalidPluginToggle = nlohmann::json::parse(bridge.handleMessage(
         R"({"id":80,"method":"plugins.setEnabled","params":{"id":"missing","enabled":true}})"));
@@ -716,6 +717,46 @@ TEST(MessageBridgeTest, IPCChannelDispatch) {
 // -----------------------------------------------------------------------------
 // 10. 插件清单侧车解析测试套件
 // -----------------------------------------------------------------------------
+TEST(DroppedFeatureGuardTest, NormalizedIdsAndIpcFailClosed) {
+    using tools3000::core::MessageBridge;
+    using tools3000::core::PluginManager;
+    for (const char* id : {
+             "gesture", "hotcorner", "keycast", "quicklook", "quick_look",
+             "text_expander", "keyboard_remapper", "window_manager", "windowkit",
+             "file_locksmith", "picasa_viewer", "remote_boost", "feedback"}) {
+        EXPECT_TRUE(PluginManager::isDroppedPluginId(id)) << id;
+    }
+    EXPECT_FALSE(PluginManager::isDroppedPluginId("capture"));
+    EXPECT_FALSE(PluginManager::isDroppedPluginId("dialogenhancer"));
+    EXPECT_FALSE(PluginManager::isDroppedPluginId("spotlight"));
+
+    auto& bridge = MessageBridge::instance();
+    bool called = false;
+    bridge.registerHandler("feedback.submit", [&](const nlohmann::json&) {
+        called = true;
+        return nlohmann::json{{"ok", true}};
+    });
+    const auto feedback = nlohmann::json::parse(
+        bridge.handleMessage(R"({"id":9001,"method":"feedback.submit","params":{}})"));
+    EXPECT_EQ(feedback["error"]["code"], -32001);
+    EXPECT_FALSE(called);
+    EXPECT_FALSE(bridge.invokeHandler("feedback.submit").value("success", true));
+    EXPECT_FALSE(bridge.invokeHandler("windowManager.execAction", {{"action", "open_workspace_hub"}})
+                     .value("success", true));
+
+    bridge.clearHandlers();
+    bridge.registerBuiltinHandlers();
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool hadKey = cfg.has("/plugins/keycast/enabled");
+    const bool previous = cfg.get<bool>("/plugins/keycast/enabled", false);
+    const auto enabled = nlohmann::json::parse(bridge.handleMessage(
+        R"({"id":9002,"method":"plugins.setEnabled","params":{"id":"Key_Cast","enabled":true}})"));
+    EXPECT_FALSE(enabled["result"].value("success", true));
+    EXPECT_TRUE(enabled["result"].value("disabled", false));
+    EXPECT_EQ(cfg.has("/plugins/keycast/enabled"), hadKey);
+    EXPECT_EQ(cfg.get<bool>("/plugins/keycast/enabled", false), previous);
+}
+
 TEST(PluginManifestTest, SidecarParsingAndValidation) {
     using tools3000::core::comparePluginVersions;
     using tools3000::core::loadPluginManifest;
@@ -2061,8 +2102,7 @@ TEST(QuickLookTest, TranslationAndWindowPreview) {
         R"({"id":999,"method":"quicklook.test","params":{"path":"C:\\test.md"}})");
     auto jResp = nlohmann::json::parse(resp);
     EXPECT_EQ(jResp["id"], 999);
-    EXPECT_EQ(jResp["result"]["ok"], true);
-    EXPECT_EQ(jResp["result"]["path"], "C:\\test.md");
+    EXPECT_EQ(jResp["error"]["code"], -32001);
 
     // 5. 快捷键冲突检测与分类判定测试
     auto& hkManager = tools3000::core::HotkeyManager::instance();
@@ -2766,8 +2806,15 @@ TEST(PluginDiscoveryTest, DiscoveryAndLifecycle) {
     auto& manager = tools3000::core::PluginManager::instance();
     EXPECT_TRUE(manager.loadPlugins(tools3000::core::WinUtils::wstringToUtf8(pluginDir.wstring())));
     const auto plugins = manager.getPluginStatuses();
-    EXPECT_EQ(plugins.size(), 5u);
+    EXPECT_GE(plugins.size(), 3u);
     for (const auto& plugin : plugins) {
+        if (tools3000::core::PluginManager::isDroppedPluginId(plugin.id)) {
+            EXPECT_FALSE(plugin.enabled);
+            EXPECT_FALSE(plugin.active);
+            EXPECT_FALSE(manager.isEnabledAtLaunch(plugin.id));
+            EXPECT_EQ(plugin.error, "plugin disabled by GPUI migration policy");
+            continue;
+        }
         EXPECT_TRUE(plugin.error.empty()) << "Plugin " << plugin.name << " (" << plugin.id << ") error: " << plugin.error;
         EXPECT_EQ(plugin.abiVersion, tools3000::core::CurrentPluginAbiVersion) << "Plugin: " << plugin.name;
         EXPECT_FALSE(plugin.capabilities.empty()) << "Plugin: " << plugin.name;
@@ -5555,7 +5602,7 @@ TEST(CaptureDefaultEnabledContractTest, FreshInstallConfigAndInstallerCheckableA
 }
 
 TEST(PicasaViewerDefaultDisabledAndInstallerContractTest, DefaultDisabledInConfigAndUncheckedByDefaultInInstaller) {
-    // 1. 空白配置下 reconcilePluginConfigs() 必须保持 picasa_viewer 默认关闭，且同步写入同构键
+    // 1. 空白配置下 reconcile 不得新增任何舍去模块键。
     std::error_code ec;
     const auto tempDir = std::filesystem::temp_directory_path(ec) /
                          (L"tools3000_picasa_default_test_" + std::to_wstring(GetCurrentProcessId()));
@@ -5566,16 +5613,19 @@ TEST(PicasaViewerDefaultDisabledAndInstallerContractTest, DefaultDisabledInConfi
     ASSERT_TRUE(cfg.initialize(tempDir, "config.json"));
     tools3000::core::PluginManager::instance().reconcilePluginConfigs();
 
-    EXPECT_TRUE(cfg.has("/plugins/picasa_viewer/enabled"));
-    EXPECT_TRUE(cfg.has("/picasa_viewer/enabled"));
-    EXPECT_FALSE(cfg.get<bool>("/plugins/picasa_viewer/enabled", true));
-    EXPECT_FALSE(cfg.get<bool>("/picasa_viewer/enabled", true));
+    EXPECT_FALSE(cfg.has("/plugins/picasa_viewer/enabled"));
+    EXPECT_FALSE(cfg.has("/picasa_viewer/enabled"));
+    EXPECT_FALSE(cfg.has("/plugins/gesture/enabled"));
+    EXPECT_FALSE(cfg.has("/plugins/keycast/enabled"));
+    EXPECT_FALSE(cfg.has("/plugins/quick_look/enabled"));
+    EXPECT_FALSE(cfg.has("/plugins/text_expander/enabled"));
+    EXPECT_FALSE(cfg.has("/plugins/window_manager/enabled"));
 
-    // 2. 当安装器或用户显式启用后，reconcilePluginConfigs() 必须尊重开启状态
+    // 2. 旧配置即使显式启用，reconcile 也不得改写或补齐同构键。
     cfg.set("/plugins/picasa_viewer/enabled", true);
     tools3000::core::PluginManager::instance().reconcilePluginConfigs();
     EXPECT_TRUE(cfg.get<bool>("/plugins/picasa_viewer/enabled", false));
-    EXPECT_TRUE(cfg.get<bool>("/picasa_viewer/enabled", false));
+    EXPECT_FALSE(cfg.has("/picasa_viewer/enabled"));
 
     cfg.shutdown();
     std::filesystem::remove_all(tempDir, ec);
@@ -6922,7 +6972,7 @@ TEST(FeedbackAndArchiveTest, OversizedChineseFeedbackAndBridgePayloadLimits) {
         EXPECT_NE(serialized.find("markdownReport"), std::string::npos);
     });
 
-    // 2. 验证 MessageBridge 对普通超 1 MiB 载荷返回真实请求 id（非 0），同时放行 <=12 MiB 的 feedback.submit
+    // 2. 超 1 MiB 载荷统一拒绝并保留真实请求 id；feedback 不再有放大例外。
     auto& mb = MessageBridge::instance();
     bool sawFeedbackSubmit = false;
     mb.registerHandler("feedback.submit", [&sawFeedbackSubmit](const nlohmann::json& params) -> nlohmann::json {
@@ -6944,8 +6994,9 @@ TEST(FeedbackAndArchiveTest, OversizedChineseFeedbackAndBridgePayloadLimits) {
     const std::string feedbackRespRaw = mb.handleMessage(bigFeedbackPayload);
     const auto feedbackResp = nlohmann::json::parse(feedbackRespRaw);
     EXPECT_EQ(feedbackResp.value("id", 0), 88);
-    EXPECT_FALSE(feedbackResp.contains("error"));
-    EXPECT_TRUE(sawFeedbackSubmit);
+    ASSERT_TRUE(feedbackResp.contains("error"));
+    EXPECT_EQ(feedbackResp["error"]["code"], -32600);
+    EXPECT_FALSE(sawFeedbackSubmit);
 
     mb.unregisterHandler("feedback.submit");
 }
@@ -8009,89 +8060,40 @@ TEST(ScopedHotkeyAndPluginSwitchContractTest, QuickLookPluginTogglePersistsAndPu
     const bool hadLegacyKey = cfg.has("/quicklook/enabled");
     const bool prevLegacyVal = cfg.get<bool>("/quicklook/enabled", false);
 
-    bool receivedEvent = false;
-    bool lastEventEnabled = false;
-    const auto subId = EventBus::instance().subscribe<QuickLookStateChangedEvent>(
-        [&](const QuickLookStateChangedEvent& e) {
-            receivedEvent = true;
-            lastEventEnabled = e.enabled;
-        });
-
-    const auto listResp = nlohmann::json::parse(
-        bridge.handleMessage(R"({"id":9410,"method":"plugins.getAll","params":{}})"));
-    ASSERT_TRUE(listResp.contains("result"));
-    ASSERT_TRUE(listResp["result"].is_array());
-    bool foundQuickLook = false;
-    for (const auto& item : listResp["result"]) {
-        if (item.value("id", "") == "quick_look") {
-            foundQuickLook = true;
-            EXPECT_FALSE(item.value("isExtension", true));
-        }
-    }
-    EXPECT_TRUE(foundQuickLook);
-
-    // 开启 -> 关闭双向持久化与事件推送契约验证
-    const auto enableResp = nlohmann::json::parse(bridge.handleMessage(
+    const auto response = nlohmann::json::parse(bridge.handleMessage(
         R"({"id":9410,"method":"plugins.setEnabled","params":{"id":"quick_look","enabled":true}})"));
-    EXPECT_TRUE(enableResp["result"].value("success", false));
-    EXPECT_TRUE(receivedEvent);
-    EXPECT_TRUE(lastEventEnabled);
-    EXPECT_TRUE(cfg.get<bool>("/plugins/quick_look/enabled", false));
-    EXPECT_TRUE(cfg.get<bool>("/quicklook/enabled", false));
-
-    const auto disableResp = nlohmann::json::parse(bridge.handleMessage(
-        R"({"id":9411,"method":"plugins.setEnabled","params":{"id":"quick_look","enabled":false}})"));
-    EXPECT_TRUE(disableResp["result"].value("success", false));
-    EXPECT_FALSE(disableResp["result"].value("restartRequired", true));
-    EXPECT_TRUE(receivedEvent);
-    EXPECT_FALSE(lastEventEnabled);
-    EXPECT_FALSE(cfg.get<bool>("/plugins/quick_look/enabled", true));
-    EXPECT_FALSE(cfg.get<bool>("/quicklook/enabled", true));
-
-    // 还原测试前配置，避免污染本机状态
-    EventBus::instance().unsubscribe(subId);
-    cfg.set<bool>("/plugins/quick_look/enabled", hadPluginKey ? prevPluginVal : false);
-    cfg.set<bool>("/quicklook/enabled", hadLegacyKey ? prevLegacyVal : false);
+    EXPECT_FALSE(response["result"].value("success", true));
+    EXPECT_TRUE(response["result"].value("disabled", false));
+    EXPECT_EQ(cfg.has("/plugins/quick_look/enabled"), hadPluginKey);
+    EXPECT_EQ(cfg.has("/quicklook/enabled"), hadLegacyKey);
+    EXPECT_EQ(cfg.get<bool>("/plugins/quick_look/enabled", false), prevPluginVal);
+    EXPECT_EQ(cfg.get<bool>("/quicklook/enabled", false), prevLegacyVal);
 }
 
 TEST(MessageBridgeTest, WindowManagerEnabledRemainsActiveInPluginsGetAllEvenWhenAllSubFeaturesOff) {
     auto& cfg = ConfigManager::instance();
     auto& bridge = MessageBridge::instance();
     bridge.registerBuiltinHandlers();
-
     const bool hadPluginKey = cfg.has("/plugins/window_manager/enabled");
     const bool prevPluginVal = cfg.get<bool>("/plugins/window_manager/enabled", false);
     const bool hadLegacyKey = cfg.has("/windowManager/enabled");
     const bool prevLegacyVal = cfg.get<bool>("/windowManager/enabled", false);
-
     cfg.set<bool>("/plugins/window_manager/enabled", true);
     cfg.set<bool>("/windowManager/enabled", true);
 
     const auto listResp = nlohmann::json::parse(
         bridge.handleMessage(R"({"id":9415,"method":"plugins.getAll","params":{}})"));
     ASSERT_TRUE(listResp.contains("result"));
-    ASSERT_TRUE(listResp["result"].is_array());
-
     bool foundWindowManager = false;
     for (const auto& item : listResp["result"]) {
         if (item.value("id", "") == "window_manager") {
             foundWindowManager = true;
-            const bool installed = WindowKitController::instance().isBinaryInstalled();
-            if (installed) {
-                // 总开关启用但 8 个子功能默认全关（0 进程待命）时，active 必须为 true，
-                // 确保侧边栏与「进入配置」按钮可见，杜绝无法进入配置页开启子功能的死锁。
-                EXPECT_TRUE(item.value("enabled", false));
-                EXPECT_TRUE(item.value("active", false));
-                EXPECT_EQ(item.value("state", ""), "running");
-            } else {
-                EXPECT_FALSE(item.value("enabled", true));
-                EXPECT_FALSE(item.value("active", true));
-                EXPECT_EQ(item.value("state", ""), "unavailable");
-            }
+            EXPECT_FALSE(item.value("enabled", true));
+            EXPECT_FALSE(item.value("active", true));
+            EXPECT_EQ(item.value("state", ""), "disabled");
         }
     }
     EXPECT_TRUE(foundWindowManager);
-
     cfg.set<bool>("/plugins/window_manager/enabled", hadPluginKey ? prevPluginVal : false);
     cfg.set<bool>("/windowManager/enabled", hadLegacyKey ? prevLegacyVal : false);
 }
@@ -8100,14 +8102,35 @@ TEST(WindowKitControllerTest, DefaultLogLevelIsTraceAndActionCodeResolvesFullscr
     EXPECT_STREQ(Logger::kDefaultLogLevel, "trace");
     EXPECT_EQ(WindowKitController::resolveActionCode("open_layout_editor"), kWindowKitActionOpenLayoutEditor);
     EXPECT_EQ(WindowKitController::resolveActionCode("openLayoutEditor"), kWindowKitActionOpenLayoutEditor);
-
     const auto vd = WindowKitController::instance().getVirtualDesktopsJson();
-    EXPECT_TRUE(vd.value("success", false));
-    EXPECT_TRUE(vd.contains("desktops") && vd["desktops"].is_array());
-    EXPECT_TRUE(vd.contains("currentDesktopId") && vd["currentDesktopId"].is_string());
+    EXPECT_FALSE(vd.value("success", true));
+    EXPECT_TRUE(vd.value("disabled", false));
+}
+
+TEST(WindowKitControllerTest, DroppedActionsAreRejectedWithoutWritingConfiguration) {
+    using namespace tools3000::core;
+    auto& cfg = ConfigManager::instance();
+    auto& ctrl = WindowKitController::instance();
+    const bool hadWm = cfg.has("/windowManager");
+    const auto prevWm = cfg.get<nlohmann::json>("/windowManager", nlohmann::json::object());
+
+    ctrl.initialize();
+    EXPECT_FALSE(ctrl.isRunningDesired());
+    EXPECT_FALSE(ctrl.handleLayoutEditorResult(true));
+    EXPECT_FALSE(ctrl.handleWorkspaceCaptureResult(true));
+    EXPECT_FALSE(ctrl.syncHotkeyFromOverview("WindowKit: Open Workspace Hub", "Ctrl+Alt+W"));
+    const auto action = ctrl.execAction("open_workspace_hub");
+    EXPECT_FALSE(action.value("success", true));
+    EXPECT_TRUE(action.value("disabled", false));
+    const auto update = ctrl.updateSettings({{"enabled", true}});
+    EXPECT_FALSE(update.value("success", true));
+    EXPECT_TRUE(update.value("disabled", false));
+    EXPECT_EQ(cfg.has("/windowManager"), hadWm);
+    if (hadWm) EXPECT_EQ(cfg.get<nlohmann::json>("/windowManager", nlohmann::json::object()), prevWm);
 }
 
 TEST(WindowKitControllerTest, HandleLayoutEditorResultPersistsLayoutAndPerDesktopBinding) {
+    GTEST_SKIP() << "WindowKit dropped by GPUI migration policy";
     auto& cfg = ConfigManager::instance();
     auto& ctrl = WindowKitController::instance();
 
@@ -8164,7 +8187,10 @@ TEST(WindowKitControllerTest, HandleLayoutEditorResultPersistsLayoutAndPerDeskto
     }
 }
 
+
+
 TEST(WindowKitControllerTest, SchemaV3TemplatesHubSyncBoundsAndActionCodes) {
+    GTEST_SKIP() << "WindowKit dropped by GPUI migration policy";
     auto& cfg = ConfigManager::instance();
     auto& ctrl = WindowKitController::instance();
 
@@ -8266,6 +8292,8 @@ TEST(WindowKitControllerTest, SchemaV3TemplatesHubSyncBoundsAndActionCodes) {
 // ─────────────────────────────────────────────────────────────────────────────
 #include "core/network/ResilientModelDownloader.h"
 #include "core/translate/TranslationService.h"
+
+
 
 TEST(ResilientModelDownloaderTest, UrlHostContentRangeWatchdogAndRegionOrder) {
     using namespace tools3000::core::net;
@@ -8678,6 +8706,7 @@ TEST(TranslationProvenanceSummaryTest, SingleDualMultiAndFallbackCacheFormatting
 }
 
 TEST(WindowKitControllerTest, WorkspaceHubActionCodesDefaultEmptyHotkeyAndOverviewSync) {
+    GTEST_SKIP() << "WindowKit dropped by GPUI migration policy";
     using namespace tools3000::core;
 
     // 1. 工作区快捷面板与单项启动动作码精确映射（支持 snake_case 与 camelCase）
@@ -8710,6 +8739,8 @@ TEST(WindowKitControllerTest, WorkspaceHubActionCodesDefaultEmptyHotkeyAndOvervi
     EXPECT_TRUE(ctrl.syncHotkeyFromOverview("WindowKit: Open Workspace Hub", prevHubHk));
     EXPECT_FALSE(ctrl.getRuntimeStatsJson().value("running", true));
 }
+
+
 
 TEST(FileManagerLauncherTest, CommandParsingPresetsAndStrategyResolution) {
     using namespace tools3000::core;
@@ -9552,6 +9583,26 @@ TEST(AppVolumeControllerTest, ProcessFamilyMatchingVolumeMathAndFeedbackText) {
             CoUninitialize();
         }
     }
+}
+
+TEST(TextExpanderDefaultTest, MissingEnabledKeysFailClosedWithoutWorkerStartup) {
+    using tools3000::text_expander::TextExpanderManager;
+    std::error_code ec;
+    const auto tempDir = std::filesystem::temp_directory_path(ec) /
+        (L"tools3000_text_expander_fail_closed_" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(tempDir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tempDir, ec));
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempDir, "config.json"));
+    auto& expander = TextExpanderManager::instance();
+    expander.shutdown();
+    expander.setRulesFilePathForTesting(tempDir / "rules.json");
+    expander.initialize();
+    EXPECT_FALSE(expander.isEnabled());
+    EXPECT_FALSE(expander.getSettingsJson().value("enabled", true));
+    expander.shutdown();
+    cfg.shutdown();
+    std::filesystem::remove_all(tempDir, ec);
 }
 
 TEST(TextExpanderClipboardRestoreTest, LosslessMultiRoundMultiFormatEmptySensitiveAndUserOverride) {

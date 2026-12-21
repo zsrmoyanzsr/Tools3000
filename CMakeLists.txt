@@ -79,7 +79,9 @@ function(tools3000_add_plugin_manifest TARGET)
             "$<TARGET_FILE_DIR:${TARGET}>/${TARGET}.plugin.json"
         COMMENT "Deploying ${TARGET} plugin manifest..."
     )
-    install(FILES "${MANIFEST_OUTPUT}" DESTINATION bin/plugins)
+    if(NOT "NO_INSTALL" IN_LIST ARGN)
+        install(FILES "${MANIFEST_OUTPUT}" DESTINATION bin/plugins)
+    endif()
 endfunction()
 
 # ── 输出目录 ──────────────────────────────────────────────────────────────────
@@ -449,7 +451,7 @@ set(GESTURE_OTHER_SOURCES
 )
 add_library(Plugin_Gesture SHARED ${GESTURE_OTHER_SOURCES} $<TARGET_OBJECTS:gesture_objects>)
 tools3000_add_version_resource(Plugin_Gesture "Tools3000 Gesture Plugin" "Plugin_Gesture.dll" VFT_DLL)
-tools3000_add_plugin_manifest(Plugin_Gesture)
+tools3000_add_plugin_manifest(Plugin_Gesture NO_INSTALL)
 target_compile_definitions(Plugin_Gesture PRIVATE PLUGIN_EXPORTS)
 target_include_directories(Plugin_Gesture PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(Plugin_Gesture PRIVATE Tools3000Core
@@ -533,7 +535,7 @@ set_target_properties(Plugin_Capture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAK
 # ── 3.5. Plugin_Keycast (动态库) ────────────────────────────────────────────────
 add_library(Plugin_Keycast SHARED src/keycast/PluginEntry.cpp $<TARGET_OBJECTS:keycast_objects>)
 tools3000_add_version_resource(Plugin_Keycast "Tools3000 Keycast Plugin" "Plugin_Keycast.dll" VFT_DLL)
-tools3000_add_plugin_manifest(Plugin_Keycast)
+tools3000_add_plugin_manifest(Plugin_Keycast NO_INSTALL)
 target_compile_definitions(Plugin_Keycast PRIVATE PLUGIN_EXPORTS)
 target_include_directories(Plugin_Keycast PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(Plugin_Keycast PRIVATE Tools3000Core
@@ -594,25 +596,21 @@ target_link_libraries(Tools3000 PRIVATE "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMA
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version bcrypt propsys ${TOOLS3000_RUST_STD_WIN_LIBS}
 )
 
-# A runnable host build must contain the same validated plugin bundle that the
-# installer ships. Depending on every plugin also prevents stale DLLs from a
-# previous build being paired with missing or outdated manifests.
-add_dependencies(Tools3000 Plugin_Gesture Plugin_Capture Plugin_Keycast Plugin_Search Plugin_DialogEnhancer)
+# A runnable host build contains only the GPUI migration allowlist. Dropped
+# plugin targets remain buildable for source/tests but are never deployed.
+add_dependencies(Tools3000 Plugin_Capture Plugin_Search Plugin_DialogEnhancer)
 
 add_custom_command(TARGET Tools3000 POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Tools3000>/plugins"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:Plugin_Gesture>" "$<TARGET_FILE_DIR:Tools3000>/plugins/$<TARGET_FILE_NAME:Plugin_Gesture>"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE_DIR:Plugin_Gesture>/Plugin_Gesture.plugin.json" "$<TARGET_FILE_DIR:Tools3000>/plugins/Plugin_Gesture.plugin.json"
+    COMMAND ${CMAKE_COMMAND} -E rm -f
+        "$<TARGET_FILE_DIR:Tools3000>/plugins/Plugin_Gesture.dll"
+        "$<TARGET_FILE_DIR:Tools3000>/plugins/Plugin_Gesture.plugin.json"
+        "$<TARGET_FILE_DIR:Tools3000>/plugins/Plugin_Keycast.dll"
+        "$<TARGET_FILE_DIR:Tools3000>/plugins/Plugin_Keycast.plugin.json"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE:Plugin_Capture>" "$<TARGET_FILE_DIR:Tools3000>/plugins/$<TARGET_FILE_NAME:Plugin_Capture>"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE_DIR:Plugin_Capture>/Plugin_Capture.plugin.json" "$<TARGET_FILE_DIR:Tools3000>/plugins/Plugin_Capture.plugin.json"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:Plugin_Keycast>" "$<TARGET_FILE_DIR:Tools3000>/plugins/$<TARGET_FILE_NAME:Plugin_Keycast>"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE_DIR:Plugin_Keycast>/Plugin_Keycast.plugin.json" "$<TARGET_FILE_DIR:Tools3000>/plugins/Plugin_Keycast.plugin.json"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE:Plugin_Search>" "$<TARGET_FILE_DIR:Tools3000>/plugins/$<TARGET_FILE_NAME:Plugin_Search>"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -1034,7 +1032,7 @@ endif()
 
 # ── 安装规则 ──────────────────────────────────────────────────────────────────
 install(TARGETS Tools3000 Tools3000_Service Tools3000Core RUNTIME DESTINATION bin)
-install(TARGETS Plugin_Gesture Plugin_Capture Plugin_Keycast Plugin_Search Plugin_DialogEnhancer RUNTIME DESTINATION bin/plugins)
+install(TARGETS Plugin_Capture Plugin_Search Plugin_DialogEnhancer RUNTIME DESTINATION bin/plugins)
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/resources/" DESTINATION bin/resources
     PATTERN "*.py" EXCLUDE
     PATTERN "*.ps1" EXCLUDE
