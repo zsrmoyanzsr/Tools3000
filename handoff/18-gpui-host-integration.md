@@ -1,8 +1,45 @@
 # GPUI 宿主集成方案（第一波）
 
-写于 2026-12-21（UTC+8）。本文只规划 `tools3000_ui_gpui` 如何接入 `Tools3000.exe`，不表示已经接入。
+写于 2026-12-21（UTC+8），2026-12-22 更新到 PR #46 之后。本文保留 `tools3000_ui_gpui` 接入 `Tools3000.exe` 的设计依据；runtime/C ABI、三窗、宿主适配、CMake target、strict 启动竞态与启动器图标已实现，生产部署切换与真实动态验收尚未完成。
 
-当前基线仍是 PID 25528 运行的 `deploy_dist\Tools3000.exe --silent` 和 Win32 日常界面。本次只新增本文，没有修改源码、CMake、部署脚本或 `deploy_dist`，没有停止该进程，也没有提交 git。
+当前生产基线仍是 PID 25528 运行的旧 `deploy_dist\Tools3000.exe --silent` 和 Win32 日常界面。集成代码已通过 #23 接入宿主适配，三窗 capability 为 `0b111`，但生产部署尚未切换。
+
+## 实施状态（截至 2026-12-22）
+
+| 项目 | 状态 | 证据 / 边界 |
+| --- | --- | --- |
+| GPUI foundation 与冒烟窗 | 已实现并有历史实测 | PR #6；冒烟窗 440×240、`Tools3000 GPUI`，见 [19-gpui-build-result.md](19-gpui-build-result.md) |
+| nightly 与 rustflags | 已实现 | `cargo +nightly`；`-Zcrate-attr=feature(drop_guard)` 与 `-Zcrate-attr=feature(trim_prefix_suffix)` 同时传入 |
+| vendor 策略 | 本地离线资产，不提交 | `vendor/`、`.cargo/config.toml` 本地 ignored；CI 联网拉取 crates.io 锁定依赖 |
+| C ABI / runtime | 已实现 | PR #10；`lib.rs`、`runtime.rs`、`bridge.rs`、`include/t3k_gpui.h` 已提供版本化 ABI、独立 UI 线程、异步队列和停止协议 |
+| 模型 / 主题 / shared shell | 已导出 | PR #12、#14、#15、#17；三个窗口可复用模型、主题令牌和 Win32 show/hide/visibility 助手 |
+| 三窗 | 已合入 | #18/#20/#21 分别启用 launcher/clipboard/settings bit 0/1/2，汇总 `0b111`；真实交互仍未验收 |
+| 宿主路由与回退 | 已合入 | #23 已接入 `main.cpp`/`GpuiHostAdapter`，支持 `win32/auto/gpui`、fallback、ready/fatal/stopped 与停止等待 |
+| CMake 与链接 CI | 已合入并构建 | #19/#28 提供可选 target、链接 fixture 与重复符号守卫；#43/#44 已执行 ON Release 构建 |
+| 图片路径 | 已恢复 | #36 增加安全 `imagePath` 注入；#38 误回退了 `src/main.cpp`/`PROTOCOL.md`，#43 恢复并加强 canonical/blob 目录校验 |
+| 设置几何 | 已合入 | #38 增加 DPI-aware 恢复/持久化与 work area 夹紧；#43 修复窄工作区 clamp panic |
+| 字体回退 | 已合入 | #42 实际应用 HarmonyOS Sans SC → Microsoft YaHei UI → Segoe UI，Consolas 也有 CJK 回退；119 lib 测试 |
+| Shutdown | 已修复 | #44 在无窗口 runtime 直接 `PostThreadMessageW(WM_QUIT)` 唤醒；stop 0 ms |
+| 隔离验收 | 已执行 / 部分 NOT RUN | #25/#32/#33/#39/#41 提供脚本、host-smoke 与补跑；可见设置/剪贴板交互仍 NOT RUN |
+| 生产部署 | 未切换 | PID 25528 仍是旧 Win32 部署实例；`deploy_dist` 50 文件，仍有 3 个舍去残留 |
+| #45 启动竞态 | 已合入 | strict `--show-search` 在 runtime ready 前排队，`onReady` 后显示可见 `Zed::Window`；strict show-search/silent 隔离验收均 `EXIT=0` |
+| #46 启动器图标 | 已合入 | 优先加载本地图片 `icon_path`；EXE/LNK/无效路径仍回退字形占位；123 lib 测试通过，真实渲染待验收 |
+| 端到端验收 | 未验证 / 待验收 | IME、多 DPI、真实粘贴/托盘/热键、完整生产部署与签名仍未完成 |
+
+PR #1–#46 中除 #22 外均已合并；当前仅 #22（文档自身）OPEN。任何 CI 通过都不替代合并结论或动态验收。
+
+### 当前宿主集成状态（2026-12-22）
+
+- **#36 → #38 → #43 imagePath**：#36 为剪贴板图片增加宿主校验后的绝对 `imagePath`；#38 修改设置几何时误回退了 `src/main.cpp` 与 `PROTOCOL.md` 的相关改动；#43 重新注入路径，并要求 canonical 文件仍位于 clipboard blob 目录、扩展名为 PNG、不是 reparse/stale 路径。
+- **#38/#43 设置几何**：设置窗保存/恢复物理像素几何并按保存 DPI 与目标 DPI 缩放；#43 修复窄工作区下 `right - width` 早于 clamp 导致的 panic，现在先夹紧尺寸再夹紧位置。
+- **#42 字体**：`FontFallbacks` 已从令牌定义变为三窗实际使用；主链为 HarmonyOS Sans SC → Microsoft YaHei UI → Segoe UI，Consolas 也附加同一 CJK 回退链。
+- **#44 shutdown**：无窗口 runtime 以前可能等不到 command pump；现在记录 GPUI UI 线程 ID，并在首次停止转换时直接投递 `WM_QUIT`，失败才回退 command pump。
+- **#41 验收脚本**：host-smoke 支持单窗口参数；严重日志断言覆盖 `GPUI did not stop within`；`-ShowLauncher` 追加 `--show-search`，禁止与 `-Silent` 组合。
+- **#45 strict 启动竞态**：strict GPUI 下 `--show-search` 在 runtime ready 前排队，`onReady` 后显示可见 `Zed::Window`；本地隔离验收 `--gpui=gpui --show-search` 为 `EXIT=0`，`--gpui=gpui --silent` 无可见日常窗口且 `EXIT=0`，无 strict-mode launcher 错误。
+- **#46 启动器图标**：优先使用 `row.icon_path` 的本地图片；仅接受绝对磁盘路径、支持的图片扩展名和已存在的常规文件，拒绝相对路径、UNC、目录、缺失文件及 EXE/LNK。加载中/解码失败仍显示字形占位；123 个 lib 测试通过，真实渲染与多 DPI 仍待实窗验收。
+- **生产/数据边界**：PID 25528 仍运行旧 Win32 `deploy_dist\Tools3000.exe --silent`；`deploy_dist` 50 文件，仍有 `Plugin_Keycast.dll`、`Plugin_Keycast.plugin.json`、`Tools3000_WindowKit.exe`。真实 `config.json`/`.bak` 于 2026-12-22 01:34:46 由生产更新检查写入，SHA-256 均为 `3494DC60AC3020CAFC5ED78641730DE75924675B86FB9F0887617D9904E012D8`，不要回滚。
+
+下面第 1–9 节保留原方案。凡与上表不一致的“空壳 / 缺 vendor / 尚未编出 / 尚未接入”表述，均以原始设计时点为历史背景，不代表 2026-12-22 的代码状态。
 
 ## 1. 结论与当前事实
 
@@ -31,21 +68,21 @@
 | 设置关闭只隐藏；设置页退出通过向主消息窗发送 `WM_CLOSE` 完成 | `src/ui/SettingsWindow.cpp:357-366`、`src/ui/SettingsWindow.cpp:993-996`、`src/ui/SettingsWindow.cpp:1285-1297` |
 | 剪贴板粘贴前解析目标前台窗口，必要时先隐藏自己并激活目标，再调用 `ClipboardManager::activateItem` | `src/ui/ClipboardWindow.cpp:1109-1119` |
 | 主线程退出时先 flush 配置/统计，再销毁窗口、关闭剪贴板、卸插件和钩子 | `src/main.cpp:975-1002`、`src/main.cpp:4021-4084` |
-| 当前 `t3k_gpui_*` 只是空壳，`t3k_gpui_start` 只设置原子标记 | `src/ui_gpui/src/lib.rs` |
-| GPUI 冒烟源码使用 `gpui_platform::application()`，但尚未成功编出冒烟 exe | `src/ui_gpui/src/smoke.rs`、`handoff/13-gpui-migration.md` |
+| `t3k_gpui_*` 已实现版本化 C ABI；`t3k_gpui_start` 在独立线程启动 GPUI runtime，控制函数异步入队 | `src/ui_gpui/src/lib.rs`、`src/ui_gpui/src/runtime.rs`、`src/ui_gpui/src/bridge.rs` |
+| GPUI 冒烟源码使用 `gpui_platform::application()`，已编出 exe 并实际开窗 | `src/ui_gpui/src/smoke.rs`、`handoff/19-gpui-build-result.md` |
+| shared shell 与模型已合入；启动器/设置窗口能力位为 bit 0/bit 2，剪贴板能力位仍为 0 | `src/ui_gpui/src/window_shell.rs`、`src/ui_gpui/src/*_model.rs`、`src/ui_gpui/src/{launcher,clipboard,settings}.rs` |
 
 ### 1.3 当前 GPUI 构建资产状态
 
-本文写入时重新核对到：
+2026-12-22 重新核对到：
 
-- `Cargo.lock` 已记录 580 个 package，包括 `gpui_platform` 和 `gpui_platform_windows 0.3.0`。
-- `vendor` 有 311 个 crate 目录、约 288.3 MiB，但仍缺少 `gpui_platform` / `gpui_platform_windows`。
-- `.cargo/config.toml` 仍指向 rsproxy sparse index，尚未切到 `vendored-sources`。
-- `target` 约 1829.3 MiB；`deps` 中有一份 2026-12-21 21:20 生成的旧 `tools3000_ui_gpui` staticlib，但它早于 `gpui_platform` 依赖，不能作为可交付产物。
-- 本机默认 `rustc` 是 stable 1.96.0；已安装 nightly 1.98.0-nightly（2026-05-28）。`gpui 0.3.0` 的 edition 2024 代码使用 `DropGuard`，stable 编不过。
-- 早期曾在 vendored `gpui` 加 `#![feature(drop_guard)]`；最终方案已改为保持上游未修改，通过 nightly rustflags `-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)` 编译（后者供 `gpui-macros` 的 `trim_prefix`）。vendor 仍不提交。
+- `Cargo.lock` 已记录锁定依赖，包括 `gpui_platform` 和 `gpui_platform_windows 0.3.0`。
+- 本机 `vendor/` 已补齐并用于离线复验，但它是 ignored 本地资产，不进入 Git/PR；CI 不依赖 vendor。
+- 本机 `.cargo/config.toml` 指向 `vendored-sources`；干净克隆/CI 使用 crates.io，并显式设置两个 rustflags。
+- 冒烟 exe 已成功构建并实际开窗；runtime/C ABI 与 shared shell 已通过 PR 合入。
+- 构建仍须显式使用 nightly。默认 stable 工具链不变，`gpui 0.3.0` 所需 feature gate 由 rustflags 注入，vendor 中的上游源码保持未修改。
 
-因此，CMake 接入的前置条件不是“已有 staticlib 文件”，而是：**补齐 vendor、nightly 冒烟 exe 实际开窗通过、C ABI 不再是空壳**。
+因此，CMake 接入已不再被“vendor 缺包 / C ABI 空壳 / 冒烟未编出”阻塞；PR #19 已新增 Cargo target，剩余工作是处理 Windows 链接与 CRT，并在隔离宿主构建上验证。
 
 ## 2. CMake 与构建接入
 
@@ -65,16 +102,16 @@ rustc --edition 2021 --crate-type staticlib --target <triple> -C opt-level=3 -C 
 
 对应实现见 `CMakeLists.txt:293-384`。这条路径不要改成 Cargo，也不要为了 GPUI 把机器默认工具链切成 nightly。
 
-GPUI 使用 Cargo 依赖图，必须单独增加 Cargo custom target：
+GPUI 使用 Cargo 依赖图，已由 PR #19 增加独立 Cargo custom target：
 
 - 现有 `tools3000_clipboard_rs_target`、`tools3000_content_rs_target`、`tools3000_kbd_remap_rs_target` 保持原样。
-- 新增 `tools3000_ui_gpui_target`，显式执行 `cargo +nightly`。
+- `tools3000_ui_gpui_target` 已加入，显式执行 `cargo +nightly`。
 - `Tools3000.exe` 直接链接 GPUI staticlib；不要链进 `Tools3000Core.dll`，也不要链进 `ui_objects`。
 - 不把 GPUI 加入现有单元测试 target 的公共依赖，避免每次 UI/Core 测试都重编 GPUI。
 
 ### 2.2 建议的 CMake 形态
 
-以下为后续实现草案，不是本次已应用的改动。`option` / Cargo target 可放在现有 Rust 静态库目标附近；所有引用 `Tools3000` 的 `add_dependencies` / `target_link_libraries` 必须放在现有 `add_executable(Tools3000 ...)`（`CMakeLists.txt:588`）之后：
+PR #19 已合入以下 CMake 形态；这里保留设计说明。`option` / Cargo target 位于现有 Rust 静态库目标附近，所有引用 `Tools3000` 的 `add_dependencies` / `target_link_libraries` 均放在现有 `add_executable(Tools3000 ...)` 之后：
 
 ```cmake
 option(TOOLS3000_ENABLE_GPUI "Build the Rust GPUI daily UI host" OFF)
@@ -141,7 +178,7 @@ endif()
 3. 使用显式 `--target`，避免 host target 与 CMake 架构不一致；产物路径因此包含 target triple。
 4. 使用独立 `build/ui_gpui-target`，不要把 Cargo 的 `target/` 当部署目录，也不要混入现有 `build/bin`。
 5. 第一波只支持 x64。现有 deploy 支持 arm64，但 GPUI Windows 后端和 nightly target 尚未验证；arm64 构建应保持 `TOOLS3000_ENABLE_GPUI=OFF`，不能默认失败。
-6. 如果团队更希望使用 `add_custom_command(OUTPUT ...)`，至少要把 `Cargo.toml`、`Cargo.lock`、`.cargo/config.toml`、所有 `src/*.rs` 和本地 vendor 补丁列入依赖；否则 vendor 补丁变化可能不触发重编。Always-run Cargo target 更简单可靠。
+6. 如果团队更希望使用 `add_custom_command(OUTPUT ...)`，至少要把 `Cargo.toml`、`Cargo.lock`、所有 `src/*.rs` 和本地 `.cargo/config.toml` 列入依赖；vendor 是 ignored 本地资产，不应作为仓库依赖。Always-run Cargo target 更简单可靠。
 
 ### 2.3 输出路径与发布产物
 
@@ -194,15 +231,15 @@ userenv ntdll synchronization
 
 ### 2.5 nightly 与 vendor 可复现性
 
-后续实现顺序：
+当前构建基线：
 
-1. 记录 `cargo +nightly --version`、`rustc +nightly --version`、`Cargo.lock` 哈希和本地 vendor 补丁说明。
-2. 用项目内 rsproxy 配置补齐 `gpui_platform*` vendor，禁止修改系统代理。
-3. vendor 完整后把 `.cargo/config.toml` 切到 `source.crates-io.replace-with = "vendored-sources"`。
-4. 执行 `cargo +nightly build --release --locked --offline --bin tools3000_gpui_smoke`，确认实际开窗。
-5. 再启用 CMake 的 GPUI target。
+1. 记录 `cargo +nightly --version`、`rustc +nightly --version` 和 `Cargo.lock` 哈希。
+2. 本机可用 ignored 的 `vendor/` 与 `.cargo/config.toml` 做 `--offline` 复验；两者都不提交。
+3. 干净克隆/CI 不依赖 vendor，由 crates.io 联网拉取锁定依赖，并显式传入两个 rustflags。
+4. 冒烟构建与实际开窗已有历史证据；升级 nightly、lock 或重新 vendor 后仍应重新冒烟。
+5. 后续 CMake target 必须复用相同 nightly、rustflags 和 `--locked` 策略。
 
-不要依赖“nightly 永远向后兼容”。当前 nightly 日期、lock 和 vendor 补丁共同构成构建基线；升级 nightly 或重新 vendor 都视为需要重新冒烟的构建变更。
+不要依赖“nightly 永远向后兼容”。当前 nightly 日期与 `Cargo.lock` 共同构成可复现构建基线；升级 nightly 或重新 vendor 都视为需要重新冒烟的构建变更。
 
 ## 3. 运行时与 C ABI 设计
 
@@ -218,7 +255,7 @@ GPUI UI 线程的 COM apartment 由 `gpui_platform` 按自身要求初始化；�
 
 ### 3.2 建议的 C ABI 外壳
 
-当前还没有稳定 ABI，也没有已接入调用方，可以直接把空壳改成版本化接口。以下为建议契约，具体业务方法名和 payload schema 由 `handoff/15-gpui-contracts.md` 细化。
+PR #10 已实现版本化 ABI，头文件位于 `src/ui_gpui/include/t3k_gpui.h`，协议见 [PROTOCOL.md](../src/ui_gpui/PROTOCOL.md)。以下保留原建议契约作为设计依据；当前业务方法名和 payload schema 以头文件、协议与 `handoff/15-gpui-contracts.md` 为准。
 
 ```c
 #include <stdint.h>
@@ -288,7 +325,7 @@ ABI 规则：
 
 ### 3.3 真实生命周期
 
-建议状态机：
+PR #10 已实现以下状态机与启停流程；#23 已接入宿主侧停止等待，#44 修复无窗口 runtime 的唤醒：
 
 ```text
 Created -> Starting -> Ready -> Stopping -> Stopped
@@ -375,7 +412,7 @@ Created -> Starting -> Ready -> Stopping -> Stopped
 
 1. `gpui_platform*` vendor 完整，`cargo +nightly build --release --locked --offline` 可复现。
 2. `tools3000_gpui_smoke.exe` 实际开窗通过，确认 D3D11、字体、DPI 和中文输入可用。
-3. C ABI 状态机、命令队列、停止协议实现并有最小测试；空壳函数全部移除。
+3. C ABI 状态机、命令队列、停止协议已由 PR #10 实现；#23/#32/#33/#39/#44 已完成宿主联调、host-smoke 与隔离停止验收，生产部署切换仍待完成。
 4. `TOOLS3000_ENABLE_GPUI=OFF` 的构建仍能编出纯 Win32 `Tools3000.exe`。
 5. 已有已知良好的 exe/Core/Service/插件备份，回退不需要重新编译。
 6. 验收使用隔离数据目录和隔离实例，不触碰 PID 25528。
@@ -502,7 +539,7 @@ staticlib 已在 exe 内，单改一个 DLL 不能移除 GPUI。若新 exe 在�
 
 本次及宿主方案第一波实现完成前，不修改以下文件/行为：
 
-- 不修改 `src/main.cpp` 的热键、托盘、启动和退出路径；本文不把空 `t3k_gpui_*` 接进去。
+- 不修改 `src/main.cpp` 的热键、托盘、启动和退出路径；在窗口 capability 与宿主路由完成前，不把 `t3k_gpui_*` 接进日常入口。
 - 不修改 `CMakeLists.txt`、`deploy.ps1`、`scripts/verify_lifecycle.ps1` 或 `deploy_dist`。
 - 不修改 `src/ui/NativeCommandWindow.*`、`src/ui/ClipboardWindow.*`、`src/ui/SettingsWindow.*`、`src/tray/TrayIcon.*`；它们继续是 fallback 和原生能力。
 - 不修改 `ClipboardManager` 的存储格式、400ms 合并策略或数据目录。
@@ -511,17 +548,17 @@ staticlib 已在 exe 内，单改一个 DLL 不能移除 GPUI。若新 exe 在�
 - 不恢复 WebView2、React `ui/`、`WebView2Loader`，不恢复已舍去功能，不加载 `Plugin_Gesture`。
 - 不把 nightly 设为机器默认工具链，不改系统代理，不安装 VPN/代理。
 - 不新增 `.cpp`；宿主适配优先放现有 `src/main.cpp` 和新头文件，避免触发 `GLOB_RECURSE` 全量重配置。
-- 不 `git commit`。
+- 原方案文档本身不提交源码改动；后续实现仍按 [PR_WORKFLOW.md](PR_WORKFLOW.md) 使用独立分支与 PR。
 
 ## 7. 后续实现任务建议写入范围
 
 | 任务 | 建议写入范围 | 明确不应写 |
 | --- | --- | --- |
-| GPUI 地基与 vendor | `src/ui_gpui/{Cargo.toml,Cargo.lock,.cargo/config.toml,src/smoke.rs,src/lib.rs,vendor}` | 不改 CMake、主入口、部署目录 |
+| GPUI 地基与 vendor | `src/ui_gpui/{Cargo.toml,Cargo.lock,src/smoke.rs}`；`.cargo/config.toml` 与 `vendor/` 仅本地 ignored | 不提交 vendor/target；不改 CMake、主入口、部署目录 |
 | C ABI 与 runtime | `src/ui_gpui/src/{lib.rs,runtime.rs,...}`、新头 `src/ui_gpui/include/t3k_gpui.h` | 不改三个 Win32 窗口 |
 | CMake 接入 | `CMakeLists.txt` | 不改现有直接 rustc 静态库命令；不改测试公共依赖 |
 | 宿主路由 | `src/main.cpp`、必要的新头文件 | 不改 `TrayIcon`、`HotkeyManager` 的注册模型 |
-| GPUI 设置 | `src/ui_gpui/src/settings*`、契约文档 | 不删除/改写 `SettingsWindow.*` |
+| GPUI 设置 | 已由 PR #20 合入 `src/ui_gpui/src/settings*`；后续仅验收/修正 | 不删除/改写 `SettingsWindow.*` |
 | GPUI 启动器 | `src/ui_gpui/src/launcher*`、契约文档 | 不删除/改写 `NativeCommandWindow.*` |
 | GPUI 剪贴板 | `src/ui_gpui/src/clipboard*`、契约文档 | 不改 Rust 存储格式；非必要不改 `ClipboardManager.*` |
 | GPUI 验收 | 新的 GPUI 专用脚本或适配 `scripts/verify_lifecycle.ps1` | 不把脚本指向生产 `deploy_dist` |
@@ -531,8 +568,8 @@ staticlib 已在 exe 内，单改一个 DLL 不能移除 GPUI。若新 exe 在�
 
 ### 构建
 
-- [ ] `cargo +nightly build --release --locked --offline --bin tools3000_gpui_smoke` 成功且实际开窗。
-- [ ] `cargo +nightly build --release --locked --offline --lib` 产出 staticlib。
+- [x] `cargo +nightly build --release --locked --offline --bin tools3000_gpui_smoke` 成功且实际开窗（历史证据见 [19-gpui-build-result.md](19-gpui-build-result.md)）。
+- [ ] `cargo +nightly build --release --locked --offline --lib` 的 staticlib 交付与最终宿主链接待单独验收。
 - [ ] `TOOLS3000_ENABLE_GPUI=OFF` 的 Win32 构建保持可用。
 - [ ] `TOOLS3000_ENABLE_GPUI=ON` 只让 `Tools3000` 依赖 GPUI，不让 Core/测试目标依赖。
 - [ ] 最终 exe 无 LNK4098/LNK2038，CRT 模型一致，架构为 x64。
@@ -563,11 +600,11 @@ staticlib 已在 exe 内，单改一个 DLL 不能移除 GPUI。若新 exe 在�
 
 ## 9. 待落地时确认的开放项
 
-1. `gpui_platform 0.3.0` 完整 vendor 后的实际 Windows API/系统导入库清单。
-2. GPUI Windows 后端对 COM apartment、DPI 和 IME 的确切初始化要求。
-3. `gpui_platform::application()` 是否支持作为独立线程长驻 runtime，以及其停止/退出 API 的正式用法。
+1. CMake Cargo target 的 Windows 链接库、CRT/panic 设置和最终 `Tools3000.exe` 链接结果。
+2. 宿主侧 `--gpui=win32|auto|gpui` 路由、两阶段退出、generation 丢弃与 Win32 fallback。
+3. GPUI 日常窗口的 COM apartment、DPI、IME、焦点和渲染动态验收；独立线程 runtime 与宿主适配已接入，真实可见设置/剪贴板交互仍未完成。
 4. GPUI 无窗口启动的实测耗时和内存增量，决定启动时预热还是首次请求懒启动。
-5. `MessageBridge` 到 Rust 的 payload schema、异步 request id 和错误映射，详见接口契约分册。
+5. `MessageBridge` 到 Rust 的 payload schema、异步 request id 和错误映射在真实宿主上的联调结果。
 6. GPUI 窗口句柄/显示事件是否足以安全排除自身作为粘贴目标；若不足，由宿主在显示前保存前台目标并用 generation 校验。
 
 在这些项目有实测证据前，不应把本文的候选链接库、线程初始化方式或性能数字写成已验证事实。
