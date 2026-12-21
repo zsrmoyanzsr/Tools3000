@@ -53,9 +53,9 @@ if (-not [string]::IsNullOrWhiteSpace($ScreenshotDirectory)) {
     }
 }
 
-$selected = @("settings", "launcher", "clipboard") | Where-Object {
+$selected = @(@("settings", "launcher", "clipboard") | Where-Object {
     $Windows -contains "all" -or $Windows -contains $_
-}
+})
 if ($selected.Count -eq 0) {
     Write-Host "[FAIL] No windows selected." -ForegroundColor Red
     exit 2
