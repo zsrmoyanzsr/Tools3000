@@ -68,6 +68,9 @@ try {
     $dryRun = Invoke-GpuiAcceptanceMain -ExePath (Join-Path $fixtureRoot "build\gpui-test-dry-run\Tools3000.exe") -Mode auto -Silent
     Assert-Fixture ($dryRun.ExitCode -eq 0) "dry-run returned non-zero"
     Assert-Fixture (-not (Test-Path -LiteralPath $dryRun.Plan.SandboxRoot)) "dry-run created its planned sandbox"
+    $showLauncherDryRun = Invoke-GpuiAcceptanceMain -ExePath $allowedExe -Mode gpui -ShowLauncher
+    Assert-Fixture (($showLauncherDryRun.Arguments -join ' ') -ceq "--lifecycle-test-instance --no-elevate --gpui=gpui") "ShowLauncher dry-run changed the default arguments"
+    Assert-FixtureThrows { Invoke-GpuiAcceptanceMain -ExePath $allowedExe -Silent -ShowLauncher } "Silent and ShowLauncher were not rejected together"
     $childOutput = & (Get-Process -Id $PID).Path -NoProfile -File $runnerPath -ExePath $allowedExe -Mode win32 -Silent 2>&1
     $childExit = $LASTEXITCODE
     Assert-Fixture ($childExit -eq 0) "CLI dry-run failed: $($childOutput -join ' ')"
@@ -77,6 +80,10 @@ try {
 
     $arguments = @(Get-GpuiCommandArguments -Mode gpui -Silent)
     Assert-Fixture (($arguments -join ' ') -ceq "--lifecycle-test-instance --no-elevate --gpui=gpui --silent") "command arguments are incorrect"
+    $defaultArguments = @(Get-GpuiCommandArguments -Mode gpui)
+    Assert-Fixture (($defaultArguments -join ' ') -ceq "--lifecycle-test-instance --no-elevate --gpui=gpui") "default command arguments changed"
+    $showLauncherArguments = @(Get-GpuiCommandArguments -Mode gpui -ShowLauncher)
+    Assert-Fixture (($showLauncherArguments -join ' ') -ceq "--lifecycle-test-instance --no-elevate --gpui=gpui --show-search") "ShowLauncher arguments are incorrect"
     $win32Arguments = @(Get-GpuiCommandArguments -Mode win32)
     Assert-Fixture (($win32Arguments -join ' ') -ceq "--lifecycle-test-instance --no-elevate --gpui=win32") "win32 arguments are incorrect"
 
@@ -123,6 +130,18 @@ try {
     $logPath = Join-Path $fixtureRoot "critical.log"
     [System.IO.File]::WriteAllText($logPath, "[INFO] ready`n[FATAL] fixture failure`n")
     Assert-Fixture (@(Find-SevereGpuiLogLines $logPath).Count -eq 1) "FATAL log was not detected"
+    [System.IO.File]::WriteAllText($logPath, "[ERROR] GPUI did not stop within 5000 ms`n")
+    $stopTimeoutLines = @(Find-SevereGpuiLogLines $logPath)
+    Assert-Fixture ($stopTimeoutLines.Count -eq 1 -and $stopTimeoutLines[0] -match 'GPUI did not stop within') "host stop timeout log was not detected as severe"
+    $logPlan = [pscustomobject]@{ LogsPath = $fixtureRoot }
+    $logProcess = [pscustomobject]@{
+        Id = 424244
+        HasExited = $false
+        MainModule = [pscustomobject]@{ FileName = $allowedExe }
+        Modules = @()
+    }
+    Add-Member -InputObject $logProcess -MemberType ScriptMethod -Name Refresh -Value { }
+    Assert-FixtureThrows { Assert-GpuiRuntimeArtifacts -Process $logProcess -Plan $logPlan -ExpectedPath $allowedExe } "host stop timeout log did not fail runtime artifact validation"
     [System.IO.File]::WriteAllText($logPath, "[INFO] cache path initialized`n[WARN] nonfatal`n")
     Assert-Fixture (@(Find-SevereGpuiLogLines $logPath).Count -eq 0) "ordinary log text triggered a severity failure"
 

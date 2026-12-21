@@ -11,6 +11,10 @@ directory; deploy_dist, production paths, and links resolving to them are refuse
 No real configuration is read or copied. Cleanup only acts on the Process object
 returned by this script, after revalidating its PID and executable path.
 
+.PARAMETER ShowLauncher
+Appends --show-search only when -Execute is also supplied. It cannot be combined
+with -Silent; dry-runs always retain the default command arguments.
+
 Exit codes: 0 = PASS/dry-run, 1 = acceptance or cleanup failure,
 2 = invalid arguments, unsafe path, or environment/prerequisite failure.
 #>
@@ -20,6 +24,7 @@ param(
     [ValidateSet("gpui", "auto", "win32")]
     [string]$Mode = "gpui",
     [switch]$Silent,
+    [switch]$ShowLauncher,
     [string[]]$ExpectWindowClass = @(),
     [string]$ExpectWindowTitle = "",
     [switch]$ExpectNoVisibleDailyWindow,
@@ -108,11 +113,13 @@ function Assert-AllowedTestExecutable {
 function Get-GpuiCommandArguments {
     param(
         [Parameter(Mandatory)][string]$Mode,
-        [switch]$Silent
+        [switch]$Silent,
+        [switch]$ShowLauncher
     )
 
     $arguments = @("--lifecycle-test-instance", "--no-elevate", "--gpui=$Mode")
     if ($Silent) { $arguments += "--silent" }
+    if ($ShowLauncher) { $arguments += "--show-search" }
     return $arguments
 }
 
@@ -308,7 +315,7 @@ function Find-SevereGpuiLogLines {
         [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
     try {
         $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::UTF8)
-        try { return @($reader.ReadToEnd() -split '\r?\n' | Where-Object { $_ -match '(?i)\b(CRITICAL|FATAL)\b|panicked at' }) }
+        try { return @($reader.ReadToEnd() -split '\r?\n' | Where-Object { $_ -match '(?i)\b(CRITICAL|FATAL)\b|panicked at|GPUI did not stop within' }) }
         finally { $reader.Dispose() }
     } finally { $stream.Dispose() }
 }
@@ -330,7 +337,7 @@ function Assert-GpuiRuntimeArtifacts {
     foreach ($logFile in $logFiles) {
         $severeLines = @(Find-SevereGpuiLogLines -LogPath $logFile.FullName)
         if ($severeLines.Count -gt 0) {
-            throw "CRITICAL/FATAL log detected in $($logFile.FullName): $($severeLines -join ' | ')"
+            throw "Severe GPUI log detected (CRITICAL/FATAL/panic/host stop timeout) in $($logFile.FullName): $($severeLines -join ' | ')"
         }
     }
 }
@@ -409,6 +416,7 @@ function Invoke-GpuiAcceptanceMain {
         [ValidateSet("gpui", "auto", "win32")]
         [string]$Mode = "gpui",
         [switch]$Silent,
+        [switch]$ShowLauncher,
         [string[]]$ExpectWindowClass = @(),
         [string]$ExpectWindowTitle = "",
         [switch]$ExpectNoVisibleDailyWindow,
@@ -417,11 +425,14 @@ function Invoke-GpuiAcceptanceMain {
         [switch]$Execute
     )
 
+    if ($Silent -and $ShowLauncher) {
+        throw "-Silent and -ShowLauncher cannot be combined."
+    }
     if ([string]::IsNullOrWhiteSpace($ExePath)) {
         $ExePath = Join-Path $script:GpuiProjectRoot "build\gpui-test\Tools3000.exe"
     }
     $exePath = Assert-AllowedTestExecutable $ExePath
-    $arguments = @(Get-GpuiCommandArguments -Mode $Mode -Silent:$Silent)
+    $arguments = @(Get-GpuiCommandArguments -Mode $Mode -Silent:$Silent -ShowLauncher:($Execute -and $ShowLauncher))
     $plan = New-GpuiSandboxPlan -ExePath $exePath
 
     Write-Host "[INFO] Test executable: $exePath"
