@@ -17,6 +17,7 @@ mod settings;
 mod settings_model;
 #[allow(dead_code)]
 mod theme;
+mod ui_kit;
 mod window_shell;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
