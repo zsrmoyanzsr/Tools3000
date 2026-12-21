@@ -50,8 +50,8 @@ or already-completed id is ignored by the bridge.
 | `launcher.query` | `query`, `category`; host returns `LauncherQueryResult` via `HostResponse`. |
 | `launcher.activate` | `rowId`, a complete `LauncherRow` DTO, or `{ "everything": true, "query": "original input" }` for Ctrl+Enter; host returns `LauncherActivationResult` via `HostResponse`. The launcher hides only when `should_hide_after_activation` approves the result. |
 | `clipboard.getSettings` | Empty object; returns the full clipboard settings DTO. |
-| `clipboard.query` | Clipboard list query/filter payload. |
-| `clipboard.getItem` | Clipboard item id. |
+| `clipboard.query` | Clipboard list query/filter payload. Image entries may include `imagePath`, an absolute path to an existing PNG inside the host clipboard blob directory. |
+| `clipboard.getItem` | Clipboard item id. Image details use the same optional host-validated `imagePath` field. |
 | `clipboard.pasteItem` | Clipboard item id; host owns the saved paste target. |
 | `clipboard.togglePin` | Clipboard item id. |
 | `clipboard.deleteItem` | Clipboard item id. |
@@ -61,6 +61,13 @@ or already-completed id is ignored by the bridge.
 | `settings.updateWindowGeometry` | `{x,y,width,height,dpi}` physical-pixel settings-window geometry. Persisted without activation when the window hides; fire-and-forget. |
 
 The host adapter accepts these concrete request bodies:
+
+`imagePath` is added only after the host resolves the item through
+`ClipboardManager::resolveImageBlobPath`, verifies the canonical file remains
+under the clipboard `blobs/` directory, and confirms it is an existing regular
+PNG file. Missing, traversing, reparse-point, or otherwise invalid paths are
+omitted. Older responses without the field remain valid; GPUI falls back to
+metadata when the path is absent or asynchronous image decoding fails.
 
 | Request | Params / response |
 | --- | --- |
