@@ -863,6 +863,9 @@ impl SettingsView {
             cx.stop_propagation();
             return;
         }
+        if self.marked.is_some() && !keystroke.modifiers.control {
+            return;
+        }
         if keystroke.key == "enter" {
             cx.stop_propagation();
             window.prevent_default();
@@ -940,6 +943,41 @@ impl SettingsView {
             self.selection = 0..self.text.encode_utf16().count();
             window.notify_text_selection_changed(&self.hotkey_focus);
             cx.notify();
+            return;
+        }
+        if keystroke.key == "c" && keystroke.modifiers.control {
+            cx.stop_propagation();
+            window.prevent_default();
+            if !self.selection.is_empty() {
+                let start = utf16_to_byte_for_input(&self.text, self.selection.start);
+                let end = utf16_to_byte_for_input(&self.text, self.selection.end);
+                if start < end {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                        self.text[start..end].to_owned(),
+                    ));
+                }
+            }
+            return;
+        }
+        if keystroke.key == "x" && keystroke.modifiers.control {
+            cx.stop_propagation();
+            window.prevent_default();
+            if !self.selection.is_empty() {
+                let range = delete_range(&self.text, &self.selection, false);
+                let start = range.start.min(self.text.len());
+                let end = range.end.min(self.text.len());
+                if start < end {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                        self.text[start..end].to_owned(),
+                    ));
+                    replace_utf16(&mut self.text, &self.selection, "");
+                    self.selection = self.selection.start..self.selection.start;
+                    self.marked = None;
+                    window.notify_text_input_changed(&self.hotkey_focus);
+                    window.notify_text_selection_changed(&self.hotkey_focus);
+                    cx.notify();
+                }
+            }
             return;
         }
         if keystroke.key == "v" && keystroke.modifiers.control {
