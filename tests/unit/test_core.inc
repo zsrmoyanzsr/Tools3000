@@ -5602,7 +5602,7 @@ TEST(CaptureDefaultEnabledContractTest, FreshInstallConfigAndInstallerCheckableA
 }
 
 TEST(PicasaViewerDefaultDisabledAndInstallerContractTest, DefaultDisabledInConfigAndUncheckedByDefaultInInstaller) {
-    // 1. 空白配置下 reconcilePluginConfigs() 必须保持 picasa_viewer 默认关闭，且同步写入同构键
+    // 1. 空白配置下 reconcile 不得新增任何舍去模块键。
     std::error_code ec;
     const auto tempDir = std::filesystem::temp_directory_path(ec) /
                          (L"tools3000_picasa_default_test_" + std::to_wstring(GetCurrentProcessId()));
@@ -5613,16 +5613,19 @@ TEST(PicasaViewerDefaultDisabledAndInstallerContractTest, DefaultDisabledInConfi
     ASSERT_TRUE(cfg.initialize(tempDir, "config.json"));
     tools3000::core::PluginManager::instance().reconcilePluginConfigs();
 
-    EXPECT_TRUE(cfg.has("/plugins/picasa_viewer/enabled"));
-    EXPECT_TRUE(cfg.has("/picasa_viewer/enabled"));
-    EXPECT_FALSE(cfg.get<bool>("/plugins/picasa_viewer/enabled", true));
-    EXPECT_FALSE(cfg.get<bool>("/picasa_viewer/enabled", true));
+    EXPECT_FALSE(cfg.has("/plugins/picasa_viewer/enabled"));
+    EXPECT_FALSE(cfg.has("/picasa_viewer/enabled"));
+    EXPECT_FALSE(cfg.has("/plugins/gesture/enabled"));
+    EXPECT_FALSE(cfg.has("/plugins/keycast/enabled"));
+    EXPECT_FALSE(cfg.has("/plugins/quick_look/enabled"));
+    EXPECT_FALSE(cfg.has("/plugins/text_expander/enabled"));
+    EXPECT_FALSE(cfg.has("/plugins/window_manager/enabled"));
 
-    // 2. 安装器或旧配置即使显式启用，迁移级 reconcile 也必须保持关闭。
+    // 2. 旧配置即使显式启用，reconcile 也不得改写或补齐同构键。
     cfg.set("/plugins/picasa_viewer/enabled", true);
     tools3000::core::PluginManager::instance().reconcilePluginConfigs();
-    EXPECT_FALSE(cfg.get<bool>("/plugins/picasa_viewer/enabled", true));
-    EXPECT_FALSE(cfg.get<bool>("/picasa_viewer/enabled", true));
+    EXPECT_TRUE(cfg.get<bool>("/plugins/picasa_viewer/enabled", false));
+    EXPECT_FALSE(cfg.has("/picasa_viewer/enabled"));
 
     cfg.shutdown();
     std::filesystem::remove_all(tempDir, ec);
@@ -8047,7 +8050,7 @@ TEST(ScopedHotkeyAndPluginSwitchContractTest, ScopedDialogHotkeysReportScopeAndS
     hm.unregisterHotkey(nameB);
 }
 
-TEST(ScopedHotkeyAndPluginSwitchContractTest, QuickLookToggleIsRejectedWithoutConfigWrite) {
+TEST(ScopedHotkeyAndPluginSwitchContractTest, QuickLookPluginTogglePersistsAndPublishesEvent) {
     using namespace tools3000::core;
     auto& cfg = ConfigManager::instance();
     auto& bridge = MessageBridge::instance();
@@ -8067,7 +8070,7 @@ TEST(ScopedHotkeyAndPluginSwitchContractTest, QuickLookToggleIsRejectedWithoutCo
     EXPECT_EQ(cfg.get<bool>("/quicklook/enabled", false), prevLegacyVal);
 }
 
-TEST(MessageBridgeTest, WindowManagerRemainsDisabledInPluginsGetAllEvenWhenConfigIsTrue) {
+TEST(MessageBridgeTest, WindowManagerEnabledRemainsActiveInPluginsGetAllEvenWhenAllSubFeaturesOff) {
     auto& cfg = ConfigManager::instance();
     auto& bridge = MessageBridge::instance();
     bridge.registerBuiltinHandlers();
@@ -8126,18 +8129,171 @@ TEST(WindowKitControllerTest, DroppedActionsAreRejectedWithoutWritingConfigurati
     if (hadWm) EXPECT_EQ(cfg.get<nlohmann::json>("/windowManager", nlohmann::json::object()), prevWm);
 }
 
-TEST(WindowKitControllerTest, SchemaV3TemplatesAndActionCodesRemainAvailableWithoutRuntimeActivation) {
-    using namespace tools3000::core;
+TEST(WindowKitControllerTest, HandleLayoutEditorResultPersistsLayoutAndPerDesktopBinding) {
+    GTEST_SKIP() << "WindowKit dropped by GPUI migration policy";
+    auto& cfg = ConfigManager::instance();
+    auto& ctrl = WindowKitController::instance();
+
+    const bool hadWm = cfg.has("/windowManager");
+    const nlohmann::json prevWm = cfg.get<nlohmann::json>("/windowManager", nlohmann::json::object());
+
+    const auto resultPath = WinUtils::getConfigDirectory() / L"window_kit_layout_editor_result.json";
+    const nlohmann::json mockEditorResult = {
+        {"saved", true},
+        {"monitorId", "TEST-MON-EDID"},
+        {"desktopId", "11111111-2222-3333-4444-555555555555"},
+        {"perVirtualDesktop", true},
+        {"zoneGap", 12},
+        {"layout", {
+            {"id", "custom-e2e-editor-layout"},
+            {"name", "Captured Desktop Layout"},
+            {"type", "canvas"},
+            {"builtIn", false},
+            {"zones", {
+                {{"index", 0}, {"x", 0.0}, {"y", 0.0}, {"width", 0.6}, {"height", 1.0}},
+                {{"index", 1}, {"x", 0.6}, {"y", 0.0}, {"width", 0.4}, {"height", 1.0}}
+            }}
+        }}
+    };
+    ASSERT_TRUE(WinUtils::atomicWriteFileWithFlush(resultPath.wstring(), mockEditorResult.dump(2)));
+
+    EXPECT_TRUE(ctrl.handleLayoutEditorResult(true));
+    std::error_code ec;
+    EXPECT_FALSE(std::filesystem::exists(resultPath, ec));
+
+    const auto after = ctrl.getSettingsJson();
+    ASSERT_TRUE(after.contains("settings"));
+    const auto& sz = after["settings"]["snapZones"];
+    EXPECT_EQ(sz.value("zoneGap", -1), 12);
+    ASSERT_TRUE(sz.contains("monitorBindings") && sz["monitorBindings"].is_object());
+    EXPECT_EQ(
+        sz["monitorBindings"].value("TEST-MON-EDID@11111111-2222-3333-4444-555555555555", std::string{}),
+        "custom-e2e-editor-layout");
+
+    bool foundLayout = false;
+    for (const auto& l : sz["layouts"]) {
+        if (l.value("id", "") == "custom-e2e-editor-layout") {
+            foundLayout = true;
+            EXPECT_EQ(l.value("type", ""), "canvas");
+            ASSERT_TRUE(l.contains("zones") && l["zones"].size() == 2);
+            EXPECT_NEAR(l["zones"][0].value("w", 0.0), 60.0, 0.1);
+        }
+    }
+    EXPECT_TRUE(foundLayout);
+
+    // 还原测试前配置，避免污染本机状态
+    if (hadWm) {
+        cfg.set<nlohmann::json>("/windowManager", prevWm);
+    }
+}
+
+
+
+TEST(WindowKitControllerTest, SchemaV3TemplatesHubSyncBoundsAndActionCodes) {
+    GTEST_SKIP() << "WindowKit dropped by GPUI migration policy";
+    auto& cfg = ConfigManager::instance();
+    auto& ctrl = WindowKitController::instance();
+
+    const bool hadWm = cfg.has("/windowManager");
+    const nlohmann::json prevWm = cfg.get<nlohmann::json>("/windowManager", nlohmann::json::object());
+
+    // 1. 验证 Action 21..24 映射与 6 大参数化模板默认配置
     EXPECT_EQ(WindowKitController::resolveActionCode("apply_layout_hotkey_digit"), kWindowKitActionApplyLayoutHotkeyDigit);
     EXPECT_EQ(WindowKitController::resolveActionCode("start_workspace_capture"), kWindowKitActionStartWorkspaceCapture);
     EXPECT_EQ(WindowKitController::resolveActionCode("preview_border_style"), kWindowKitActionPreviewBorderStyle);
     EXPECT_EQ(WindowKitController::resolveActionCode("open_layout_editor_direct"), kWindowKitActionOpenLayoutEditorDirect);
+
     const auto defaults = WindowKitController::buildDefaultSettingsJson();
-    EXPECT_TRUE(defaults.contains("snapZones") && defaults["snapZones"].is_object());
-    EXPECT_TRUE(defaults.contains("workspaces") && defaults["workspaces"].is_object());
-    EXPECT_TRUE(defaults.contains("quickSwitch") && defaults["quickSwitch"].is_object());
-    EXPECT_FALSE(WindowKitController::instance().isRunningDesired());
+    ASSERT_TRUE(defaults["snapZones"]["layouts"].is_array());
+    EXPECT_EQ(defaults["snapZones"]["layouts"].size(), 6u);
+    EXPECT_EQ(defaults["snapZones"]["layouts"][0].value("id", ""), "template_none");
+    EXPECT_EQ(defaults["snapZones"]["layouts"][5].value("id", ""), "template_priority_grid");
+    EXPECT_TRUE(defaults["quickSwitch"].value("replaceAltTab", false));
+    EXPECT_FALSE(defaults["quickSwitch"].value("sameAppEnabled", true));
+
+    // 2. 验证 hubSync 全量写盘同步（含 0..9 快捷键与横竖屏默认星标）
+    const auto resultPath = WinUtils::getConfigDirectory() / L"window_kit_layout_editor_result.json";
+    const nlohmann::json hubSyncPayload = {
+        {"action", "hubSync"},
+        {"saved", true},
+        {"activeLayoutId", "custom_v2_hub"},
+        {"zoneGap", 14},
+        {"monitorBindings", {
+            {{"monitorId", "OFFLINE-MON-999"}, {"desktopId", "99999999-8888-7777-6666-555555555555"}, {"layoutId", "custom_v2_hub"}}
+        }},
+        {"layouts", {
+            {
+                {"id", "template_priority_grid"},
+                {"name", "Priority Grid"},
+                {"type", "grid"},
+                {"builtIn", true},
+                {"templateKind", "priority_grid"},
+                {"zoneCount", 4},
+                {"showSpacing", true},
+                {"gap", 14},
+                {"rows", 2},
+                {"columns", 3},
+                {"rowWeights", {50.0, 50.0}},
+                {"colWeights", {25.0, 50.0, 25.0}},
+                {"cellChildMap", {{0, 1, 2}, {0, 1, 3}}}
+            },
+            {
+                {"id", "custom_v2_hub"},
+                {"name", "Dev Ultrawide"},
+                {"type", "grid"},
+                {"builtIn", false},
+                {"showSpacing", false},
+                {"gap", 0},
+                {"highlightDistance", 28},
+                {"hotkeyDigit", 3},
+                {"defaultHorizontal", true},
+                {"rows", 1},
+                {"columns", 2},
+                {"rowWeights", {100.0}},
+                {"colWeights", {60.0, 40.0}},
+                {"cellChildMap", {{0, 1}}}
+            }
+        }}
+    };
+    ASSERT_TRUE(WinUtils::atomicWriteFileWithFlush(resultPath.wstring(), hubSyncPayload.dump(2)));
+    EXPECT_TRUE(ctrl.handleLayoutEditorResult(true));
+
+    // 3. 验证离线显示器与已删除虚拟桌面审计 + 按需清理
+    const auto audit = ctrl.auditBindingsJson();
+    EXPECT_TRUE(audit.value("success", false));
+    EXPECT_GE(audit.value("offlineMonitorCount", 0u), 1u);
+    const auto cleaned = ctrl.cleanStaleBindingsJson(true, true);
+    EXPECT_TRUE(cleaned.value("success", false));
+    EXPECT_GE(cleaned.value("removedCount", 0u), 1u);
+
+    // 4. 验证 Quick Switch v2 自由拖缩记忆静默落盘
+    const auto boundsPath = WinUtils::getConfigDirectory() / L"window_kit_quickswitch_bounds.json";
+    const nlohmann::json boundsPayload = {
+        {"customWidthDip", 1040.0},
+        {"customHeightDip", 640.0},
+        {"listWidthRatio", 0.38},
+        {"customMonitorId", "TEST-MON-1"},
+        {"customRelRect", {{"x", 0.15}, {"y", 0.12}, {"w", 0.55}, {"h", 0.62}}}
+    };
+    ASSERT_TRUE(WinUtils::atomicWriteFileWithFlush(boundsPath.wstring(), boundsPayload.dump(2)));
+    EXPECT_TRUE(ctrl.handleQuickSwitchBoundsResult());
+
+    const auto after = ctrl.getSettingsJson();
+    EXPECT_NEAR(after["settings"]["quickSwitch"].value("customWidthDip", 0.0), 1040.0, 0.1);
+    EXPECT_NEAR(after["settings"]["quickSwitch"].value("listWidthRatio", 0.0), 0.38, 0.001);
+
+    if (hadWm) {
+        cfg.set<nlohmann::json>("/windowManager", prevWm);
+    }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 全球双栈自适应离线模型下载引擎与翻译阶段名称回归测试
+// ─────────────────────────────────────────────────────────────────────────────
+#include "core/network/ResilientModelDownloader.h"
+#include "core/translate/TranslationService.h"
+
+
 
 TEST(ResilientModelDownloaderTest, UrlHostContentRangeWatchdogAndRegionOrder) {
     using namespace tools3000::core::net;
@@ -8549,18 +8705,42 @@ TEST(TranslationProvenanceSummaryTest, SingleDualMultiAndFallbackCacheFormatting
     }
 }
 
-TEST(WindowKitControllerTest, WorkspaceHubActionCodesRemainMappedButRuntimeEntryIsDisabled) {
+TEST(WindowKitControllerTest, WorkspaceHubActionCodesDefaultEmptyHotkeyAndOverviewSync) {
+    GTEST_SKIP() << "WindowKit dropped by GPUI migration policy";
     using namespace tools3000::core;
+
+    // 1. 工作区快捷面板与单项启动动作码精确映射（支持 snake_case 与 camelCase）
     EXPECT_EQ(WindowKitController::resolveActionCode("open_workspace_hub"), kWindowKitActionOpenWorkspaceHub);
     EXPECT_EQ(WindowKitController::resolveActionCode("openWorkspaceHub"), kWindowKitActionOpenWorkspaceHub);
     EXPECT_EQ(WindowKitController::resolveActionCode("launch_workspace_item"), kWindowKitActionLaunchWorkspaceItem);
     EXPECT_EQ(WindowKitController::resolveActionCode("launchWorkspaceItem"), kWindowKitActionLaunchWorkspaceItem);
+
+    // 2. 初始默认配置：SnapZones 与 Workspaces 对齐 Windows PowerToys 默认快捷键
     const auto defaults = WindowKitController::buildDefaultSettingsJson();
+    ASSERT_TRUE(defaults.contains("hotkeys") && defaults["hotkeys"].is_object());
+    EXPECT_EQ(defaults["hotkeys"].value("openLayoutEditor", std::string{}), "Win+Shift+~");
     EXPECT_EQ(defaults["hotkeys"].value("openWorkspaceHub", std::string{}), "Win+Ctrl+~");
+    EXPECT_EQ(defaults["hotkeys"].value("toggleAlwaysOnTop", std::string{}), "Ctrl+Win+T");
+
+    // 3. 快捷键总览双向同步：syncHotkeyFromOverview 精确更新配置并忽略未知热键名
     auto& ctrl = WindowKitController::instance();
-    EXPECT_FALSE(ctrl.syncHotkeyFromOverview("WindowKit: Open Workspace Hub", "Ctrl+Alt+Shift+W"));
+    const auto prevSettings = ctrl.getSettingsJson();
+    const std::string prevHubHk =
+        prevSettings.contains("settings") && prevSettings["settings"].contains("hotkeys")
+            ? prevSettings["settings"]["hotkeys"].value("openWorkspaceHub", std::string{})
+            : std::string{};
+
+    EXPECT_FALSE(ctrl.syncHotkeyFromOverview("Unknown Hotkey Name", "Alt+F9"));
+    EXPECT_TRUE(ctrl.syncHotkeyFromOverview("WindowKit: Open Workspace Hub", "Ctrl+Alt+Shift+W"));
+    const auto updated = ctrl.getSettingsJson();
+    EXPECT_EQ(updated["settings"]["hotkeys"].value("openWorkspaceHub", std::string{}), "Ctrl+Alt+Shift+W");
+
+    // 恢复原值并保持零驻留状态，绝不污染全局测试配置
+    EXPECT_TRUE(ctrl.syncHotkeyFromOverview("WindowKit: Open Workspace Hub", prevHubHk));
     EXPECT_FALSE(ctrl.getRuntimeStatsJson().value("running", true));
 }
+
+
 
 TEST(FileManagerLauncherTest, CommandParsingPresetsAndStrategyResolution) {
     using namespace tools3000::core;

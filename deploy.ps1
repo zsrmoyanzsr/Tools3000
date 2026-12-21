@@ -996,7 +996,7 @@ $ServiceExeArtifact = "Tools3000_Service.exe"
 $RequiredArtifacts = @(
     $MainExeArtifact, $ServiceExeArtifact, $CliExeName, "Tools3000Core.dll",
     "LICENSE", "LICENSE-EXCEPTION.md", "THIRD_PARTY_NOTICES.txt", "SBOM.spdx.json",
-    "ui\index.html", "plugins\Plugin_Capture.dll", "plugins\Plugin_Search.dll",
+    "plugins\Plugin_Capture.dll", "plugins\Plugin_Search.dll",
     "plugins\Plugin_DialogEnhancer.dll",
     "plugins\Plugin_Capture.plugin.json", "plugins\Plugin_Search.plugin.json",
     "plugins\Plugin_DialogEnhancer.plugin.json"
