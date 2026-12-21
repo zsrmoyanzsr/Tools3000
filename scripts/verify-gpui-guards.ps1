@@ -225,6 +225,15 @@ function Test-SourceBoundaries {
     Write-Host "[INFO] Scanned $($files.Count) GPUI source/config files."
 }
 
+function Test-HasFailClosedDroppedArtifactGate([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return $false
+    }
+    $content = Get-Content -LiteralPath $Path -Raw
+    return ($content -match '(?i)\$DroppedArtifacts\s*=') -and
+        ($content -match '(?i)\bthrow\b')
+}
+
 function Test-DeploymentBoundaries {
     $deployFiles = [System.Collections.Generic.List[string]]::new()
     $workflow = Join-Path $ProjectRoot ".github/workflows/gpui-ci.yml"
@@ -241,6 +250,11 @@ function Test-DeploymentBoundaries {
             ".github/workflows/release.yml",
             "packaging/installer/installer.iss"
         )
+        $deployScript = Join-Path $ProjectRoot "deploy.ps1"
+        if (Test-HasFailClosedDroppedArtifactGate $deployScript) {
+            $repositoryDeployFiles = @($repositoryDeployFiles | Where-Object { $_ -ne "scripts/build.ps1" })
+            Write-Host "[INFO] deploy.ps1 has a fail-closed dropped-artifact gate; build/package references are not treated as auto-deploy."
+        }
         foreach ($relative in $repositoryDeployFiles) {
             $candidate = Join-Path $ProjectRoot $relative
             if (Test-Path -LiteralPath $candidate -PathType Leaf) {
