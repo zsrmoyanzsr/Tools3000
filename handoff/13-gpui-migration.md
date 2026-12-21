@@ -1,8 +1,8 @@
 # Rust + GPUI 迁移
 
-> 范围更新（2026-12-21 晚）：当前没开的功能不再改造，已从 GPUI 迁移范围舍去；保留与舍去清单、Swarm 分工见 [14-gpui-scope.md](14-gpui-scope.md)。PR 流程见 [PR_WORKFLOW.md](PR_WORKFLOW.md)。
+> 状态更新（2026-12-22，PR #46 后）：PR #1–#46 中除 #22 外均已合入 `integration/gpui`，当前远端基线为 `a16463fbfa23c09836f61665ecfe68c95f8bb4b8`。当前仅 #22 文档自身 OPEN；生产 PID 25528 仍是 Win32 部署实例。范围与分工见 [14-gpui-scope.md](14-gpui-scope.md)，完整快照见 [21-gpui-status-sync.md](21-gpui-status-sync.md)，PR 流程见 [PR_WORKFLOW.md](PR_WORKFLOW.md)。
 
-写于 2026-12-21 21:40（UTC+8），23:15 更新第一波结果。日常进程还没有切到 GPUI。
+写于 2026-12-21 21:40（UTC+8），2026-12-22 更新到 PR #46 之后。生产日常进程还没有切到 GPUI。
 
 ## 用户最新要求
 
@@ -33,10 +33,55 @@
 | --- | --- |
 | 日常进程 | PID **25528**，`deploy_dist\Tools3000.exe --silent`，2026-12-21 20:22:46 起 |
 | 日常界面 | 原生 Win32：`NativeCommandWindow` / `ClipboardWindow` / `SettingsWindow` / 托盘原生菜单 |
-| GPUI 是否进日常进程 | 没有。`Tools3000.exe` 没有链 `tools3000_ui_gpui` |
+| GPUI 是否进生产进程 | 没有。当前 `deploy_dist\Tools3000.exe` 是旧 Win32 部署；集成代码已接入宿主适配，但生产部署未切换 |
 | GPUI 冒烟窗口 | 已编出并实际打开。`src\ui_gpui\target\release\tools3000_gpui_smoke.exe` 存在；标题/正文 `Tools3000 GPUI`、客户区 440×240、深灰背景，证据见 [19-gpui-build-result.md](19-gpui-build-result.md) |
 
-写本文时没有 cargo / rustc / cmake 在跑。不要为了看 GPUI 去停 PID 25528，除非已经准备好替换并重新链接。
+本次文档同步没有运行 cargo / rustc / cmake，也没有停止 PID 25528。不要为了看 GPUI 去停 PID 25528，除非已经准备好替换并重新链接。
+
+2026-12-22 当前状态：三窗 capability 已汇总为 `0b111`，#23 宿主适配已接入 `main.cpp`，#19/#28 CMake target 与链接 CI 已合入，#32/#33/#39/#41 已提供隔离宿主验收。#44 修复了无窗口 runtime 的 shutdown 唤醒，stop 0 ms。#45 已修复 strict GPUI 启动期 `--show-search` 竞态：ready 前排队、`onReady` 后显示；本地隔离验收 strict show-search 与 silent 均 `EXIT=0`。
+
+## 当前进展（截至 2026-12-22）
+
+PR #1–#46 中除 #22 外均已合入 `integration/gpui`，可按范围归纳为：
+
+| 范围 | 已合入 PR | 当前结果 |
+| --- | --- | --- |
+| 启动器后端 | #1、#9 | 抽出可复用的 `LauncherBackend`，修复编译与盘符路径测试 |
+| 冒烟与验证 | #2、#5、#6、#7 | GPUI foundation、冒烟 exe、截图/前台窗口捕获与验证脚本 |
+| GPUI CI | #3、#13 | nightly 构建/测试与迁移守卫；显式传入两个 rustflags |
+| 舍去功能守卫 | #4、#11 | 关闭模块 fail-closed，构建/部署 allowlist 收敛 |
+| 模型与主题 | #8、#12、#14、#15 | 剪贴板几何/状态、主题令牌、启动器滚动/查询状态、设置模型与 patch builder |
+| Runtime / C ABI | #10 | 独立 GPUI UI 线程、版本化 C ABI、异步命令/响应队列与停止协议 |
+| 窗口公共层 | #16、#17 | 向窗口模块传递 GPUI context，提供 shared shell、模型与主题导出 |
+| 启动器窗口 | #18 | GPUI 启动器窗口已实现并启用 capability bit 0；动态行为仍待验收 |
+| CMake 接入 | #19 | 新增可选 `tools3000_ui_gpui` Cargo target、nightly/rustflags 与 `Tools3000` 链接路径；最终宿主链接待验收 |
+| 设置窗口 | #20 | GPUI 设置窗口已实现并启用 capability bit 2；动态行为仍待验收 |
+| 剪贴板窗口 | #21 | GPUI 剪贴板窗口与 capability bit 1，包含 440×560、外侧预览、粘贴/菜单与图片路径 |
+| 宿主适配 | #23 | `--gpui=win32\|auto\|gpui`、三窗路由、fallback、ready/fatal/stopped 与停止等待 |
+| 基线/隔离验收 | #24、#25、#32、#33、#39、#41 | 部署准备、隔离脚本、host-smoke 与验收补跑；#41 硬化单窗口参数、日志断言和 `-ShowLauncher` |
+| 视觉审计与修正 | #26、#27、#29、#30、#31、#37 | 设置保存失败处理、三窗输入/视觉/交互 polish、启动器 paint phase 修正 |
+| CMake 链接 CI | #28 | staticlib 链接 fixture、mixed-toolchain 反例与重复符号守卫 |
+| 测试与回退 | #34、#35、#40 | Core/原生 UI 测试对齐 GPUI 基线，Win32 启动器滚动回退路径修复 |
+| 图片与几何 | #36、#38、#43 | 安全 `imagePath`、DPI-aware 设置几何、窄工作区 clamp；#38 曾误回退 #36，#43 恢复 |
+| 字体回退 | #42 | 三窗实际应用 HarmonyOS Sans SC → Microsoft YaHei UI → Segoe UI，Consolas 也有 CJK 回退；119 lib 测试 |
+| Shutdown | #44 | 无窗口 runtime 通过 `PostThreadMessageW(WM_QUIT)` 唤醒；119 lib + 17 host smoke + ON 构建 + 隔离验收，stop 0 ms |
+| Strict 启动竞态 | #45 | `--show-search` 在 runtime ready 前排队，`onReady` 后显示可见启动器；strict show-search/silent 隔离验收均 `EXIT=0` |
+| 启动器图标 | #46 | 优先加载本地图片 `icon_path`；EXE/LNK/无效路径仍回退字形占位；123 lib 测试通过，真实渲染待验收 |
+
+当前 OPEN 的 PR 只有 #22：
+
+| PR | 分支 | 范围 | 当前边界 |
+| --- | --- | --- | --- |
+| #22 | `docs/gpui-status-sync` | 状态与 PR 流程文档 | OPEN / 文档自身 / 未合并 |
+
+#46 已合入；当前仅 #22 文档自身 OPEN。已合并 PR 的脚本/构建通过也不替代真实可见窗口、IME、多 DPI、粘贴/托盘/热键和生产部署验收。
+
+当前代码的能力边界：
+
+- `tools3000_ui_gpui` 已真实实现 C ABI 与 runtime，不再是空壳。
+- runtime 启动时不创建日常窗口；启动器、剪贴板、设置模块的 `CAPABILITY` 分别为 bit 0/bit 1/bit 2，汇总为 `0b111`。
+- shared shell、主题、模型和三窗实体均已进入仓库；宿主适配已接入，生产部署未切换，真实动态验收仍未完成。
+- 当前 `deploy_dist\Tools3000.exe` 仍未链接 GPUI，生产热键/托盘仍走 Win32。
 
 ## 仓库里已经有的 GPUI 地基
 
@@ -46,16 +91,24 @@
 | --- | --- |
 | `Cargo.toml` | crate `tools3000_ui_gpui`，edition 2021。依赖 `gpui 0.3.0`（`windows-manifest` + `font-kit`）和 `gpui_platform 0.3.0`。同时产出 staticlib/rlib 和冒烟 bin `tools3000_gpui_smoke` |
 | `Cargo.lock` | 580 个 `[[package]]`，含 `gpui_platform`、`gpui_platform_windows` 等 0.3.0 包，已提交 |
-| `src\lib.rs` | C ABI 空壳：`t3k_gpui_start` 只把标记设上并返回 1；toggle/show 都是空函数。没有真正启动 GPUI，下一波要替换 |
+| `src\lib.rs` | 已实现版本化 C ABI：`t3k_gpui_start`、toggle/show/hide、`post_event`、`host_response`、request stop / wait stopped；函数只做参数校验与异步入队 |
+| `src\runtime.rs` | 已实现独立 `tools3000-gpui-ui` 线程、生命周期状态机、MPSC 命令/响应队列、GPUI application 启停；#44 增加 `PostThreadMessageW(WM_QUIT)` 无窗口 shutdown 唤醒 |
+| `src\bridge.rs` | 已实现 `T3kGpuiHostV1` 回调表、UTF-8 JSON 复制、request id、乱序响应与 capability 汇总 |
+| `src\window_shell.rs` | 已实现 Win32 HWND 提取、hide/show/visibility、DPI-aware 设置几何恢复/持久化与窄工作区夹紧 |
+| `src\launcher.rs` | 已实现 GPUI 启动器窗口、查询/滚动/激活与隐藏逻辑，`CAPABILITY = 1 << 0`；动态行为待验收 |
+| `src\clipboard.rs` | 已实现 GPUI 剪贴板窗口、列表/预览/粘贴/菜单与安全 `imagePath`，`CAPABILITY = 1 << 1`；真实粘贴待验收 |
+| `src\settings.rs`、`src\settings\input.rs`、`src\settings\window.rs` | 已实现 GPUI 设置窗口与输入处理，`CAPABILITY = 1 << 2`；动态行为待验收 |
+| `src\launcher_model.rs`、`src\clipboard_model.rs`、`src\settings_model.rs` | 已合入查询/滚动、剪贴板几何/列表、设置校验与 patch builder 模型 |
+| `src\theme.rs` | 已合入深灰玻璃、字体、布局与对比度令牌 |
 | `src\smoke.rs` | 走 `gpui_platform::application()`，开一扇 440×240 深灰窗；原生标题和正文均为 `Tools3000 GPUI`。已成功编译并实际开窗 |
 | `.cargo\config.toml` | **本地 ignored，不提交**。本机指向 `vendor` 并带 `[build] rustflags = ["-Zcrate-attr=feature(drop_guard)", "-Zcrate-attr=feature(trim_prefix_suffix)"]` |
-| `vendor\` | **本地 ignored，不提交**。579 个 crate 目录，对应 lock 的 580 个 package；`gpui` 保持上游未修改 |
+| `vendor\` | **本地 ignored，不提交**。用于本机离线复验；`gpui` 保持上游未修改。CI 不依赖提交的 vendor，而是联网从 crates.io 拉取锁定依赖 |
 | `target\` | ignored。已有 `release\tools3000_gpui_smoke.exe`（10,684,416 字节，SHA-256 `819C330652A9E60EE502F1CECCF6903944311B1959C267F21E836D97132007B7`） |
-| `rust-toolchain.toml` | 没有 |
+| `rust-toolchain.toml` | 没有；构建命令显式使用 `cargo +nightly`，不改机器默认 stable 工具链 |
 
 `src\ui_gpui\` 和 handoff 文档已通过 PR 流程提交到 fork 的 `integration/gpui`。`vendor/`、`target/`、`.cargo/config.toml` 是本机产物，不进入 Git/PR。
 
-CMake 还没有 `ui_gpui` target。现有 Rust 内核仍是 CMake 直接调 `rustc --edition 2021` 编单文件静态库，和 GPUI 这条 cargo 工程是分开的。
+PR #19/#28 已合入可选 `TOOLS3000_ENABLE_GPUI` CMake target、链接 CI 与重复符号守卫，显式使用 `cargo +nightly`、两个 rustflags 和 `--locked`；#43/#44 已执行 ON Release 构建。现有 Rust 内核仍走原来的直接 `rustc` 路径。#23 宿主适配也已合入，但当前生产部署未开启 GPUI，不应把集成代码能力写成生产实例已完成切换。
 
 ## 已经核对过的编译事实
 
@@ -80,9 +133,9 @@ cargo +nightly build --release --bin tools3000_gpui_smoke --offline --locked
 pwsh -NoProfile -File D:\project\grok\tools3000\scripts\verify-gpui-smoke.ps1
 ```
 
-干净克隆/CI 没有 vendor 时，设置 `RUSTFLAGS=-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)`，由 crates.io 拉依赖并使用 `--locked`。
+干净克隆/CI 没有 vendor 时，设置 `RUSTFLAGS=-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)`，由 crates.io 联网拉依赖并使用 `--locked`。当前 `.github/workflows/gpui-ci.yml` 已按此方式安装 nightly 并构建/测试。
 
-2026-12-21 23:04–23:15 已完成第一波验证：GPUI 冒烟窗真正打开，标题和正文均为 `Tools3000 GPUI`，客户区 440×240，窗口类 `Zed::Window`；手动截图和进程证据见 [19-gpui-build-result.md](19-gpui-build-result.md)。日常宿主仍未接入 GPUI。
+2026-12-21 23:04–23:15 已完成第一波验证：GPUI 冒烟窗真正打开，标题和正文均为 `Tools3000 GPUI`，客户区 440×240，窗口类 `Zed::Window`；手动截图和进程证据见 [19-gpui-build-result.md](19-gpui-build-result.md)。当时日常宿主尚未接入；当前集成状态见本文顶部与 [21-gpui-status-sync.md](21-gpui-status-sync.md)。
 
 ## vendor 历史与当前状态
 
@@ -108,23 +161,21 @@ directory = "vendor"
 rustflags = ["-Zcrate-attr=feature(drop_guard)", "-Zcrate-attr=feature(trim_prefix_suffix)"]
 ```
 
-## 建议的下一步
+## 下一步
 
 按 PR 流程并行推进，不要先拆现在能用的 Win32 窗：
 
-1. 替换 `src/lib.rs` 空壳：GPUI runtime + 版本化 C ABI + 独立 UI 线程 + command/event 队列（按 [15-gpui-contracts.md](15-gpui-contracts.md)、[18-gpui-host-integration.md](18-gpui-host-integration.md)）。
-2. CMake 接入 `tools3000_ui_gpui` staticlib；cargo 必须传 `RUSTFLAGS=-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)`（或等效 `--config build.rustflags`），`--locked`，输出到独立 build 目录。
-3. 宿主路由与回退：`--gpui=win32|auto|gpui`，先接剪贴板，再接启动器、设置；`--silent` 不弹设置；失败回退 Win32。
-4. GPUI 剪贴板：440×560、外侧预览 292 宽（图片 328/其它 180）、单击粘贴、钉住/删除/右键菜单/纯文本粘贴。
-5. GPUI 启动器：复用 LauncherBackend，超过 8 条可滚动，Everything/Ctrl+Enter/IME/悬停门控保持语义。
-6. GPUI 设置四页：只走 ConfigManager/MessageBridge，关闭只隐藏，退出走托盘/设置页。
-7. 日常入口切过去之前继续用 Win32 二进制。最终部署前先清理 `deploy_dist` 中遗留的舍去产物（Keycast DLL、WindowKit exe 等），再编 `Tools3000.exe`、`--silent` 拉起并确认无 WebView2。
+1. 当前仅 #22 文档自身 OPEN；继续补真实可见设置/剪贴板、IME、多 DPI、粘贴/托盘/热键与生产部署验收，#22 保持 OPEN，不自行合并。
+2. 在隔离宿主上补真实可见设置/剪贴板交互、IME、多 DPI、粘贴/托盘/热键端到端验收；当前均为 NOT RUN。
+3. 复验 #23 宿主路由与回退：`--gpui=win32|auto|gpui`、Ready 前请求、strict 错误、fatal fallback 与两阶段退出。
+4. 复验 #21 剪贴板与 #20 设置：440×560、外侧预览、单击/纯文本粘贴、钉住/删除、设置保存失败与关闭只隐藏。
+5. 生产切换前保持 PID 25528 运行；最终部署前清理 `deploy_dist` 的三个舍去残留（`Plugin_Keycast.dll`、`Plugin_Keycast.plugin.json`、`Tools3000_WindowKit.exe`），完成签名/SBOM/回退演练后再切生产。
 
 ## 不要做的事
 
 - 不要把 WebView2、`ui/` React 前端、`WebView2Loader` 加回来。
 - 不要整包合并上游 v1.6.28–v1.7.13。
-- 不要在宿主接入前把 Alt+Space / Win+V / 设置改去调空的 `t3k_gpui_*`。
+- 不要把生产 PID 25528 当作 GPUI 验收实例；宿主路由虽已合入，但生产部署仍是旧 Win32 二进制。
 - 不要为了 GPUI 去改用户真实 `config.json`。
 - 不要弹设置来“看看现在的界面”；不要停 PID 25528，除非进入真正部署。
 - 不要安装或配置代理 / VPN。
