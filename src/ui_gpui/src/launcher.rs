@@ -1785,10 +1785,10 @@ mod tests {
 
     #[test]
     fn height_tracks_results_and_caps_at_eight_rows() {
-        assert_eq!(launcher_height(0), 114.0);
-        assert_eq!(launcher_height(1), 114.0);
-        assert_eq!(launcher_height(8), 478.0);
-        assert_eq!(launcher_height(80), 478.0);
+        assert_eq!(launcher_height(0), 130.0);
+        assert_eq!(launcher_height(1), 130.0);
+        assert_eq!(launcher_height(8), 550.0);
+        assert_eq!(launcher_height(80), 550.0);
     }
 
     #[test]
