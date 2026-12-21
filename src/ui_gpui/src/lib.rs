@@ -6,9 +6,18 @@
 
 mod bridge;
 mod clipboard;
+#[allow(dead_code)]
+mod clipboard_model;
 mod launcher;
+#[allow(dead_code)]
+mod launcher_model;
 mod runtime;
 mod settings;
+#[allow(dead_code)]
+mod settings_model;
+#[allow(dead_code)]
+mod theme;
+mod window_shell;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, OnceLock};

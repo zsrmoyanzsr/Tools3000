@@ -4593,8 +4593,10 @@ dependencies = [
  "async-channel",
  "gpui",
  "gpui_platform",
+ "raw-window-handle",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
