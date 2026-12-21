@@ -178,6 +178,7 @@ unsafe extern "C" fn invoke_host(
             "params": parsed_params,
         }),
     );
+    shared_arc.changed.notify_all();
     let weak = Arc::downgrade(shared_arc);
     thread::spawn(move || {
         // The callback temporarily borrows the Arc through userdata; this Weak
@@ -441,17 +442,22 @@ fn parse_args() -> Result<Option<Options>, String> {
     let mut windows = BTreeSet::<&'static str>::new();
     let mut hold_ms = DEFAULT_HOLD_MS;
     let mut everything_failure = false;
+    let mut no_windows = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "Usage: tools3000_gpui_host_smoke [--windows all|settings,launcher,clipboard] [--hold-ms 500..60000] [--everything-failure]"
+                    "Usage: tools3000_gpui_host_smoke [--windows all|none|settings,launcher,clipboard] [--hold-ms 500..60000] [--everything-failure]"
                 );
                 return Ok(None);
             }
             "--windows" => {
                 let value = args.next().ok_or("--windows needs a value")?;
+                if value == "none" {
+                    no_windows = true;
+                    continue;
+                }
                 for name in value.split(',') {
                     let selected_name: &'static str = match name {
                         "all" => continue,
@@ -480,7 +486,9 @@ fn parse_args() -> Result<Option<Options>, String> {
             _ => return Err(format!("Unknown argument: {arg}")),
         }
     }
-    let windows = if windows.is_empty() || windows.contains("all") {
+    let windows = if no_windows {
+        Vec::new()
+    } else if windows.is_empty() || windows.contains("all") {
         vec!["settings", "launcher", "clipboard"]
     } else {
         // Scripted order is stable regardless of CLI order.
@@ -528,6 +536,9 @@ fn run_smoke(options: Options) -> Result<(), String> {
                 "Expected capabilities 0b{ALL_CAPABILITIES:b}, got 0b{capabilities:b}"
             ));
         }
+        wait_for(&shared, "app.ready host event", |state| {
+            state.methods.iter().any(|method| method == "app.ready")
+        })?;
         for name in &options.windows {
             let kind = window_kind(name);
             let params = if *name == "settings" {
@@ -558,11 +569,13 @@ fn run_smoke(options: Options) -> Result<(), String> {
 
     // Always request graceful shutdown after a successful start, including when
     // a window assertion fails. No other process or window is touched.
+    let stop_started = Instant::now();
     let stop_status = t3k_gpui_request_stop();
     if stop_status != 0 {
         return Err(format!("t3k_gpui_request_stop returned {stop_status}"));
     }
     let wait_status = t3k_gpui_wait_stopped(15_000);
+    let stop_elapsed = stop_started.elapsed();
     let state = shared.state.lock().unwrap();
     let stopped = state.stopped;
     let quit_requested = state.quit_requested;
@@ -574,6 +587,7 @@ fn run_smoke(options: Options) -> Result<(), String> {
         json!({
             "windows": options.windows,
             "stopped": stopped,
+            "stopElapsedMs": stop_elapsed.as_millis(),
             "quitRequested": quit_requested,
             "methods": methods,
             "responseFailures": response_failures,
