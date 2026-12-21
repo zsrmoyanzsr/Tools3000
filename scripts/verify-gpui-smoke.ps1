@@ -141,6 +141,27 @@ public static class GpuiSmokeNative {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern bool PostMessage(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hWnd, int command);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+
+    [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+
+    [DllImport("user32.dll")]
+    public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdc, uint flags);
+
     public static List<WindowInfo> GetVisibleWindows(uint processId) {
         var windows = new List<WindowInfo>();
         EnumWindows(delegate(IntPtr hWnd, IntPtr data) {
@@ -219,6 +240,74 @@ function Close-SmokeProcess {
     }
 }
 
+function Test-SmokeForeground {
+    param([IntPtr]$Handle)
+
+    $targetRoot = [GpuiSmokeNative]::GetAncestor($Handle, 0)
+    $foreground = [GpuiSmokeNative]::GetForegroundWindow()
+    $foregroundRoot = [GpuiSmokeNative]::GetAncestor($foreground, 0)
+    return ($targetRoot -ne [IntPtr]::Zero -and
+        ($foreground -eq $Handle -or $foregroundRoot -eq $targetRoot))
+}
+
+function Test-GpuiBackdrop {
+    param([System.Drawing.Bitmap]$Bitmap)
+
+    $width = $Bitmap.Width
+    $height = $Bitmap.Height
+    if ($width -lt 16 -or $height -lt 16) {
+        return $false
+    }
+    $points = @(
+        [System.Drawing.Point]::new(12, $height - 13),
+        [System.Drawing.Point]::new($width - 3, $height - 3),
+        [System.Drawing.Point]::new([int]($width / 4), [int]($height / 2)),
+        [System.Drawing.Point]::new([int]($width * 3 / 4), [int]($height / 2)),
+        [System.Drawing.Point]::new([int]($width / 2), [int]($height / 4)),
+        [System.Drawing.Point]::new([int]($width / 2), [int]($height * 3 / 4)),
+        [System.Drawing.Point]::new([int]($width / 2), [int]($height / 2))
+    )
+    $matching = 0
+    foreach ($point in $points) {
+        $color = $Bitmap.GetPixel($point.X, $point.Y)
+        if ([Math]::Abs([int]$color.R - 36) -le 4 -and
+            [Math]::Abs([int]$color.G - 36) -le 4 -and
+            [Math]::Abs([int]$color.B - 40) -le 4) {
+            $matching++
+        }
+    }
+    Write-Host ("[INFO] Screenshot backdrop samples matching #242428: {0}/{1}" -f $matching, $points.Count)
+    return ($matching -ge 6)
+}
+
+function New-PrintWindowBitmap {
+    param(
+        [IntPtr]$Handle,
+        [int]$Width,
+        [int]$Height
+    )
+
+    $bitmap = [System.Drawing.Bitmap]::new($Width, $Height)
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    $hdc = [IntPtr]::Zero
+    try {
+        $hdc = $graphics.GetHdc()
+        if (-not [GpuiSmokeNative]::PrintWindow($Handle, $hdc, 2)) {
+            $bitmap.Dispose()
+            return [pscustomobject]@{ Bitmap = $null; Rendered = $false }
+        }
+        return [pscustomobject]@{ Bitmap = $bitmap; Rendered = $true }
+    } catch {
+        $bitmap.Dispose()
+        throw
+    } finally {
+        if ($hdc -ne [IntPtr]::Zero) {
+            $graphics.ReleaseHdc($hdc)
+        }
+        $graphics.Dispose()
+    }
+}
+
 $process = $null
 $exitCode = 1
 $screenshotSkipped = $false
@@ -286,6 +375,17 @@ try {
             }
             Add-Type -AssemblyName System.Drawing
             Add-Type -AssemblyName System.Windows.Forms
+            [void][GpuiSmokeNative]::ShowWindow($window.Handle, 9)
+            [void][GpuiSmokeNative]::SetWindowPos($window.Handle, [IntPtr]::new(-1), 0, 0, 0, 0, 0x0043)
+            [void][GpuiSmokeNative]::BringWindowToTop($window.Handle)
+            [void][GpuiSmokeNative]::SetForegroundWindow($window.Handle)
+            Start-Sleep -Milliseconds 300
+            $foregroundReady = Test-SmokeForeground -Handle $window.Handle
+            if (-not $foregroundReady) {
+                Write-Host "[WARN] Smoke HWND is not foreground; refusing CopyFromScreen and trying PrintWindow only." -ForegroundColor Yellow
+            } else {
+                Write-Host "[PASS] Smoke HWND is the foreground root before capture." -ForegroundColor Green
+            }
             $virtualScreen = [System.Windows.Forms.SystemInformation]::VirtualScreen
             $clientOrigin = [GpuiSmokeNative+Point]::new()
             $clientOrigin.X = 0
@@ -306,19 +406,66 @@ try {
             if (-not [string]::IsNullOrWhiteSpace($screenshotParent)) {
                 [void][System.IO.Directory]::CreateDirectory($screenshotParent)
             }
-            $bitmap = [System.Drawing.Bitmap]::new($clientWidthPx, $clientHeightPx)
-            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+            $bitmap = $null
+            $captureMethod = ""
+            $screenError = ""
+            if ($foregroundReady) {
+                $candidate = [System.Drawing.Bitmap]::new($clientWidthPx, $clientHeightPx)
+                try {
+                    $graphics = [System.Drawing.Graphics]::FromImage($candidate)
+                    try {
+                        $graphics.CopyFromScreen($clientLeft, $clientTop, 0, 0, $candidate.Size)
+                    } finally {
+                        $graphics.Dispose()
+                    }
+                    if (Test-GpuiBackdrop -Bitmap $candidate) {
+                        $bitmap = $candidate
+                        $captureMethod = "CopyFromScreen"
+                    } else {
+                        $screenError = "captured pixels do not match the GPUI #242428 backdrop"
+                    }
+                } catch {
+                    $screenError = $_.Exception.Message
+                } finally {
+                    if ($null -eq $bitmap) {
+                        $candidate.Dispose()
+                    }
+                }
+            } else {
+                $screenError = "CopyFromScreen refused because smoke HWND was not foreground"
+            }
+            if ($null -eq $bitmap) {
+                try {
+                    $printed = New-PrintWindowBitmap -Handle $window.Handle -Width $clientWidthPx -Height $clientHeightPx
+                    try {
+                        if ($printed.Rendered -and $null -ne $printed.Bitmap -and (Test-GpuiBackdrop -Bitmap $printed.Bitmap)) {
+                            $bitmap = $printed.Bitmap
+                            $captureMethod = "PrintWindow(PW_RENDERFULLCONTENT)"
+                        }
+                    } finally {
+                        if ($null -eq $bitmap -and $null -ne $printed.Bitmap) {
+                            $printed.Bitmap.Dispose()
+                        }
+                    }
+                } catch {
+                    Write-Host "[WARN] PrintWindow fallback failed: $($_.Exception.Message)" -ForegroundColor Yellow
+                }
+            }
+            if ($null -eq $bitmap) {
+                throw "Neither capture method produced the GPUI backdrop (CopyFromScreen: $screenError)."
+            }
             try {
-                $graphics.CopyFromScreen($clientLeft, $clientTop, 0, 0, $bitmap.Size)
+                if ($captureMethod -eq "CopyFromScreen" -and -not (Test-SmokeForeground -Handle $window.Handle)) {
+                    throw "Smoke HWND lost foreground ownership before the image was saved."
+                }
                 $bitmap.Save($ScreenshotPath, [System.Drawing.Imaging.ImageFormat]::Png)
             } finally {
-                $graphics.Dispose()
                 $bitmap.Dispose()
             }
             if (-not (Test-Path -LiteralPath $ScreenshotPath -PathType Leaf) -or (Get-Item -LiteralPath $ScreenshotPath).Length -eq 0) {
                 throw "Screenshot file was not created or is empty."
             }
-            Write-Host "[PASS] Screenshot created: $ScreenshotPath" -ForegroundColor Green
+            Write-Host "[PASS] Screenshot created using $captureMethod`: $ScreenshotPath" -ForegroundColor Green
         } catch {
             Write-Host "[SKIP] Screenshot unavailable; overall result is not PASS: $($_.Exception.Message)" -ForegroundColor Yellow
             $screenshotSkipped = $true
