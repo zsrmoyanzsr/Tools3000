@@ -194,6 +194,7 @@ tests/benchmark/memory_bench/
 # 11. Local GPUI migration artifacts
 # ==============================================================================
 src/ui_gpui/vendor/
+src/ui_gpui/.cargo/config.toml
 design-ref/
 ui-review/
 test-output/
