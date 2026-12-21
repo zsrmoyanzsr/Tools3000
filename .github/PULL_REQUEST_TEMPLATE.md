@@ -16,3 +16,15 @@
 - [ ] Native C++ / Rust unit tests added or updated for core logic changes
 - [ ] Compatible with both `x64` and `ARM64` Windows builds and non-ASCII Unicode paths
 - [ ] Zero native Unicode emojis in UI code, logs, and commit messages
+
+## GPUI Migration Checklist / GPUI 迁移检查清单
+
+<!-- Complete this section for changes under src/ui_gpui or GPUI host/build/deploy integration. -->
+
+- [ ] `pwsh -NoProfile -File scripts/verify-gpui-guards.ps1` passes
+- [ ] `cargo +nightly build --release --bin tools3000_gpui_smoke` passes when `src/ui_gpui/Cargo.toml` is present
+- [ ] `cargo +nightly test --manifest-path src/ui_gpui/Cargo.toml` passes when the GPUI crate is present
+- [ ] No WebView2, React `ui/`, or `WebView2Loader` dependency/entry was reintroduced
+- [ ] No dropped-module entry was added (gesture/hotcorner/keycast/QuickLook/Text Expander/Keyboard Remapper/Window Manager/WindowKit/File Locksmith/Picasa/remote/feedback/upstream update)
+- [ ] Build/deploy allowlists do not automatically stage dropped artifacts, `vendor`, or Cargo `target` output
+- [ ] Runtime/UI changes include an isolated smoke or lifecycle verification note; user configuration and production deployment data were not modified

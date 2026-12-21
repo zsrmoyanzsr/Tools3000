@@ -1,0 +1,68 @@
+name: GPUI CI
+
+on:
+  pull_request:
+    branches:
+      - integration/gpui
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-guards:
+    name: GPUI migration static guards
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify GPUI migration boundaries
+        shell: pwsh
+        run: pwsh -NoProfile -File ./scripts/verify-gpui-guards.ps1
+
+  build-and-test:
+    name: GPUI nightly build and tests
+    needs: static-guards
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect GPUI crate
+        id: gpui
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath "src/ui_gpui/Cargo.toml" -PathType Leaf) {
+            "present=true" >> $env:GITHUB_OUTPUT
+            Write-Host "[INFO] Found src/ui_gpui/Cargo.toml; GPUI checks will run."
+          } else {
+            "present=false" >> $env:GITHUB_OUTPUT
+            Write-Host "[SKIP] src/ui_gpui/Cargo.toml is not present in this revision; nightly build/tests are skipped."
+          }
+
+      - name: Install Rust nightly toolchain
+        if: steps.gpui.outputs.present == 'true'
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Cache Cargo registry and build artifacts
+        if: steps.gpui.outputs.present == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src/ui_gpui
+
+      - name: Build GPUI smoke binary
+        if: steps.gpui.outputs.present == 'true'
+        shell: pwsh
+        working-directory: src/ui_gpui
+        run: cargo +nightly build --release --bin tools3000_gpui_smoke
+
+      - name: Run GPUI crate tests
+        if: steps.gpui.outputs.present == 'true'
+        shell: pwsh
+        working-directory: src/ui_gpui
+        run: cargo +nightly test --manifest-path Cargo.toml
