@@ -632,7 +632,7 @@ impl Render for SettingsView {
                 linear_color_stop(rgb(gradient_top.to_rgb_u32()), 0.0),
                 linear_color_stop(rgb(gradient_bottom.to_rgb_u32()), 1.0),
             ))
-            .font_family(typography::FONT_FAMILY)
+            .font(typography::font(gpui::FontWeight::NORMAL))
             .text_color(rgb(colors::TEXT.to_rgb_u32()))
             .track_focus(&self.focus)
             .tab_stop(false)
@@ -1587,7 +1587,10 @@ where
             div()
                 .w_16()
                 .text_center()
-                .font_family("Consolas")
+                .font(typography::font_for_family(
+                    "Consolas",
+                    gpui::FontWeight::NORMAL,
+                ))
                 .child(value.to_string()),
         )
         .child(plus)
