@@ -34,7 +34,7 @@ constexpr COLORREF kSelected = UiGlassTokens::Selected;
 constexpr COLORREF kText = UiGlassTokens::Text;
 constexpr COLORREF kMuted = UiGlassTokens::Muted;
 constexpr COLORREF kSelectionFill = RGB(69, 97, 133);
-constexpr int kMaxVisibleRows = 8;
+constexpr int kMaxVisibleRows = launcher_viewport::kMaxVisibleRows;
 
 std::wstring utf8ToWide(const std::string& text) {
     return tools3000::core::WinUtils::utf8ToWstring(text);
@@ -362,8 +362,10 @@ int NativeCommandWindow::rowHeight() const {
 int NativeCommandWindow::rowAtPoint(int y) const {
     const int top = queryHeight();
     if (y < top) return -1;
-    const int index = (y - top) / rowHeight();
-    if (index < 0 || index >= static_cast<int>(m_rows.size())) return -1;
+    const int localIndex = (y - top) / rowHeight();
+    if (localIndex < 0 || localIndex >= m_viewport.visibleCount()) return -1;
+    const int index = m_viewport.firstVisible + localIndex;
+    if (index >= static_cast<int>(m_rows.size())) return -1;
     return index;
 }
 
@@ -541,8 +543,6 @@ void NativeCommandWindow::refresh() {
     if (!m_hwnd || m_updating) return;
     const std::string query = wideToUtf8(m_inputText);
     const bool chinese = preferChinese();
-    m_selected = 0;
-
     std::vector<CommandRow> rows;
     if (m_clipboard) {
         const auto page = tools3000::clipboard::ClipboardManager::instance().queryItems(query, "all", 8, 0);
@@ -560,7 +560,7 @@ void NativeCommandWindow::refresh() {
             }
         }
     } else {
-        const auto result = m_launcher.query(query, {}, static_cast<size_t>(kMaxVisibleRows));
+        const auto result = m_launcher.query(query, {});
         if (result.routesToEverything) {
             m_fileRetryLeft = 0;
             if (m_hwnd) KillTimer(m_hwnd, kFileRetryTimer);
@@ -581,11 +581,8 @@ void NativeCommandWindow::refresh() {
         }
     }
 
-    if (rows.size() > static_cast<size_t>(kMaxVisibleRows)) {
-        rows.resize(static_cast<size_t>(kMaxVisibleRows));
-    }
     m_rows = std::move(rows);
-    if (m_selected >= static_cast<int>(m_rows.size())) m_selected = 0;
+    m_viewport.reset(static_cast<int>(m_rows.size()));
     // 查询刷新后仍默认第一项；静止光标下的行不能立刻抢走选中。
     armHoverGate();
     resizeToContent();
@@ -593,21 +590,35 @@ void NativeCommandWindow::refresh() {
 
 void NativeCommandWindow::setSelection(int index) {
     if (m_rows.empty()) {
-        m_selected = 0;
+        m_viewport.reset(0);
         return;
     }
     if (index < 0) index = 0;
     if (index >= static_cast<int>(m_rows.size())) index = static_cast<int>(m_rows.size()) - 1;
-    if (index == m_selected) return;
-    m_selected = index;
+    m_viewport.select(index);
     if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
 void NativeCommandWindow::moveSelection(int delta) {
+    setSelection(m_viewport.selected + delta);
+}
+
+void NativeCommandWindow::scrollSelection(int delta) {
     if (m_rows.empty()) return;
-    int index = m_selected;
-    if (index < 0) index = 0;
-    setSelection(index + delta);
+    m_viewport.scroll(delta);
+    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+bool NativeCommandWindow::handleSelectionKey(WPARAM key) {
+    switch (key) {
+    case VK_DOWN: moveSelection(1); return true;
+    case VK_UP: moveSelection(-1); return true;
+    case VK_NEXT: m_viewport.page(1); setSelection(m_viewport.selected); return true;
+    case VK_PRIOR: m_viewport.page(-1); setSelection(m_viewport.selected); return true;
+    case VK_HOME: m_viewport.edge(false); setSelection(m_viewport.selected); return true;
+    case VK_END: m_viewport.edge(true); setSelection(m_viewport.selected); return true;
+    default: return false;
+    }
 }
 
 void NativeCommandWindow::openLegacySearch() {
@@ -642,7 +653,7 @@ void NativeCommandWindow::activateIndex(int index) {
 }
 
 void NativeCommandWindow::activateSelection() {
-    activateIndex(m_selected);
+    activateIndex(m_viewport.selected);
 }
 
 void NativeCommandWindow::paint(HDC dc, const RECT& client) {
@@ -663,14 +674,15 @@ void NativeCommandWindow::paint(HDC dc, const RECT& client) {
     }
 
     const int rowH = rowHeight();
-    const int visible = static_cast<int>((std::min)(m_rows.size(), static_cast<size_t>(kMaxVisibleRows)));
+    const int visible = m_viewport.visibleCount();
     for (int i = 0; i < visible; ++i) {
+        const int rowIndex = m_viewport.firstVisible + i;
         RECT rowRect{scale(8, currentDpi), queryHeight() + i * rowH + scale(2, currentDpi),
                      client.right - scale(8, currentDpi),
                      queryHeight() + (i + 1) * rowH - scale(2, currentDpi)};
-        if (i == m_selected) {
+        if (rowIndex == m_viewport.selected) {
             uiGlass().selectedRow(rowRect, 6.0f);
-        } else if (i > 0 && i != m_selected + 1) {
+        } else if (i > 0 && rowIndex != m_viewport.selected + 1) {
             uiGlass().hairlineH(scale(52, currentDpi), client.right - scale(16, currentDpi),
                                 queryHeight() + i * rowH, UiGlassTokens::Bg);
         }
@@ -680,7 +692,7 @@ void NativeCommandWindow::paint(HDC dc, const RECT& client) {
                          client.right - scale(14, currentDpi),
                          rowRect.top + (rowRect.bottom - rowRect.top + scale(18, currentDpi)) / 2};
             uiGlass().glass(badgeRc, static_cast<float>(scale(8, currentDpi)),
-                            i == m_selected ? RGB(72, 72, 80) : RGB(58, 58, 64), false);
+                             rowIndex == m_viewport.selected ? RGB(72, 72, 80) : RGB(58, 58, 64), false);
         }
     }
     uiGlass().end();
@@ -688,7 +700,8 @@ void NativeCommandWindow::paint(HDC dc, const RECT& client) {
     SetBkMode(dc, TRANSPARENT);
         const int iconSize = scale(26, currentDpi);
     for (int i = 0; i < visible; ++i) {
-        const auto& row = m_rows[static_cast<size_t>(i)];
+        const int rowIndex = m_viewport.firstVisible + i;
+        const auto& row = m_rows[static_cast<size_t>(rowIndex)];
         RECT rowRect{0, queryHeight() + i * rowH, client.right, queryHeight() + (i + 1) * rowH};
 
         const int iconX = scale(16, currentDpi);
@@ -734,7 +747,7 @@ void NativeCommandWindow::paint(HDC dc, const RECT& client) {
                 client.right - scale(14, currentDpi),
                 rowRect.bottom
             };
-            const COLORREF badgeColor = (i == m_selected) ? kText : kMuted;
+            const COLORREF badgeColor = (rowIndex == m_viewport.selected) ? kText : kMuted;
             uiText().draw(dc, badgeRect, badge, scale(11, currentDpi), badgeColor, false, false, true);
         }
     }
@@ -1003,13 +1016,23 @@ LRESULT CALLBACK NativeCommandWindow::viewProc(HWND hwnd, UINT msg, WPARAM wPara
         const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         if (alt && !ctrl && wParam >= '1' && wParam <= '9') {
-            self->activateIndex(static_cast<int>(wParam - '1'));
+            self->activateIndex(self->m_viewport.firstVisible + static_cast<int>(wParam - '1'));
             return 0;
         }
         if (msg == WM_SYSKEYDOWN) return 0;  // 其余 Alt 组合吞掉，避免系统蜂鸣
         switch (wParam) {
-        case VK_DOWN: self->moveSelection(1); return 0;
-        case VK_UP: self->moveSelection(-1); return 0;
+        case VK_NEXT:
+        case VK_PRIOR:
+            self->handleSelectionKey(wParam);
+            return 0;
+        case VK_END:
+        case VK_HOME:
+            if (launcher_viewport::isListBoundaryKey(wParam, ctrl, shift)) {
+                self->handleSelectionKey(wParam);
+            } else {
+                self->moveInputCaret(wParam == VK_HOME ? 0 : self->m_inputText.size(), shift);
+            }
+            return 0;
         case VK_ESCAPE: self->hide(); return 0;
         case VK_RETURN:
             if (ctrl && !self->m_clipboard) self->openLegacySearch();
@@ -1031,8 +1054,6 @@ LRESULT CALLBACK NativeCommandWindow::viewProc(HWND hwnd, UINT msg, WPARAM wPara
             self->moveInputCaret(pos, shift);
             return 0;
         }
-        case VK_HOME: self->moveInputCaret(0, shift); return 0;
-        case VK_END: self->moveInputCaret(self->m_inputText.size(), shift); return 0;
         case VK_BACK:
             if (self->deleteInputSelection()) return 0;
             if (self->m_caret > 0) {
@@ -1139,7 +1160,7 @@ LRESULT CALLBACK NativeCommandWindow::viewProc(HWND hwnd, UINT msg, WPARAM wPara
         self->selectInputWordAt(self->inputIndexFromPoint(GET_X_LPARAM(lParam)));
         return 0;
     case WM_MOUSEWHEEL:
-        self->moveSelection(GET_WHEEL_DELTA_WPARAM(wParam) > 0 ? -1 : 1);
+        self->scrollSelection((GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA) * 3);
         return 0;
 
     case WM_IME_SETCONTEXT:
@@ -1311,26 +1332,23 @@ LRESULT NativeCommandWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, L
             return 0;
         }
         // 焦点落在窗口框架时方向键/快捷键也要可用
-        if (wParam == VK_DOWN) {
-            moveSelection(1);
-            return 0;
-        }
-        if (wParam == VK_UP) {
-            moveSelection(-1);
+        if (wParam == VK_DOWN || wParam == VK_UP || wParam == VK_NEXT ||
+            wParam == VK_PRIOR || wParam == VK_HOME || wParam == VK_END) {
+            handleSelectionKey(wParam);
             return 0;
         }
         if ((GetKeyState(VK_MENU) & 0x8000) != 0 && wParam >= '1' && wParam <= '9') {
-            activateIndex(static_cast<int>(wParam - '1'));
+            activateIndex(m_viewport.firstVisible + static_cast<int>(wParam - '1'));
             return 0;
         }
         return 0;
     case WM_SYSKEYDOWN:
         if (wParam >= '1' && wParam <= '9' && (GetKeyState(VK_MENU) & 0x8000) != 0) {
-            activateIndex(static_cast<int>(wParam - '1'));
+            activateIndex(m_viewport.firstVisible + static_cast<int>(wParam - '1'));
         }
         return 0;
     case WM_MOUSEWHEEL:
-        moveSelection(GET_WHEEL_DELTA_WPARAM(wParam) > 0 ? -1 : 1);
+        scrollSelection((GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA) * 3);
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(wParam) != WA_INACTIVE) m_tookForeground = true;
