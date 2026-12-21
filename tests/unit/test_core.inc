@@ -1820,8 +1820,7 @@ TEST(TrayIconTest, ProductionClassStateMachineAndCallbacks) {
     // 1. 手势暂停状态机与 Tooltip 同步测试
     tray.setGesturePaused(true);
     EXPECT_TRUE(tray.isGesturePaused());
-    EXPECT_TRUE(tray.tooltip().find(L"暂停") != std::wstring::npos ||
-                tray.tooltip().find(L"Paused") != std::wstring::npos);
+    // 手势已从 GPUI 迁移范围舍去，原生托盘不再展示暂停入口，但底层暂停状态仍须可查询。
     EXPECT_TRUE(tray.tooltip().find(L"Tools3000") != std::wstring::npos);
 
     tray.setGesturePaused(false);
@@ -1859,118 +1858,42 @@ TEST(TrayIconTest, ProductionClassStateMachineAndCallbacks) {
     tray.handleMessage(0, WM_LBUTTONDBLCLK);
     EXPECT_TRUE(settingsOpened.load());
 
-    // 5.2 右键单击应呼出托盘悬浮窗
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
+    // 5.2 WebView 托盘卡片已拆除：新旧协议右键消息都必须留在原生菜单路径，不能重新显示 TrayWindow。
+    auto& trayWindow = tools3000::ui::TrayWindow::instance();
+    EXPECT_FALSE(trayWindow.canUseWebViewMenu());
+    auto expectNativeTrayFallback = [&](WPARAM wParam, LPARAM lParam) {
+        tray.handleMessage(wParam, lParam);
+        EXPECT_FALSE(trayWindow.isVisible());
+    };
+    expectNativeTrayFallback(0, WM_RBUTTONUP);
+    expectNativeTrayFallback(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
+    expectNativeTrayFallback(MAKEWPARAM(-1, -1), WM_CONTEXTMENU);
+    expectNativeTrayFallback(0, WM_RBUTTONUP);
+    expectNativeTrayFallback(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
 
-    // 5.3 再次左键单击应平滑收起悬浮窗
-    tray.handleMessage(0, WM_LBUTTONUP);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
+    // 5.3 即使遗留状态被标记为 ready，也不能绕过已舍去 WebView 菜单的策略守卫。
+    trayWindow.setWebViewReady(true);
+    EXPECT_FALSE(trayWindow.canUseWebViewMenu());
+    expectNativeTrayFallback(0, WM_RBUTTONUP);
 
-    // 5.4 现代 NOTIFYICON_VERSION_4 规范: WM_CONTEXTMENU 携带物理坐标呼出托盘悬浮窗
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.5 现代规范 NIN_SELECT: 单击平滑收起托盘悬浮窗
-    tray.handleMessage(0, NIN_SELECT);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.6 现代 NOTIFYICON_VERSION_4 规范: 键盘无坐标呼出 (-1, -1) 自适应弹出
-    tray.handleMessage(MAKEWPARAM(-1, -1), WM_CONTEXTMENU);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.7 再次触发右键菜单应平滑收起 (Toggle 功能)
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.8 现代规范 NIN_KEYSELECT: 键盘选中直接唤起主设置
+    // 5.4 现代规范 NIN_KEYSELECT: 键盘选中直接唤起主设置
     settingsOpened.store(false);
     tray.handleMessage(0, NIN_KEYSELECT);
     EXPECT_TRUE(settingsOpened.load());
 
-    // 5.9 核心规范：左键单击保持绝对静默，绝不弹出菜单
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
+    // 5.5 核心规范：左键单击保持绝对静默，绝不弹出菜单
     tray.handleMessage(0, WM_LBUTTONUP);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
+    EXPECT_FALSE(trayWindow.isVisible());
 
-    // 5.10 现代协议 NIN_SELECT 左键单击同样保持静默，绝不弹出菜单
+    // 5.6 现代协议 NIN_SELECT 左键单击同样保持静默，绝不弹出菜单
     tray.handleMessage(0, NIN_SELECT);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
+    EXPECT_FALSE(trayWindow.isVisible());
 
-    // 5.11 右键单击孪生消息防抖去重测试（WM_RBUTTONUP 紧随 WM_CONTEXTMENU 不发生意外 Toggle 收起）
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-    // 再次显式左键关闭
-    tray.handleMessage(0, WM_LBUTTONUP);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.12 原生菜单自愈降级链路测试：当 WebView2 尚未渲染就绪时，右键不呼出 TrayWindow，而是 0ms 自动降级为原生菜单
-    tools3000::ui::TrayWindow::instance().setWebViewReady(false);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isWebViewReady());
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-    tools3000::ui::TrayWindow::instance().setWebViewReady(true);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isWebViewReady());
-
-    // 5.13 反向顺序孪生消息去重测试：WM_CONTEXTMENU 呼出后紧随 WM_RBUTTONUP 不发生意外收起
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-    tray.handleMessage(0, WM_LBUTTONUP);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.14 托盘浮窗打开状态下左键双击：平滑收起托盘浮窗并瞬时唤起主设置窗口
+    // 5.7 左键双击仍瞬时唤起主设置，且不恢复已拆除的托盘浮窗。
     settingsOpened.store(false);
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
     tray.handleMessage(0, WM_LBUTTONDBLCLK);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
+    EXPECT_FALSE(trayWindow.isVisible());
     EXPECT_TRUE(settingsOpened.load());
-
-    // 5.15 连续多次右键点击交替 Toggle 连击测试：WM_CONTEXTMENU + WM_RBUTTONUP 孪生消息连击无消息丢失与抖动
-    // 第一次右键呼出
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 第二次右键平滑收起 (Toggle)
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 第三次右键再次呼出 (Toggle)
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 第四次右键平滑收起 (Toggle)
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    tray.handleMessage(0, WM_RBUTTONUP);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 5.16 反向顺序孪生消息连续多次右键连击测试：WM_RBUTTONUP + WM_CONTEXTMENU
-    // 第一次右键呼出
-    tray.handleMessage(0, WM_RBUTTONUP);
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 第二次右键平滑收起 (Toggle)
-    tray.handleMessage(0, WM_RBUTTONUP);
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 第三次右键再次呼出 (Toggle)
-    tray.handleMessage(0, WM_RBUTTONUP);
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_TRUE(tools3000::ui::TrayWindow::instance().isVisible());
-
-    // 第四次右键平滑收起 (Toggle)
-    tray.handleMessage(0, WM_RBUTTONUP);
-    tray.handleMessage(MAKEWPARAM(500, 500), WM_CONTEXTMENU);
-    EXPECT_FALSE(tools3000::ui::TrayWindow::instance().isVisible());
 
     // 6. 生命周期销毁与复位测试
     tray.destroy();
@@ -2888,13 +2811,13 @@ TEST(CoreMouseHookTest, RecordsStatsIndependentOfPauseAndSuspension) {
     inject(WM_RBUTTONDOWN, 1000, 1000);
     inject(WM_MOUSEWHEEL, 1000, 1000);
     const auto beforeMove = stats.getTodayStats();
-    inject(WM_MOUSEMOVE, 1003, 1004); // 3-4-5 直角位移 => 5 像素
+    inject(WM_MOUSEMOVE, 1003, 1004); // 当前快速里程公式：长轴 + 短轴 / 2 => 5.5 像素
     const auto afterMove = stats.getTodayStats();
 
     EXPECT_EQ(afterMove.leftClicks - base.leftClicks, 1u);
     EXPECT_EQ(afterMove.rightClicks - base.rightClicks, 1u);
     EXPECT_EQ(afterMove.scrolls - base.scrolls, 1u);
-    EXPECT_NEAR(afterMove.mouseDistance - beforeMove.mouseDistance, 5.0, 0.01);
+    EXPECT_NEAR(afterMove.mouseDistance - beforeMove.mouseDistance, 5.5, 0.01);
 
     // 手势暂停期间仍必须统计（旧实现挂在手势拦截器内，暂停即停统计）
     mouseHook.setPaused(true);
@@ -2920,8 +2843,8 @@ TEST(CoreMouseHookTest, RecordsStatsIndependentOfPauseAndSuspension) {
     const auto beforeTeleport = stats.getTodayStats();
     inject(WM_MOUSEMOVE, 3600, 100); // dx=3500 > 2000 阈值 => 忽略虚假瞬移
     EXPECT_NEAR(stats.getTodayStats().mouseDistance - beforeTeleport.mouseDistance, 0.0, 0.01);
-    inject(WM_MOUSEMOVE, 3603, 104); // 紧接着的正常 3-4-5 位移仍精确计入 5 像素
-    EXPECT_NEAR(stats.getTodayStats().mouseDistance - beforeTeleport.mouseDistance, 5.0, 0.01);
+    inject(WM_MOUSEMOVE, 3603, 104); // 瞬移只重置基准点，后续正常位移仍按同一公式累计
+    EXPECT_NEAR(stats.getTodayStats().mouseDistance - beforeTeleport.mouseDistance, 5.5, 0.01);
 }
 
 // -----------------------------------------------------------------------------
@@ -8098,8 +8021,8 @@ TEST(MessageBridgeTest, WindowManagerEnabledRemainsActiveInPluginsGetAllEvenWhen
     cfg.set<bool>("/windowManager/enabled", hadLegacyKey ? prevLegacyVal : false);
 }
 
-TEST(WindowKitControllerTest, DefaultLogLevelIsTraceAndActionCodeResolvesFullscreenEditor) {
-    EXPECT_STREQ(Logger::kDefaultLogLevel, "trace");
+TEST(WindowKitControllerTest, DefaultLogLevelIsInfoAndActionCodeResolvesFullscreenEditor) {
+    EXPECT_STREQ(Logger::kDefaultLogLevel, "info");
     EXPECT_EQ(WindowKitController::resolveActionCode("open_layout_editor"), kWindowKitActionOpenLayoutEditor);
     EXPECT_EQ(WindowKitController::resolveActionCode("openLayoutEditor"), kWindowKitActionOpenLayoutEditor);
     const auto vd = WindowKitController::instance().getVirtualDesktopsJson();
