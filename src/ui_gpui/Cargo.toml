@@ -14,6 +14,10 @@ crate-type = ["staticlib", "rlib"]
 name = "tools3000_gpui_smoke"
 path = "src/smoke.rs"
 
+[[bin]]
+name = "tools3000_gpui_host_smoke"
+path = "src/host_smoke.rs"
+
 # Build with Rust nightly and both crate attributes:
 # RUSTFLAGS="-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)"
 # gpui 0.3.0 uses DropGuard; gpui-macros 0.3.0 uses trim_prefix_suffix.
