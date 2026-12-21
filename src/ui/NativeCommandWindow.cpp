@@ -6,13 +6,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/stats/FeatureUsage.h"
 #include "core/utils/WinUtils.h"
-#include "search/BrowserBookmarkIndex.h"
-#include "search/GhostDownloadBridge.h"
-#include "search/InstalledAppIndex.h"
-#include "search/LinkOpenRules.h"
-#include "search/SearchQueryConfigUtils.h"
-#include "search/SearchTextMatcher.h"
-#include "search/SystemCommandCatalog.h"
+#include "search/LauncherBackend.h"
 
 #include <commctrl.h>
 #include <shellapi.h>
@@ -28,11 +22,7 @@
 #pragma comment(lib, "uxtheme.lib")
 
 #include <algorithm>
-#include <atomic>
-#include <cctype>
-#include <mutex>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -54,366 +44,14 @@ std::string wideToUtf8(const std::wstring& text) {
     return tools3000::core::WinUtils::wstringToUtf8(text);
 }
 
-std::wstring lowerWide(std::wstring text) {
-    if (!text.empty()) {
-        CharLowerBuffW(text.data(), static_cast<DWORD>(text.size()));
-    }
-    return text;
+bool launcherHideOnBlur() {
+    return tools3000::core::ConfigManager::instance().get<bool>("/search/hideOnBlur", true);
 }
 
 bool preferChinese() {
     const std::string lang = tools3000::core::ConfigManager::instance().get<std::string>(
         "/general/language", "zh-CN");
     return lang.empty() || (lang.size() >= 2 && (lang[0] == 'z' || lang[0] == 'Z'));
-}
-
-bool launcherHideOnBlur() {
-    return tools3000::core::ConfigManager::instance().get<bool>("/search/hideOnBlur", true);
-}
-
-std::string launcherDefaultCategory() {
-    return tools3000::core::ConfigManager::instance().get<std::string>("/search/defaultCategory", "app");
-}
-
-bool launcherPinyinEnabled() {
-    return tools3000::search::resolveEffectivePinyinEnabled(
-        tools3000::core::ConfigManager::instance());
-}
-
-bool takeColonPrefix(const std::string& query, std::string_view keyword, std::string& rest) {
-    const size_t offset = tools3000::search::text_match::matchColonPrefixLength(query, keyword);
-    if (offset == 0) return false;
-    rest = query.substr(offset);
-    while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) rest.erase(rest.begin());
-    return true;
-}
-
-bool diskServiceQuery(const std::string& query, std::string& serviceQuery, std::string& rest,
-                      bool& filesOnly, bool& bothNames) {
-    bothNames = false;
-    // c: 是「搜内容」的短前缀，但 c:\ / c：\ 是盘符。必须先认路径，否则 c:\Users 会被当成内容搜索。
-    if (tools3000::search::text_match::isDriveLetterPathPrefix(query)) {
-        rest = query;
-        filesOnly = false;
-        serviceQuery = query;
-        return true;
-    }
-    if (query.size() >= 2 && query[0] == '\\' && query[1] == '\\') {
-        rest = query;
-        filesOnly = false;
-        serviceQuery = query;
-        return true;
-    }
-    struct Item { const char* key; const char* canonical; bool files; };
-    static constexpr Item kKeys[] = {
-        {"content", "content", false}, {"file", "file", true}, {"folder", "folder", false},
-        {"regex", "regex", false}, {"path", "path", false}, {"parent", "parent", false},
-        {"ext", "ext", false}, {"size", "size", false}, {"date", "date", false},
-        {"code", "code", false}, {"doc", "doc", false}, {"pic", "pic", false},
-        {"dir", "dir", false}, {"dm", "dm", false}, {"c", "c", false}
-    };
-    for (const auto& item : kKeys) {
-        if (!takeColonPrefix(query, item.key, rest)) continue;
-        filesOnly = item.files;
-        serviceQuery = std::string(item.canonical) + ":" + rest;
-        return true;
-    }
-    if (takeColonPrefix(query, "文件", rest)) {
-        filesOnly = true;
-        serviceQuery = "file:" + rest;
-        return true;
-    }
-    if (takeColonPrefix(query, "内容", rest) || takeColonPrefix(query, "文档内容", rest)) {
-        filesOnly = false;
-        serviceQuery = "content:" + rest;
-        return true;
-    }
-    if (takeColonPrefix(query, "文件夹", rest)) {
-        filesOnly = false;
-        serviceQuery = "folder:" + rest;
-        return true;
-    }
-    if (takeColonPrefix(query, "f", rest) &&
-        (rest.empty() || (rest[0] != '\\' && rest[0] != '/'))) {
-        filesOnly = false;
-        bothNames = true;
-        serviceQuery = rest;
-        return true;
-    }
-    return false;
-}
-
-bool startsWith(const std::string& text, const char* prefix) {
-    const size_t n = std::char_traits<char>::length(prefix);
-    return text.size() >= n && text.compare(0, n, prefix) == 0;
-}
-
-bool isFilesystemPath(const std::wstring& text) {
-    if (text.size() >= 3 && text[1] == L':' && (text[2] == L'\\' || text[2] == L'/')) return true;
-    return text.size() >= 2 && text[0] == L'\\' && text[1] == L'\\';
-}
-
-std::wstring leafName(std::wstring path) {
-    while (!path.empty() && (path.back() == L'\\' || path.back() == L'/')) path.pop_back();
-    const auto pos = path.find_last_of(L"\\/");
-    if (pos != std::wstring::npos) path.erase(0, pos + 1);
-    const auto dot = path.find_last_of(L'.');
-    if (dot != std::wstring::npos && dot > 0) path.erase(dot);
-    return path;
-}
-
-std::wstring parentLeaf(const std::wstring& path) {
-    std::wstring trimmed = path;
-    while (!trimmed.empty() && (trimmed.back() == L'\\' || trimmed.back() == L'/')) trimmed.pop_back();
-    const auto slash = trimmed.find_last_of(L"\\/");
-    if (slash == std::wstring::npos) return {};
-    trimmed.erase(slash);
-    while (!trimmed.empty() && (trimmed.back() == L'\\' || trimmed.back() == L'/')) trimmed.pop_back();
-    const auto parent = trimmed.find_last_of(L"\\/");
-    if (parent == std::wstring::npos) return trimmed.size() <= 3 ? std::wstring{} : trimmed;
-    return trimmed.substr(parent + 1);
-}
-
-std::wstring displayTitle(std::wstring name) {
-    if (name.find(L'\\') != std::wstring::npos || name.find(L'/') != std::wstring::npos || isFilesystemPath(name)) {
-        name = leafName(name);
-    }
-    return name;
-}
-
-std::wstring everythingExe() {
-    static std::wstring cached;
-    static bool resolved = false;
-    if (resolved) return cached;
-    resolved = true;
-    auto readable = [](const wchar_t* path) -> bool {
-        if (!path || !path[0]) return false;
-        const DWORD attr = GetFileAttributesW(path);
-        return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
-    };
-    const wchar_t* keys[] = {
-        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Everything.exe",
-        L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Everything.exe",
-    };
-    for (HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
-        for (const wchar_t* keyPath : keys) {
-            HKEY key = nullptr;
-            if (RegOpenKeyExW(root, keyPath, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) continue;
-            wchar_t buffer[MAX_PATH]{};
-            DWORD bytes = sizeof(buffer);
-            DWORD type = 0;
-            const LSTATUS status = RegQueryValueExW(
-                key, nullptr, nullptr, &type, reinterpret_cast<BYTE*>(buffer), &bytes);
-            RegCloseKey(key);
-            if (status == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && readable(buffer)) {
-                cached = buffer;
-                return cached;
-            }
-        }
-    }
-    const wchar_t* candidates[] = {
-        L"C:\\Program Files\\Everything\\Everything.exe",
-        L"C:\\Program Files (x86)\\Everything\\Everything.exe",
-    };
-    for (const wchar_t* candidate : candidates) {
-        if (readable(candidate)) {
-            cached = candidate;
-            return cached;
-        }
-    }
-    return cached;
-}
-
-std::wstring everythingSearchText(const std::string& query, const std::string& serviceQuery,
-                                  const std::string& rest, bool bothNames) {
-    if (bothNames) return utf8ToWide(rest);
-    const bool drive = query.size() >= 3 &&
-        std::isalpha(static_cast<unsigned char>(query[0])) && query[1] == ':' &&
-        (query[2] == '\\' || query[2] == '/');
-    if (drive) return utf8ToWide(query);
-    if (query.size() >= 2 && query[0] == '\\' && query[1] == '\\') return utf8ToWide(query);
-    if (rest.empty()) return {};
-    // 启动器里的 c: 是内容搜索，Everything 认的是 content:
-    if (serviceQuery.rfind("c:", 0) == 0) return utf8ToWide("content:" + rest);
-    return utf8ToWide(serviceQuery);
-}
-
-bool openEverything(const std::wstring& search) {
-    const std::wstring exe = everythingExe();
-    if (exe.empty()) return false;
-    std::wstring sanitized;
-    sanitized.reserve(search.size());
-    for (wchar_t ch : search) {
-        if (ch == L'"' || ch == L'\r' || ch == L'\n') sanitized.push_back(L' ');
-        else sanitized.push_back(ch);
-    }
-    std::wstring params;
-    if (!sanitized.empty()) params = L"-search \"" + sanitized + L"\"";
-    SHELLEXECUTEINFOW info{};
-    info.cbSize = sizeof(info);
-    info.fMask = SEE_MASK_FLAG_NO_UI;
-    info.lpFile = exe.c_str();
-    info.lpParameters = params.empty() ? nullptr : params.c_str();
-    info.nShow = SW_SHOWNORMAL;
-    return ShellExecuteExW(&info) == TRUE;
-}
-
-void openPath(const std::string& path) {
-    if (startsWith(path, "cmd://")) {
-        const std::string id = tools3000::search::SystemCommandCatalog::extractCommandIdFromUri(path);
-        tools3000::search::SystemCommandCatalog::executeWhitelistedCommand(id, false);
-        return;
-    }
-    const std::wstring wide = utf8ToWide(path);
-    SHELLEXECUTEINFOW info{};
-    info.cbSize = sizeof(info);
-    info.fMask = SEE_MASK_FLAG_NO_UI;
-    info.lpFile = wide.c_str();
-    info.nShow = SW_SHOWNORMAL;
-    ShellExecuteExW(&info);
-}
-
-void runCommandLine(const std::wstring& command) {
-    if (command.empty()) return;
-    int argc = 0;
-    wchar_t** argv = CommandLineToArgvW(command.c_str(), &argc);
-    if (!argv || argc <= 0) {
-        openPath(wideToUtf8(command));
-        if (argv) LocalFree(argv);
-        return;
-    }
-    std::wstring params;
-    for (int i = 1; i < argc; ++i) {
-        if (!params.empty()) params.push_back(L' ');
-        if (wcschr(argv[i], L' ') != nullptr) {
-            params.push_back(L'"');
-            params += argv[i];
-            params.push_back(L'"');
-        } else {
-            params += argv[i];
-        }
-    }
-    SHELLEXECUTEINFOW info{};
-    info.cbSize = sizeof(info);
-    info.fMask = SEE_MASK_FLAG_NO_UI;
-    info.lpFile = argv[0];
-    info.lpParameters = params.empty() ? nullptr : params.c_str();
-    info.nShow = SW_SHOWNORMAL;
-    ShellExecuteExW(&info);
-    LocalFree(argv);
-}
-
-std::mutex& uninstallMutex() {
-    static std::mutex mutex;
-    return mutex;
-}
-
-std::unordered_map<std::wstring, std::wstring>& uninstallCommandMap() {
-    static std::unordered_map<std::wstring, std::wstring> commands;
-    return commands;
-}
-
-std::atomic<bool>& uninstallReady() {
-    static std::atomic<bool> ready{false};
-    return ready;
-}
-
-std::atomic<bool>& uninstallLoading() {
-    static std::atomic<bool> loading{false};
-    return loading;
-}
-
-void loadUninstallCommandsLocked() {
-    auto& commands = uninstallCommandMap();
-    if (uninstallReady().load(std::memory_order_acquire)) return;
-    auto scan = [&](HKEY root, const wchar_t* subkey) {
-        HKEY key = nullptr;
-        if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &key) != ERROR_SUCCESS) return;
-        DWORD index = 0;
-        wchar_t name[256];
-        for (;;) {
-            DWORD nameLen = static_cast<DWORD>(std::size(name));
-            const LSTATUS status = RegEnumKeyExW(
-                key, index++, name, &nameLen, nullptr, nullptr, nullptr, nullptr);
-            if (status != ERROR_SUCCESS) break;
-            HKEY item = nullptr;
-            if (RegOpenKeyExW(key, name, 0, KEY_READ, &item) != ERROR_SUCCESS) continue;
-            DWORD systemComponent = 0;
-            DWORD bytes = sizeof(systemComponent);
-            RegGetValueW(item, nullptr, L"SystemComponent", RRF_RT_REG_DWORD, nullptr, &systemComponent, &bytes);
-            wchar_t display[512]{};
-            bytes = sizeof(display);
-            const bool hasName = RegGetValueW(
-                item, nullptr, L"DisplayName", RRF_RT_REG_SZ, nullptr, display, &bytes) == ERROR_SUCCESS &&
-                display[0] != L'\0';
-            wchar_t command[1024]{};
-            bytes = sizeof(command);
-            const bool hasCommand = hasName && RegGetValueW(
-                item, nullptr, L"UninstallString", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
-                nullptr, command, &bytes) == ERROR_SUCCESS && command[0] != L'\0';
-            if (hasCommand && systemComponent != 1) {
-                wchar_t expanded[1024]{};
-                ExpandEnvironmentStringsW(command, expanded, static_cast<DWORD>(std::size(expanded)));
-                std::wstring keyName = lowerWide(display);
-                if (!keyName.empty() && commands.find(keyName) == commands.end()) {
-                    commands.emplace(std::move(keyName), expanded);
-                }
-            }
-            RegCloseKey(item);
-        }
-        RegCloseKey(key);
-    };
-    scan(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
-    scan(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
-    scan(HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
-    uninstallReady().store(true, std::memory_order_release);
-}
-
-void prefetchUninstallCommands() {
-    if (uninstallReady().load(std::memory_order_acquire)) return;
-    bool expected = false;
-    if (!uninstallLoading().compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
-    std::thread([]() {
-        std::lock_guard lock(uninstallMutex());
-        loadUninstallCommandsLocked();
-        uninstallLoading().store(false, std::memory_order_release);
-    }).detach();
-}
-
-bool uninstallDisplayMatches(const std::wstring& display, const std::wstring& app) {
-    if (display == app) return true;
-    if (app.size() < 2 || display.size() <= app.size()) return false;
-    if (display.compare(0, app.size(), app) != 0) return false;
-    const wchar_t sep = display[app.size()];
-    if (sep != L' ' && sep != L'(') return false;
-    bool versionHint = display.find(L"版本", app.size()) != std::wstring::npos;
-    for (size_t i = app.size(); i < display.size() && !versionHint; ++i) {
-        if (display[i] >= L'0' && display[i] <= L'9') versionHint = true;
-    }
-    return versionHint;
-}
-
-std::wstring findUninstallCommand(const std::wstring& appName) {
-    if (!uninstallReady().load(std::memory_order_acquire)) {
-        prefetchUninstallCommands();
-        return {};
-    }
-    const std::wstring key = lowerWide(appName);
-    if (key.size() < 2) return {};
-    std::lock_guard lock(uninstallMutex());
-    const auto& commands = uninstallCommandMap();
-    const auto exact = commands.find(key);
-    if (exact != commands.end()) return exact->second;
-
-    // 注册表 DisplayName 经常带版本号，例如「Notepad-- 版本 3.8.0」。
-    // 只接受应用名后面跟空格或括号、并且后面像版本号的项；多条同时命中则放弃，避免误卸。
-    const std::wstring* matched = nullptr;
-    for (const auto& [display, command] : commands) {
-        if (!uninstallDisplayMatches(display, key)) continue;
-        if (matched) return {};
-        matched = &command;
-    }
-    return matched ? *matched : std::wstring{};
 }
 
 HICON fallbackAppIcon() {
@@ -827,8 +465,7 @@ void NativeCommandWindow::show(bool clipboard) {
     m_pasteTarget = GetForegroundWindow();
     m_clipboard = clipboard;
     if (!clipboard) {
-        tools3000::search::InstalledAppIndex::instance().warmupAsync();
-        prefetchUninstallCommands();
+        m_launcher.warmup();
     }
     if (!m_classRegistered) {
         WNDCLASSEXW cls{};
@@ -907,49 +544,6 @@ void NativeCommandWindow::refresh() {
     m_selected = 0;
 
     std::vector<CommandRow> rows;
-    auto appendJsonRows = [&](const nlohmann::json& items, const std::string& fallbackAction, bool fileLocation) {
-        if (!items.is_array()) return;
-        for (const auto& item : items) {
-            if (!item.is_object() || rows.size() >= static_cast<size_t>(kMaxVisibleRows)) break;
-            // 启动器不展示 .url 网页文档链接（用户明确反馈是噪音），文件搜索仍可通过服务查到
-            const std::string pathLowerRaw = item.value("path", std::string{});
-            if (pathLowerRaw.size() >= 4 &&
-                (pathLowerRaw.ends_with(".url") || pathLowerRaw.ends_with(".URL"))) {
-                continue;
-            }
-            {
-                std::string nameLower = item.value("name", std::string{});
-                for (char& ch : nameLower) {
-                    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-                }
-                std::string queryLower = query;
-                for (char& ch : queryLower) {
-                    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-                }
-                if (tools3000::search::InstalledAppIndex::shouldHideAppFromLauncher(nameLower, queryLower)) {
-                    continue;
-                }
-            }
-            CommandRow row;
-            row.title = displayTitle(utf8ToWide(item.value("name", std::string{})));
-            if (row.title.empty()) continue;
-            row.iconPath = utf8ToWide(item.value("path", std::string{}));
-            row.path = item.value("path", std::string{});
-            row.action = item.value("linkAction", fallbackAction);
-            row.ruleId = item.value("linkRuleId", std::string{});
-            row.resultType = item.value("resultType", std::string{});
-            if (fileLocation) {
-                const std::wstring directory = utf8ToWide(item.value("directory", item.value("path", std::string{})));
-                row.subtitle = parentLeaf(directory.empty() ? row.iconPath : directory);
-                // shell:AppsFolder\{GUID}\... 条目的父级是裸 GUID，作为副标题很难看，直接隐藏
-                if (row.subtitle.size() >= 4 && row.subtitle.front() == L'{' &&
-                    row.subtitle.find(L'}') != std::wstring::npos) {
-                    row.subtitle.clear();
-                }
-            }
-            rows.push_back(std::move(row));
-        }
-    };
     if (m_clipboard) {
         const auto page = tools3000::clipboard::ClipboardManager::instance().queryItems(query, "all", 8, 0);
         if (page.is_object() && page.contains("items") && page["items"].is_array()) {
@@ -965,131 +559,31 @@ void NativeCommandWindow::refresh() {
                 rows.push_back(std::move(row));
             }
         }
-    } else if (query.empty()) {
-        const std::string category = launcherDefaultCategory();
-        if (category == "file") {
-            CommandRow hint;
-            hint.iconPath = everythingExe();
-            hint.action = hint.iconPath.empty() ? "noop" : "everything";
-            hint.title = chinese ? L"输入 file: 或路径，回车交给 Everything"
-                                 : L"Type file: or a path, then Enter for Everything";
-            rows.push_back(std::move(hint));
-        } else if (category == "bookmark") {
-            appendJsonRows(tools3000::search::BrowserBookmarkIndex::instance().searchLocalBookmarks(
-                "", 8, 0), "open", false);
-        } else {
-            const auto keys = tools3000::search::LauncherFrecencyStore::instance().topKeys(
-                static_cast<size_t>(kMaxVisibleRows));
-            const auto recent = tools3000::search::InstalledAppIndex::instance().appsForNormalizedKeys(keys);
-            const size_t before = rows.size();
-            appendJsonRows(recent, "open", false);
-            for (size_t i = before; i < rows.size(); ++i) {
-                rows[i].subtitle = chinese ? L"最近打开" : L"Recent";
-            }
-        }
     } else {
-        std::string fileRest;
-        std::string serviceQuery;
-        bool filesOnly = false;
-        bool bothNames = false;
-        const bool fileQuery = diskServiceQuery(query, serviceQuery, fileRest, filesOnly, bothNames);
-        (void)filesOnly;
-        std::string commandRest;
-        const bool commandQuery = takeColonPrefix(query, "cmd", commandRest);
-        const auto bookmarkParsed = tools3000::search::BrowserBookmarkIndex::parseBookmarkQuery(query);
-        const auto appParsed = tools3000::search::InstalledAppIndex::parseAppQuery(query);
-        if (fileQuery) {
+        const auto result = m_launcher.query(query, {}, static_cast<size_t>(kMaxVisibleRows));
+        if (result.routesToEverything) {
             m_fileRetryLeft = 0;
             if (m_hwnd) KillTimer(m_hwnd, kFileRetryTimer);
-            const std::wstring search = everythingSearchText(query, serviceQuery, fileRest, bothNames);
-            const std::wstring exe = everythingExe();
-            const bool installed = !exe.empty();
-            CommandRow hint;
-            hint.iconPath = exe;
-            hint.path = wideToUtf8(search);
-            hint.action = installed ? "everything" : "noop";
-            if (!installed) {
-                hint.title = chinese ? L"未找到 Everything" : L"Everything is not installed";
-            } else if (search.empty()) {
-                hint.title = chinese ? L"打开 Everything" : L"Open Everything";
-            } else {
-                hint.title = (chinese ? L"在 Everything 中搜索 " : L"Search in Everything: ") + search;
-            }
-            rows.push_back(std::move(hint));
-        } else if (commandQuery) {
-            appendJsonRows(tools3000::search::SystemCommandCatalog::searchCommandsToJson(
-                commandRest, 8, true, chinese), "open", false);
-        } else if (bookmarkParsed.isExplicitBookmarkQuery) {
-            appendJsonRows(tools3000::search::BrowserBookmarkIndex::instance().searchLocalBookmarks(
-                bookmarkParsed.cleanQuery, 8, 1), "open", false);
-        } else {
-            nlohmann::json shortcut;
-            const bool hasShortcut = !appParsed.isExplicitAppQuery &&
-                tools3000::search::tryBuildShortcutResults(query, chinese, shortcut) && shortcut.is_array();
-            if (hasShortcut) {
-                appendJsonRows(shortcut, "open", false);
-            } else if (launcherDefaultCategory() == "file" && !appParsed.isExplicitAppQuery) {
-                const std::wstring search = utf8ToWide(query);
-                const std::wstring exe = everythingExe();
-                CommandRow hint;
-                hint.iconPath = exe;
-                hint.path = query;
-                hint.action = exe.empty() ? "noop" : "everything";
-                hint.title = exe.empty()
-                    ? (chinese ? L"未找到 Everything" : L"Everything is not installed")
-                    : ((chinese ? L"在 Everything 中搜索 " : L"Search in Everything: ") + search);
-                rows.push_back(std::move(hint));
-            } else if (launcherDefaultCategory() == "bookmark" && !appParsed.isExplicitAppQuery) {
-                appendJsonRows(tools3000::search::BrowserBookmarkIndex::instance().searchLocalBookmarks(
-                    query, 8, 1), "open", false);
-            } else {
-                auto apps = tools3000::search::InstalledAppIndex::instance().searchLocalApps(
-                    appParsed.isExplicitAppQuery ? appParsed.cleanQuery : query, 24, false,
-                    launcherPinyinEnabled());
-                tools3000::search::LauncherFrecencyStore::instance().applyToResults(apps);
-                if (apps.is_array()) {
-                    std::sort(apps.begin(), apps.end(), [](const nlohmann::json& a, const nlohmann::json& b) {
-                        const bool exactA = a.value("exactAliasMatch", false);
-                        const bool exactB = b.value("exactAliasMatch", false);
-                        if (exactA != exactB) return exactA > exactB;
-                        const double boostA = (std::min)(40.0, a.value("frecencyScore", 0.0) / 200.0);
-                        const double boostB = (std::min)(40.0, b.value("frecencyScore", 0.0) / 200.0);
-                        return a.value("launcherScore", 0) + boostA > b.value("launcherScore", 0) + boostB;
-                    });
-                }
-                appendJsonRows(apps, "open", false);
-                if (launcherDefaultCategory() == "all" && !appParsed.isExplicitAppQuery) {
-                    appendJsonRows(tools3000::search::BrowserBookmarkIndex::instance().searchLocalBookmarks(
-                        query, 8, 1), "open", false);
-                }
-                std::string queryLower = query;
-                for (char& ch : queryLower) {
-                    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-                }
-                if (!rows.empty() &&
-                    tools3000::search::InstalledAppIndex::queryRequestsUninstall(queryLower)) {
-                    const std::wstring& appName = rows.front().title;
-                    const std::wstring appNameLower = lowerWide(appName);
-                    const bool alreadyUninstall = appNameLower.rfind(L"卸载", 0) == 0 ||
-                        appNameLower.rfind(L"uninstall", 0) == 0;
-                    const bool exactTitle = lowerWide(m_inputText) == appNameLower;
-                    const std::wstring command = (alreadyUninstall || !exactTitle)
-                        ? std::wstring{}
-                        : findUninstallCommand(appName);
-                    if (!command.empty() && rows.size() < static_cast<size_t>(kMaxVisibleRows)) {
-                        CommandRow uninstall;
-                        uninstall.title = (chinese ? L"卸载" : L"Uninstall ") + appName;
-                        uninstall.iconPath = rows.front().iconPath;
-                        uninstall.path = wideToUtf8(command);
-                        uninstall.action = "uninstall";
-                        uninstall.resultType = "app";
-                        rows.insert(rows.begin() + 1, std::move(uninstall));
-                    }
-                }
-            }
+        }
+        rows.reserve(result.rows.size());
+        for (const auto& source : result.rows) {
+            CommandRow row;
+            row.id = source.id;
+            row.title = utf8ToWide(source.title);
+            row.subtitle = utf8ToWide(source.subtitle);
+            row.iconPath = utf8ToWide(source.iconPath);
+            row.path = source.path;
+            row.action = source.action;
+            row.ruleId = source.ruleId;
+            row.resultType = source.resultType;
+            row.clipId = source.clipId;
+            rows.push_back(std::move(row));
         }
     }
 
+    if (rows.size() > static_cast<size_t>(kMaxVisibleRows)) {
+        rows.resize(static_cast<size_t>(kMaxVisibleRows));
+    }
     m_rows = std::move(rows);
     if (m_selected >= static_cast<int>(m_rows.size())) m_selected = 0;
     // 查询刷新后仍默认第一项；静止光标下的行不能立刻抢走选中。
@@ -1117,29 +611,18 @@ void NativeCommandWindow::moveSelection(int delta) {
 }
 
 void NativeCommandWindow::openLegacySearch() {
-    const std::wstring search = m_inputText;
-    if (!openEverything(search)) return;
-    hide();
+    const auto result = m_launcher.openEverything(wideToUtf8(m_inputText));
+    if (tools3000::search::shouldHideAfterLauncherActivation(result)) hide();
 }
 
 void NativeCommandWindow::activateIndex(int index) {
     if (index < 0 || index >= static_cast<int>(m_rows.size())) return;
     const CommandRow row = m_rows[static_cast<size_t>(index)];
     if (row.action == "noop") return;
-    if (!row.path.empty() && row.action != "everything" && row.action != "paste" &&
-        row.action != "uninstall") {
-        tools3000::search::LauncherFrecencyStore::instance().recordRun(row.path);
-    }
-    const HWND target = m_pasteTarget;
-    const bool oneShot = (GetKeyState(VK_MENU) & 0x8000) != 0;
-    hide();
-
-    if (row.action == "legacy" || row.action == "everything") {
-        tools3000::core::FeatureUsage::note("search.everything");
-        openEverything(utf8ToWide(row.path));
-        return;
-    }
     if (row.action == "paste") {
+        const HWND target = m_pasteTarget;
+        const bool oneShot = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        hide();
         if (target && IsWindow(target)) SetForegroundWindow(target);
         const bool ok = tools3000::clipboard::ClipboardManager::instance().activateItem(
             row.clipId, false, true, target);
@@ -1148,22 +631,14 @@ void NativeCommandWindow::activateIndex(int index) {
         }
         return;
     }
-    if (row.action == "uninstall") {
-        tools3000::core::FeatureUsage::note("search.uninstall");
-        runCommandLine(utf8ToWide(row.path));
+
+    if (row.action != "everything" && row.action != "legacy") {
+        hide();
+        (void)m_launcher.activate(row.id);
         return;
     }
-    tools3000::core::FeatureUsage::note("search.open");
-    if (row.resultType == "download" || row.action == "download") {
-        tools3000::search::addGhostDownload(row.path);
-        return;
-    }
-    if (row.action == "browser" || row.action == "search" || row.action == "app" ||
-        row.action == "copy" || row.action == "mail") {
-        tools3000::search::openLinkRule(row.path, row.action == "search" ? "browser" : row.action, row.ruleId);
-        return;
-    }
-    openPath(row.path);
+    const auto result = m_launcher.activate(row.id);
+    if (tools3000::search::shouldHideAfterLauncherActivation(result)) hide();
 }
 
 void NativeCommandWindow::activateSelection() {

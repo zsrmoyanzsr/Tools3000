@@ -1,10 +1,18 @@
 #include "search/InstalledAppIndex.h"
+#include "search/LauncherBackend.h"
+#include "search/BrowserBookmarkIndex.h"
+#include "search/LinkOpenRules.h"
 #include "search/SearchTextMatcher.h"
+#include "search/SearchQueryConfigUtils.h"
+#include "search/SystemCommandCatalog.h"
 
 #include "common/AtomicFile.h"
+#include "core/config/ConfigManager.h"
+#include "core/stats/FeatureUsage.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
+#include <shellapi.h>
 #include <knownfolders.h>
 #include <propidl.h>
 #include <shlobj.h>
@@ -17,7 +25,10 @@
 #include <cctype>
 #include <cwctype>
 #include <filesystem>
+#include <iterator>
+#include <limits>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace tools3000::search {
@@ -1674,7 +1685,7 @@ nlohmann::json InstalledAppIndex::searchEntriesToJson(
     if (trimmed.empty() && !allowEmptyQuery) {
         return out;
     }
-    const size_t safeLimit = (std::clamp<size_t>)(limit == 0 ? 30u : limit, 1u, 100u);
+    const size_t safeLimit = limit == 0 ? 30u : limit;
 
     if (trimmed.empty()) {
         std::vector<const InstalledAppEntry*> sorted;
@@ -2399,6 +2410,690 @@ nlohmann::json fuseSearchResults(
     }
 
     return merged;
+}
+
+namespace {
+
+namespace launcher_backend_detail {
+
+using tools3000::search::LauncherActivationResult;
+using tools3000::search::LauncherActivationStatus;
+using tools3000::search::LauncherDiskQuery;
+using tools3000::search::LauncherRow;
+
+std::wstring utf8ToWide(const std::string& text) {
+    return tools3000::core::WinUtils::utf8ToWstring(text);
+}
+
+std::string wideToUtf8(const std::wstring& text) {
+    return tools3000::core::WinUtils::wstringToUtf8(text);
+}
+
+std::string lowerAscii(std::string text) {
+    for (char& ch : text) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return text;
+}
+
+std::wstring lowerWide(std::wstring text) {
+    if (!text.empty()) CharLowerBuffW(text.data(), static_cast<DWORD>(text.size()));
+    return text;
+}
+
+bool preferChinese() {
+    const std::string lang = tools3000::core::ConfigManager::instance().get<std::string>(
+        "/general/language", "zh-CN");
+    return lang.empty() || (lang.size() >= 2 && (lang[0] == 'z' || lang[0] == 'Z'));
+}
+
+std::string launcherDefaultCategory() {
+    return tools3000::core::ConfigManager::instance().get<std::string>(
+        "/search/defaultCategory", "app");
+}
+
+bool launcherPinyinEnabled() {
+    return tools3000::search::resolveEffectivePinyinEnabled(
+        tools3000::core::ConfigManager::instance());
+}
+
+bool takeColonPrefix(const std::string& query, std::string_view keyword, std::string& rest) {
+    const size_t offset = tools3000::search::text_match::matchColonPrefixLength(query, keyword);
+    if (offset == 0) return false;
+    rest = query.substr(offset);
+    while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) rest.erase(rest.begin());
+    return true;
+}
+
+bool startsWith(const std::string& text, std::string_view prefix) {
+    return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
+}
+
+LauncherDiskQuery diskServiceQuery(const std::string& query) {
+    LauncherDiskQuery result;
+    std::string serviceQuery;
+    std::string rest;
+    bool filesOnly = false;
+    bool bothNames = false;
+
+    // c: is content search, but c:\ / c：\ is a drive path and must win first.
+    if (tools3000::search::text_match::isDriveLetterPathPrefix(query)) {
+        result.matched = true;
+        result.everythingQuery = query;
+        return result;
+    }
+    if (query.size() >= 2 && query[0] == '\\' && query[1] == '\\') {
+        result.matched = true;
+        result.everythingQuery = query;
+        return result;
+    }
+
+    struct Item { const char* key; const char* canonical; bool files; };
+    static constexpr Item kKeys[] = {
+        {"content", "content", false}, {"file", "file", true}, {"folder", "folder", false},
+        {"regex", "regex", false}, {"path", "path", false}, {"parent", "parent", false},
+        {"ext", "ext", false}, {"size", "size", false}, {"date", "date", false},
+        {"code", "code", false}, {"doc", "doc", false}, {"pic", "pic", false},
+        {"dir", "dir", false}, {"dm", "dm", false}, {"c", "c", false}
+    };
+    for (const auto& item : kKeys) {
+        if (!takeColonPrefix(query, item.key, rest)) continue;
+        filesOnly = item.files;
+        serviceQuery = std::string(item.canonical) + ":" + rest;
+        result.matched = true;
+        result.everythingQuery = rest.empty() ? std::string{}
+            : (serviceQuery.rfind("c:", 0) == 0 ? "content:" + rest : serviceQuery);
+        return result;
+    }
+    if (takeColonPrefix(query, "文件", rest)) {
+        filesOnly = true;
+        result.matched = true;
+        result.everythingQuery = rest.empty() ? std::string{} : "file:" + rest;
+        return result;
+    }
+    if (takeColonPrefix(query, "内容", rest) || takeColonPrefix(query, "文档内容", rest)) {
+        filesOnly = false;
+        result.matched = true;
+        result.everythingQuery = rest.empty() ? std::string{} : "content:" + rest;
+        return result;
+    }
+    if (takeColonPrefix(query, "文件夹", rest)) {
+        filesOnly = false;
+        result.matched = true;
+        result.everythingQuery = rest.empty() ? std::string{} : "folder:" + rest;
+        return result;
+    }
+    if (takeColonPrefix(query, "f", rest) &&
+        (rest.empty() || (rest[0] != '\\' && rest[0] != '/'))) {
+        filesOnly = false;
+        bothNames = true;
+        result.matched = true;
+        result.everythingQuery = rest;
+        return result;
+    }
+    (void)filesOnly;
+    (void)bothNames;
+    return result;
+}
+
+bool isFilesystemPath(const std::wstring& text) {
+    if (text.size() >= 3 && text[1] == L':' && (text[2] == L'\\' || text[2] == L'/')) return true;
+    return text.size() >= 2 && text[0] == L'\\' && text[1] == L'\\';
+}
+
+std::wstring leafName(std::wstring path) {
+    while (!path.empty() && (path.back() == L'\\' || path.back() == L'/')) path.pop_back();
+    const auto pos = path.find_last_of(L"\\/");
+    if (pos != std::wstring::npos) path.erase(0, pos + 1);
+    const auto dot = path.find_last_of(L'.');
+    if (dot != std::wstring::npos && dot > 0) path.erase(dot);
+    return path;
+}
+
+std::wstring parentLeaf(const std::wstring& path) {
+    std::wstring trimmed = path;
+    while (!trimmed.empty() && (trimmed.back() == L'\\' || trimmed.back() == L'/')) trimmed.pop_back();
+    const auto slash = trimmed.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return {};
+    trimmed.erase(slash);
+    while (!trimmed.empty() && (trimmed.back() == L'\\' || trimmed.back() == L'/')) trimmed.pop_back();
+    const auto parent = trimmed.find_last_of(L"\\/");
+    if (parent == std::wstring::npos) return trimmed.size() <= 3 ? std::wstring{} : trimmed;
+    return trimmed.substr(parent + 1);
+}
+
+std::wstring displayTitle(std::wstring name) {
+    if (name.find(L'\\') != std::wstring::npos || name.find(L'/') != std::wstring::npos ||
+        isFilesystemPath(name)) {
+        name = leafName(name);
+    }
+    return name;
+}
+
+std::wstring everythingExe() {
+    static std::wstring cached;
+    static bool resolved = false;
+    if (resolved) return cached;
+    resolved = true;
+    auto readable = [](const wchar_t* path) {
+        if (!path || !path[0]) return false;
+        const DWORD attrs = GetFileAttributesW(path);
+        return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    };
+    for (const HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+        for (const wchar_t* subKey : {L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Everything.exe",
+                                      L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Everything.exe"}) {
+            HKEY key = nullptr;
+            if (RegOpenKeyExW(root, subKey, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) continue;
+            wchar_t buffer[32768]{};
+            DWORD bytes = sizeof(buffer);
+            DWORD type = 0;
+            const LSTATUS status = RegQueryValueExW(
+                key, nullptr, nullptr, &type, reinterpret_cast<BYTE*>(buffer), &bytes);
+            RegCloseKey(key);
+            if (status == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && readable(buffer)) {
+                cached = buffer;
+                return cached;
+            }
+        }
+    }
+    const wchar_t* candidates[] = {
+        L"C:\\Program Files\\Everything\\Everything.exe",
+        L"C:\\Program Files (x86)\\Everything\\Everything.exe",
+    };
+    for (const wchar_t* candidate : candidates) {
+        if (readable(candidate)) {
+            cached = candidate;
+            return cached;
+        }
+    }
+    return cached;
+}
+
+bool openEverything(const std::wstring& search) {
+    const std::wstring exe = everythingExe();
+    if (exe.empty()) return false;
+    std::wstring sanitized;
+    sanitized.reserve(search.size());
+    for (wchar_t ch : search) {
+        if (ch == L'"' || ch == L'\r' || ch == L'\n') sanitized.push_back(L' ');
+        else sanitized.push_back(ch);
+    }
+    std::wstring params;
+    if (!sanitized.empty()) params = L"-search \"" + sanitized + L"\"";
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SEE_MASK_FLAG_NO_UI;
+    info.lpFile = exe.c_str();
+    info.lpParameters = params.empty() ? nullptr : params.c_str();
+    info.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&info) == TRUE;
+}
+
+bool openPath(const std::string& path) {
+    if (startsWith(path, "cmd://")) {
+        const std::string id = tools3000::search::SystemCommandCatalog::extractCommandIdFromUri(path);
+        return tools3000::search::SystemCommandCatalog::executeWhitelistedCommand(id, false);
+    }
+    const std::wstring wide = utf8ToWide(path);
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SEE_MASK_FLAG_NO_UI;
+    info.lpFile = wide.c_str();
+    info.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&info) == TRUE;
+}
+
+bool runCommandLine(const std::wstring& command) {
+    if (command.empty()) return false;
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(command.c_str(), &argc);
+    if (!argv || argc <= 0) {
+        const bool ok = openPath(wideToUtf8(command));
+        if (argv) LocalFree(argv);
+        return ok;
+    }
+    std::wstring params;
+    for (int i = 1; i < argc; ++i) {
+        if (!params.empty()) params.push_back(L' ');
+        if (wcschr(argv[i], L' ') != nullptr) {
+            params.push_back(L'"');
+            params += argv[i];
+            params.push_back(L'"');
+        } else {
+            params += argv[i];
+        }
+    }
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SEE_MASK_FLAG_NO_UI;
+    info.lpFile = argv[0];
+    info.lpParameters = params.empty() ? nullptr : params.c_str();
+    info.nShow = SW_SHOWNORMAL;
+    const bool ok = ShellExecuteExW(&info) == TRUE;
+    LocalFree(argv);
+    return ok;
+}
+
+std::mutex& uninstallMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::unordered_map<std::wstring, std::wstring>& uninstallCommandMap() {
+    static std::unordered_map<std::wstring, std::wstring> commands;
+    return commands;
+}
+
+std::atomic<bool>& uninstallReady() {
+    static std::atomic<bool> ready{false};
+    return ready;
+}
+
+std::atomic<bool>& uninstallLoading() {
+    static std::atomic<bool> loading{false};
+    return loading;
+}
+
+void loadUninstallCommandsLocked() {
+    auto scan = [](HKEY root, const wchar_t* path) {
+        HKEY key = nullptr;
+        if (RegOpenKeyExW(root, path, 0, KEY_READ, &key) != ERROR_SUCCESS) return;
+        for (DWORD index = 0;; ++index) {
+            wchar_t subKey[256]{};
+            DWORD subKeyLen = static_cast<DWORD>(std::size(subKey));
+            const LSTATUS itemStatus = RegEnumKeyExW(
+                key, index, subKey, &subKeyLen, nullptr, nullptr, nullptr, nullptr);
+            if (itemStatus == ERROR_NO_MORE_ITEMS) break;
+            if (itemStatus != ERROR_SUCCESS) continue;
+            HKEY item = nullptr;
+            if (RegOpenKeyExW(key, subKey, 0, KEY_READ, &item) != ERROR_SUCCESS) continue;
+            wchar_t display[512]{};
+            DWORD displayType = 0;
+            DWORD displayBytes = sizeof(display);
+            const bool hasDisplay = RegQueryValueExW(
+                item, L"DisplayName", nullptr, &displayType,
+                reinterpret_cast<BYTE*>(display), &displayBytes) == ERROR_SUCCESS &&
+                (displayType == REG_SZ || displayType == REG_EXPAND_SZ);
+            wchar_t command[2048]{};
+            DWORD commandType = 0;
+            DWORD commandBytes = sizeof(command);
+            const bool hasCommand = RegQueryValueExW(
+                item, L"UninstallString", nullptr, &commandType,
+                reinterpret_cast<BYTE*>(command), &commandBytes) == ERROR_SUCCESS &&
+                (commandType == REG_SZ || commandType == REG_EXPAND_SZ);
+            DWORD systemComponent = 0;
+            DWORD systemComponentBytes = sizeof(systemComponent);
+            RegQueryValueExW(item, L"SystemComponent", nullptr, nullptr,
+                             reinterpret_cast<BYTE*>(&systemComponent), &systemComponentBytes);
+            RegCloseKey(item);
+            if (!hasDisplay || !hasCommand || command[0] == L'\0' || systemComponent == 1) continue;
+            wchar_t expanded[2048]{};
+            ExpandEnvironmentStringsW(command, expanded, static_cast<DWORD>(std::size(expanded)));
+            std::wstring keyName = lowerWide(display);
+            if (!keyName.empty() && uninstallCommandMap().find(keyName) == uninstallCommandMap().end()) {
+                uninstallCommandMap().emplace(std::move(keyName), expanded);
+            }
+        }
+        RegCloseKey(key);
+    };
+    scan(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
+    scan(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
+    scan(HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
+    uninstallReady().store(true, std::memory_order_release);
+}
+
+void prefetchUninstallCommands() {
+    if (uninstallReady().load(std::memory_order_acquire)) return;
+    bool expected = false;
+    if (!uninstallLoading().compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
+    std::thread([]() {
+        std::lock_guard lock(uninstallMutex());
+        loadUninstallCommandsLocked();
+        uninstallLoading().store(false, std::memory_order_release);
+    }).detach();
+}
+
+bool uninstallDisplayMatches(const std::wstring& display, const std::wstring& app) {
+    if (display == app) return true;
+    if (app.size() < 2 || display.size() <= app.size()) return false;
+    if (display.compare(0, app.size(), app) != 0) return false;
+    const wchar_t sep = display[app.size()];
+    if (sep != L' ' && sep != L'(') return false;
+    bool versionHint = display.find(L"版本", app.size()) != std::wstring::npos;
+    for (size_t i = app.size(); i < display.size() && !versionHint; ++i) {
+        if (display[i] >= L'0' && display[i] <= L'9') versionHint = true;
+    }
+    return versionHint;
+}
+
+std::wstring findUninstallCommand(const std::wstring& appName) {
+    if (!uninstallReady().load(std::memory_order_acquire)) {
+        prefetchUninstallCommands();
+        return {};
+    }
+    const std::wstring key = lowerWide(appName);
+    if (key.size() < 2) return {};
+    std::lock_guard lock(uninstallMutex());
+    const auto& commands = uninstallCommandMap();
+    const auto exact = commands.find(key);
+    if (exact != commands.end()) return exact->second;
+    const std::wstring* matched = nullptr;
+    for (const auto& [display, command] : commands) {
+        if (!uninstallDisplayMatches(display, key)) continue;
+        if (matched) return {};
+        matched = &command;
+    }
+    return matched ? *matched : std::wstring{};
+}
+
+LauncherRow makeEverythingRow(std::string_view query, bool chinese, bool installed) {
+    LauncherRow row;
+    row.id = "everything";
+    row.iconPath = wideToUtf8(everythingExe());
+    row.path = std::string(query);
+    row.action = installed ? "everything" : "noop";
+    row.resultType = "everything";
+    row.title = !installed
+        ? (chinese ? "未找到 Everything" : "Everything is not installed")
+        : (query.empty()
+            ? (chinese ? "打开 Everything" : "Open Everything")
+            : std::string(chinese ? "在 Everything 中搜索 " : "Search in Everything: ") + std::string(query));
+    row.actionData = {{"query", row.path}, {"everythingAvailable", installed}};
+    return row;
+}
+
+}  // namespace launcher_backend_detail
+
+}  // namespace
+
+LauncherDiskQuery parseLauncherDiskQuery(std::string_view query) {
+    return launcher_backend_detail::diskServiceQuery(std::string(query));
+}
+
+std::vector<LauncherRow> launcherRowsFromJson(
+    const nlohmann::json& items,
+    std::string_view query,
+    std::string_view fallbackAction,
+    bool fileLocation,
+    std::size_t limit) {
+    std::vector<LauncherRow> rows;
+    if (!items.is_array()) return rows;
+    const std::string queryLower = launcher_backend_detail::lowerAscii(std::string(query));
+    for (const auto& item : items) {
+        if (limit != 0 && rows.size() >= limit) break;
+        if (!item.is_object()) continue;
+        const std::string path = item.value("path", std::string{});
+        const std::string pathLower = launcher_backend_detail::lowerAscii(path);
+        if (pathLower.ends_with(".url")) continue;
+        const std::string nameLower = launcher_backend_detail::lowerAscii(item.value("name", std::string{}));
+        if (tools3000::search::InstalledAppIndex::shouldHideAppFromLauncher(nameLower, queryLower)) continue;
+
+        LauncherRow row;
+        row.title = launcher_backend_detail::wideToUtf8(launcher_backend_detail::displayTitle(
+            launcher_backend_detail::utf8ToWide(item.value("name", std::string{}))));
+        if (row.title.empty()) continue;
+        row.iconPath = item.value("iconPath", path);
+        row.path = path;
+        row.action = item.value("linkAction", std::string(fallbackAction));
+        row.ruleId = item.value("linkRuleId", std::string{});
+        row.resultType = item.value("resultType", std::string{});
+        row.clipId = item.value("id", static_cast<std::uint64_t>(0));
+        row.actionData = item;
+        if (fileLocation) {
+            const std::wstring directory = launcher_backend_detail::utf8ToWide(
+                item.value("directory", path));
+            row.subtitle = launcher_backend_detail::wideToUtf8(launcher_backend_detail::parentLeaf(
+                directory.empty() ? launcher_backend_detail::utf8ToWide(row.iconPath) : directory));
+            if (row.subtitle.size() >= 4 && row.subtitle.front() == '{' &&
+                row.subtitle.find('}') != std::string::npos) {
+                row.subtitle.clear();
+            }
+        }
+        const std::string baseId = (row.resultType.empty() ? "row" : row.resultType) + ":" +
+            (row.path.empty() ? row.title : row.path);
+        row.id = baseId;
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+void appendLauncherRows(
+    std::vector<LauncherRow>& rows,
+    const nlohmann::json& items,
+    std::string_view query,
+    std::string_view fallbackAction,
+    bool fileLocation,
+    std::size_t limit) {
+    if (limit != 0 && rows.size() >= limit) return;
+    auto added = launcherRowsFromJson(items, query, fallbackAction, fileLocation, limit);
+    const size_t remaining = limit == 0
+        ? added.size()
+        : (std::min)(added.size(), limit - rows.size());
+    rows.reserve(rows.size() + remaining);
+    for (size_t i = 0; i < remaining; ++i) rows.push_back(std::move(added[i]));
+}
+
+void sortLauncherApps(nlohmann::json& apps) {
+    if (!apps.is_array()) return;
+    std::sort(apps.begin(), apps.end(), [](const nlohmann::json& a, const nlohmann::json& b) {
+        const bool exactA = a.value("exactAliasMatch", false);
+        const bool exactB = b.value("exactAliasMatch", false);
+        if (exactA != exactB) return exactA > exactB;
+        const double boostA = (std::min)(40.0, a.value("frecencyScore", 0.0) / 200.0);
+        const double boostB = (std::min)(40.0, b.value("frecencyScore", 0.0) / 200.0);
+        const double scoreA = a.value("launcherScore", 0) + boostA;
+        const double scoreB = b.value("launcherScore", 0) + boostB;
+        return scoreA > scoreB;
+    });
+}
+
+bool shouldHideAfterLauncherActivation(const LauncherActivationResult& result) noexcept {
+    if (result.status == LauncherActivationStatus::NoOp ||
+        result.status == LauncherActivationStatus::NotFound) {
+        return false;
+    }
+    if (result.action == "everything" || result.action == "legacy") {
+        return result.status == LauncherActivationStatus::Activated;
+    }
+    return result.shouldHide;
+}
+
+void LauncherBackend::warmup() {
+    InstalledAppIndex::instance().warmupAsync();
+    launcher_backend_detail::prefetchUninstallCommands();
+}
+
+LauncherQueryResult LauncherBackend::query(std::string_view rawQuery, std::string_view category, std::size_t limit) {
+    using namespace launcher_backend_detail;
+    LauncherQueryResult result;
+    result.category = category.empty() ? launcherDefaultCategory() : std::string(category);
+    result.everythingAvailable = !everythingExe().empty();
+    const std::string query(rawQuery);
+    const bool chinese = preferChinese();
+    const size_t sourceLimit = limit == 0 ? (std::numeric_limits<size_t>::max)() : (std::max)(limit, size_t{24});
+
+    auto append = [&](const nlohmann::json& items, std::string_view action, bool fileLocation) {
+        appendLauncherRows(result.rows, items, query, action, fileLocation, limit);
+    };
+    auto appendEverything = [&](std::string_view everythingQuery) {
+        result.routesToEverything = true;
+        result.rows.push_back(makeEverythingRow(everythingQuery, chinese, result.everythingAvailable));
+    };
+
+    if (query.empty()) {
+        if (result.category == "file") {
+            LauncherRow hint;
+            hint.id = "everything-help";
+            hint.iconPath = wideToUtf8(everythingExe());
+            hint.action = hint.iconPath.empty() ? "noop" : "everything";
+            hint.resultType = "everything";
+            hint.path.clear();
+            hint.title = chinese ? "输入 file: 或路径，回车交给 Everything"
+                                 : "Type file: or a path, then Enter for Everything";
+            hint.actionData = {{"query", ""}, {"everythingAvailable", result.everythingAvailable}};
+            result.rows.push_back(std::move(hint));
+        } else if (result.category == "bookmark") {
+            append(BrowserBookmarkIndex::instance().searchLocalBookmarks("", sourceLimit, 0),
+                   "open", false);
+        } else {
+            const auto keys = LauncherFrecencyStore::instance().topKeys(sourceLimit);
+            const auto recent = InstalledAppIndex::instance().appsForNormalizedKeys(keys);
+            const size_t before = result.rows.size();
+            append(recent, "open", false);
+            for (size_t i = before; i < result.rows.size(); ++i) {
+                result.rows[i].subtitle = chinese ? "最近打开" : "Recent";
+            }
+        }
+    } else {
+        const auto fileQuery = parseLauncherDiskQuery(query);
+        std::string commandRest;
+        const bool commandQuery = takeColonPrefix(query, "cmd", commandRest);
+        const auto bookmarkParsed = BrowserBookmarkIndex::parseBookmarkQuery(query);
+        const auto appParsed = InstalledAppIndex::parseAppQuery(query);
+        if (fileQuery.matched) {
+            appendEverything(fileQuery.everythingQuery);
+        } else if (commandQuery) {
+            append(SystemCommandCatalog::searchCommandsToJson(
+                commandRest, sourceLimit, true, chinese), "open", false);
+        } else if (bookmarkParsed.isExplicitBookmarkQuery) {
+            append(BrowserBookmarkIndex::instance().searchLocalBookmarks(
+                bookmarkParsed.cleanQuery, sourceLimit, 1), "open", false);
+        } else {
+            nlohmann::json shortcut;
+            const bool hasShortcut = !appParsed.isExplicitAppQuery &&
+                tryBuildShortcutResults(query, chinese, shortcut) && shortcut.is_array();
+            if (hasShortcut) {
+                append(shortcut, "open", false);
+            } else if (result.category == "file" && !appParsed.isExplicitAppQuery) {
+                appendEverything(query);
+            } else if (result.category == "bookmark" && !appParsed.isExplicitAppQuery) {
+                append(BrowserBookmarkIndex::instance().searchLocalBookmarks(
+                    query, sourceLimit, 1), "open", false);
+            } else {
+                auto apps = InstalledAppIndex::instance().searchLocalApps(
+                    appParsed.isExplicitAppQuery ? appParsed.cleanQuery : query,
+                    sourceLimit, false, launcherPinyinEnabled());
+                LauncherFrecencyStore::instance().applyToResults(apps);
+                sortLauncherApps(apps);
+                append(apps, "open", false);
+                if (result.category == "all" && !appParsed.isExplicitAppQuery) {
+                    append(BrowserBookmarkIndex::instance().searchLocalBookmarks(
+                        query, sourceLimit, 1), "open", false);
+                }
+                const std::string queryLower = lowerAscii(query);
+                if (!result.rows.empty() && InstalledAppIndex::queryRequestsUninstall(queryLower)) {
+                    const std::string appName = result.rows.front().title;
+                    const std::wstring appNameLower = lowerWide(utf8ToWide(appName));
+                    const bool alreadyUninstall = appNameLower.rfind(L"卸载", 0) == 0 ||
+                        appNameLower.rfind(L"uninstall", 0) == 0;
+                    const bool exactTitle = lowerWide(utf8ToWide(query)) == appNameLower;
+                    const std::wstring command = (alreadyUninstall || !exactTitle)
+                        ? std::wstring{}
+                        : findUninstallCommand(utf8ToWide(appName));
+                    if (!command.empty() && (limit == 0 || result.rows.size() < limit)) {
+                        LauncherRow uninstall;
+                        uninstall.id = "uninstall:" + result.rows.front().id;
+                        uninstall.title = (chinese ? "卸载" : "Uninstall ") + appName;
+                        uninstall.iconPath = result.rows.front().iconPath;
+                        uninstall.path = wideToUtf8(command);
+                        uninstall.action = "uninstall";
+                        uninstall.resultType = "app";
+                        uninstall.actionData = {{"command", uninstall.path}, {"appName", appName}};
+                        result.rows.insert(result.rows.begin() + 1, std::move(uninstall));
+                    }
+                }
+            }
+        }
+    }
+
+    // Defensive final cap: every source and the uninstall insertion must share
+    // one total budget, otherwise category=all could expose hidden selectable rows.
+    if (limit != 0 && result.rows.size() > limit) result.rows.resize(limit);
+
+    // Keep row ids unique even when app/bookmark sources return the same path.
+    std::unordered_map<std::string, size_t> seenIds;
+    for (auto& row : result.rows) {
+        const std::string base = row.id.empty() ? row.resultType + ":" + row.path : row.id;
+        const size_t occurrence = seenIds[base]++;
+        row.id = occurrence == 0 ? base : base + "#" + std::to_string(occurrence);
+    }
+    m_rows = result.rows;
+    return result;
+}
+
+LauncherActivationResult LauncherBackend::activate(std::string_view rowId) {
+    for (const auto& row : m_rows) {
+        if (row.id == rowId) return activate(row);
+    }
+    LauncherActivationResult result;
+    result.status = LauncherActivationStatus::NotFound;
+    result.message = "row not found";
+    return result;
+}
+
+LauncherActivationResult LauncherBackend::activate(const LauncherRow& row) {
+    using namespace launcher_backend_detail;
+    LauncherActivationResult result;
+    result.action = row.action;
+    if (row.action == "noop" || row.action.empty()) {
+        result.status = LauncherActivationStatus::NoOp;
+        return result;
+    }
+    if (row.action == "paste") {
+        result.status = LauncherActivationStatus::HostRequired;
+        result.shouldHide = true;
+        return result;
+    }
+    if (!row.path.empty() && row.action != "everything" && row.action != "legacy" &&
+        row.action != "uninstall") {
+        LauncherFrecencyStore::instance().recordRun(row.path);
+    }
+
+    if (row.action == "legacy" || row.action == "everything") {
+        tools3000::core::FeatureUsage::note("search.everything");
+        const bool ok = openEverything(utf8ToWide(row.path));
+        result.status = ok ? LauncherActivationStatus::Activated : LauncherActivationStatus::Failed;
+        result.shouldHide = ok;
+        if (!ok) result.message = "Everything could not be opened";
+        return result;
+    }
+    result.shouldHide = true;
+    if (row.action == "uninstall") {
+        tools3000::core::FeatureUsage::note("search.uninstall");
+        const bool ok = runCommandLine(utf8ToWide(row.path));
+        result.status = ok ? LauncherActivationStatus::Activated : LauncherActivationStatus::Failed;
+        return result;
+    }
+    tools3000::core::FeatureUsage::note("search.open");
+    if (row.resultType == "download" || row.action == "download") {
+        const auto outcome = addGhostDownload(row.path);
+        result.status = outcome.ok ? LauncherActivationStatus::Activated : LauncherActivationStatus::Failed;
+        result.message = outcome.message;
+        return result;
+    }
+    if (row.action == "browser" || row.action == "search" || row.action == "app" ||
+        row.action == "copy" || row.action == "mail") {
+        const auto outcome = openLinkRule(
+            row.path, row.action == "search" ? "browser" : row.action, row.ruleId);
+        result.status = outcome.ok ? LauncherActivationStatus::Activated : LauncherActivationStatus::Failed;
+        result.message = outcome.message;
+        return result;
+    }
+    const bool ok = openPath(row.path);
+    result.status = ok ? LauncherActivationStatus::Activated : LauncherActivationStatus::Failed;
+    return result;
+}
+
+LauncherActivationResult LauncherBackend::openEverything(std::string_view query) {
+    LauncherActivationResult result;
+    result.action = "everything";
+    const bool ok = launcher_backend_detail::openEverything(
+        launcher_backend_detail::utf8ToWide(std::string(query)));
+    result.status = ok ? LauncherActivationStatus::Activated : LauncherActivationStatus::Failed;
+    result.shouldHide = ok;
+    if (!ok) result.message = "Everything could not be opened";
+    return result;
 }
 
 }  // namespace tools3000::search

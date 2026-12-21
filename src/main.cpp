@@ -1487,7 +1487,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Search In Current Folder", e.enabled);
                 if (!e.enabled) {
                     tools3000::core::MainThreadDispatcher::instance().post([]() {
-                        tools3000::ui::SearchWindow::instance().hide();
+                        tools3000::ui::NativeCommandWindow::instance().hide();
                     });
                 }
             });
@@ -1511,7 +1511,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         tools3000::core::MessageBridge::instance().registerHostHandler(
             "search.hide", [](const nlohmann::json&) -> nlohmann::json {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::SearchWindow::instance().hide();
+                    tools3000::ui::NativeCommandWindow::instance().hide();
                 });
                 return {{"success", true}};
             });

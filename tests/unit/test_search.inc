@@ -4743,6 +4743,125 @@ TEST(ExternalApiPolicyTest, EnforcesReadOnlyActionsAndSensitiveCredentialBlockli
 }
 
 #include "search/BrowserBookmarkIndex.h"
+#include "search/LauncherBackend.h"
+
+TEST(LauncherBackendTest, ParsesEverythingPrefixesWithoutStealingDrivePaths) {
+    using tools3000::search::parseLauncherDiskQuery;
+
+    const auto drive = parseLauncherDiskQuery("D:\\repo\\Tools3000");
+    ASSERT_TRUE(drive.matched);
+    EXPECT_EQ(drive.everythingQuery, "D:\\repo\\Tools3000");
+
+    const auto fullwidthDrive = parseLauncherDiskQuery("c：\\Users\\Admin");
+    ASSERT_TRUE(fullwidthDrive.matched);
+    EXPECT_EQ(fullwidthDrive.everythingQuery, "c：\\Users\\Admin");
+
+    const auto content = parseLauncherDiskQuery("c:report");
+    ASSERT_TRUE(content.matched);
+    EXPECT_EQ(content.everythingQuery, "content:report");
+
+    const auto file = parseLauncherDiskQuery("file：report.pdf");
+    ASSERT_TRUE(file.matched);
+    EXPECT_EQ(file.everythingQuery, "file:report.pdf");
+
+    const auto bothNames = parseLauncherDiskQuery("f:report");
+    ASSERT_TRUE(bothNames.matched);
+    EXPECT_EQ(bothNames.everythingQuery, "report");
+    EXPECT_TRUE(parseLauncherDiskQuery("file:").everythingQuery.empty());
+    EXPECT_TRUE(parseLauncherDiskQuery("folder：").everythingQuery.empty());
+    EXPECT_FALSE(parseLauncherDiskQuery("f:\\report").matched);
+    EXPECT_FALSE(parseLauncherDiskQuery("notepad").matched);
+}
+
+TEST(LauncherBackendTest, BuildsCompleteRowsWithoutLegacyEightRowCap) {
+    using tools3000::search::appendLauncherRows;
+    using tools3000::search::launcherRowsFromJson;
+
+    nlohmann::json items = nlohmann::json::array();
+    for (int i = 0; i < 12; ++i) {
+        items.push_back({
+            {"name", "App " + std::to_string(i)},
+            {"path", "C:\\Apps\\App" + std::to_string(i) + ".exe"},
+            {"resultType", "app"}
+        });
+    }
+    items.push_back({{"name", "Web shortcut"}, {"path", "C:\\noise.URL"}, {"resultType", "file"}});
+
+    const auto all = launcherRowsFromJson(items, "", "open", false);
+    ASSERT_EQ(all.size(), 12u);
+    for (const auto& row : all) {
+        EXPECT_FALSE(row.id.empty());
+        EXPECT_FALSE(row.title.empty());
+        EXPECT_EQ(row.action, "open");
+    }
+    EXPECT_EQ(launcherRowsFromJson(items, "", "open", false, 8).size(), 8u);
+
+    nlohmann::json firstSource = nlohmann::json::array();
+    nlohmann::json secondSource = nlohmann::json::array();
+    for (int i = 0; i < 6; ++i) {
+        firstSource.push_back(items[static_cast<size_t>(i)]);
+        secondSource.push_back(items[static_cast<size_t>(i + 6)]);
+        secondSource.back()["resultType"] = "bookmark";
+    }
+    std::vector<tools3000::search::LauncherRow> merged;
+    appendLauncherRows(merged, firstSource, "", "open", false, 8);
+    ASSERT_EQ(merged.size(), 6u);
+    appendLauncherRows(merged, secondSource, "", "open", false, 8);
+    EXPECT_EQ(merged.size(), 8u);
+}
+
+TEST(LauncherBackendTest, CommandQueryReturnsMoreThanEightRowsAndRejectsUnknownId) {
+    tools3000::search::LauncherBackend backend;
+    const auto result = backend.query("cmd:", {}, 0);
+    EXPECT_GT(result.rows.size(), 8u);
+    EXPECT_LE(backend.query("cmd:", {}, 8).rows.size(), 8u);
+    for (const auto& row : result.rows) {
+        EXPECT_FALSE(row.id.empty());
+        EXPECT_EQ(row.resultType, "command");
+        EXPECT_EQ(row.action, "open");
+    }
+
+    const auto missing = backend.activate("missing-row");
+    EXPECT_EQ(missing.status, tools3000::search::LauncherActivationStatus::NotFound);
+    EXPECT_FALSE(missing.shouldHide);
+}
+
+TEST(LauncherBackendTest, MixedCategoryHonorsTotalLimit) {
+    tools3000::search::LauncherBackend backend;
+    const auto result = backend.query("a", "all", 8);
+    EXPECT_LE(result.rows.size(), 8u);
+}
+
+TEST(LauncherBackendTest, KeepsExactAliasAheadOfFrecencyAndEverythingFailureVisible) {
+    using tools3000::search::LauncherActivationResult;
+    using tools3000::search::LauncherActivationStatus;
+    using tools3000::search::shouldHideAfterLauncherActivation;
+    using tools3000::search::sortLauncherApps;
+
+    nlohmann::json apps = nlohmann::json::array({
+        {{"name", "Frequent"}, {"path", "frequent.exe"}, {"exactAliasMatch", false},
+         {"launcherScore", 900}, {"frecencyScore", 100000.0}},
+        {{"name", "Exact"}, {"path", "exact.exe"}, {"exactAliasMatch", true},
+         {"launcherScore", 800}, {"frecencyScore", 0.0}}
+    });
+    sortLauncherApps(apps);
+    EXPECT_EQ(apps[0].value("path", ""), "exact.exe");
+
+    LauncherActivationResult noop;
+    noop.status = LauncherActivationStatus::NoOp;
+    EXPECT_FALSE(shouldHideAfterLauncherActivation(noop));
+
+    LauncherActivationResult everythingFailed;
+    everythingFailed.status = LauncherActivationStatus::Failed;
+    everythingFailed.action = "everything";
+    everythingFailed.shouldHide = true;  // The action policy must override this unsafe hint.
+    EXPECT_FALSE(shouldHideAfterLauncherActivation(everythingFailed));
+
+    LauncherActivationResult activated;
+    activated.status = LauncherActivationStatus::Activated;
+    activated.shouldHide = true;
+    EXPECT_TRUE(shouldHideAfterLauncherActivation(activated));
+}
 
 TEST(BrowserBookmarkIndexTest, ParsesZeroConflictPrefixAndSearchesChromiumJson) {
     using tools3000::search::BrowserBookmarkIndex;
