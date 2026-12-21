@@ -76,6 +76,7 @@
 #include "core/events/MainThreadDispatcher.h"
 #ifdef TOOLS3000_ENABLE_GPUI
 #include "core/gpui/GpuiHostAdapter.h"
+#include "core/gpui/GpuiIconCache.h"
 #endif
 #include "core/stats/PerformanceMonitor.h"
 #include "core/update/UpdateChecker.h"
@@ -4225,11 +4226,18 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
 
 #ifdef TOOLS3000_ENABLE_GPUI
 static nlohmann::json gpuiLauncherRowJson(const tools3000::search::LauncherRow& row) {
+    static const auto iconCacheDir =
+        tools3000::core::WinUtils::getAppDataDirectory() / L"icon-cache";
+    const std::wstring iconPng = tools3000::core::gpui::ensureIconPng(
+        tools3000::core::WinUtils::utf8ToWstring(row.iconPath), iconCacheDir);
+    const std::string iconPath = iconPng.empty()
+        ? row.iconPath
+        : tools3000::core::WinUtils::wstringToUtf8(iconPng);
     return {
         {"id", row.id},
         {"title", row.title},
         {"subtitle", row.subtitle},
-        {"iconPath", row.iconPath},
+        {"iconPath", iconPath},
         {"path", row.path},
         {"action", row.action},
         {"ruleId", row.ruleId},
