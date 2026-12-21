@@ -82,6 +82,13 @@ std::vector<LauncherRow> launcherRowsFromJson(
     std::string_view fallbackAction,
     bool fileLocation,
     std::size_t limit = 0);
+void appendLauncherRows(
+    std::vector<LauncherRow>& rows,
+    const nlohmann::json& items,
+    std::string_view query,
+    std::string_view fallbackAction,
+    bool fileLocation,
+    std::size_t limit = 0);
 void sortLauncherApps(nlohmann::json& apps);
 bool shouldHideAfterLauncherActivation(const LauncherActivationResult& result) noexcept;
 

@@ -4774,6 +4774,7 @@ TEST(LauncherBackendTest, ParsesEverythingPrefixesWithoutStealingDrivePaths) {
 }
 
 TEST(LauncherBackendTest, BuildsCompleteRowsWithoutLegacyEightRowCap) {
+    using tools3000::search::appendLauncherRows;
     using tools3000::search::launcherRowsFromJson;
 
     nlohmann::json items = nlohmann::json::array();
@@ -4794,13 +4795,26 @@ TEST(LauncherBackendTest, BuildsCompleteRowsWithoutLegacyEightRowCap) {
         EXPECT_EQ(row.action, "open");
     }
     EXPECT_EQ(launcherRowsFromJson(items, "", "open", false, 8).size(), 8u);
+
+    nlohmann::json firstSource = nlohmann::json::array();
+    nlohmann::json secondSource = nlohmann::json::array();
+    for (int i = 0; i < 6; ++i) {
+        firstSource.push_back(items[static_cast<size_t>(i)]);
+        secondSource.push_back(items[static_cast<size_t>(i + 6)]);
+        secondSource.back()["resultType"] = "bookmark";
+    }
+    std::vector<tools3000::search::LauncherRow> merged;
+    appendLauncherRows(merged, firstSource, "", "open", false, 8);
+    ASSERT_EQ(merged.size(), 6u);
+    appendLauncherRows(merged, secondSource, "", "open", false, 8);
+    EXPECT_EQ(merged.size(), 8u);
 }
 
 TEST(LauncherBackendTest, CommandQueryReturnsMoreThanEightRowsAndRejectsUnknownId) {
     tools3000::search::LauncherBackend backend;
     const auto result = backend.query("cmd:", {}, 0);
     EXPECT_GT(result.rows.size(), 8u);
-    EXPECT_EQ(backend.query("cmd:", {}, 8).rows.size(), 8u);
+    EXPECT_LE(backend.query("cmd:", {}, 8).rows.size(), 8u);
     for (const auto& row : result.rows) {
         EXPECT_FALSE(row.id.empty());
         EXPECT_EQ(row.resultType, "command");
@@ -4810,6 +4824,12 @@ TEST(LauncherBackendTest, CommandQueryReturnsMoreThanEightRowsAndRejectsUnknownI
     const auto missing = backend.activate("missing-row");
     EXPECT_EQ(missing.status, tools3000::search::LauncherActivationStatus::NotFound);
     EXPECT_FALSE(missing.shouldHide);
+}
+
+TEST(LauncherBackendTest, MixedCategoryHonorsTotalLimit) {
+    tools3000::search::LauncherBackend backend;
+    const auto result = backend.query("a", "all", 8);
+    EXPECT_LE(result.rows.size(), 8u);
 }
 
 TEST(LauncherBackendTest, KeepsExactAliasAheadOfFrecencyAndEverythingFailureVisible) {

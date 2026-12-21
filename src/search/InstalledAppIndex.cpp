@@ -2858,6 +2858,22 @@ std::vector<LauncherRow> launcherRowsFromJson(
     return rows;
 }
 
+void appendLauncherRows(
+    std::vector<LauncherRow>& rows,
+    const nlohmann::json& items,
+    std::string_view query,
+    std::string_view fallbackAction,
+    bool fileLocation,
+    std::size_t limit) {
+    if (limit != 0 && rows.size() >= limit) return;
+    auto added = launcherRowsFromJson(items, query, fallbackAction, fileLocation, limit);
+    const size_t remaining = limit == 0
+        ? added.size()
+        : (std::min)(added.size(), limit - rows.size());
+    rows.reserve(rows.size() + remaining);
+    for (size_t i = 0; i < remaining; ++i) rows.push_back(std::move(added[i]));
+}
+
 void sortLauncherApps(nlohmann::json& apps) {
     if (!apps.is_array()) return;
     std::sort(apps.begin(), apps.end(), [](const nlohmann::json& a, const nlohmann::json& b) {
@@ -2898,8 +2914,7 @@ LauncherQueryResult LauncherBackend::query(std::string_view rawQuery, std::strin
     const size_t sourceLimit = limit == 0 ? (std::numeric_limits<size_t>::max)() : (std::max)(limit, size_t{24});
 
     auto append = [&](const nlohmann::json& items, std::string_view action, bool fileLocation) {
-        auto added = launcherRowsFromJson(items, query, action, fileLocation, limit);
-        for (auto& row : added) result.rows.push_back(std::move(row));
+        appendLauncherRows(result.rows, items, query, action, fileLocation, limit);
     };
     auto appendEverything = [&](std::string_view everythingQuery) {
         result.routesToEverything = true;
@@ -2991,6 +3006,10 @@ LauncherQueryResult LauncherBackend::query(std::string_view rawQuery, std::strin
             }
         }
     }
+
+    // Defensive final cap: every source and the uninstall insertion must share
+    // one total budget, otherwise category=all could expose hidden selectable rows.
+    if (limit != 0 && result.rows.size() > limit) result.rows.resize(limit);
 
     // Keep row ids unique even when app/bookmark sources return the same path.
     std::unordered_map<std::string, size_t> seenIds;

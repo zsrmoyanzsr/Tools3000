@@ -581,6 +581,9 @@ void NativeCommandWindow::refresh() {
         }
     }
 
+    if (rows.size() > static_cast<size_t>(kMaxVisibleRows)) {
+        rows.resize(static_cast<size_t>(kMaxVisibleRows));
+    }
     m_rows = std::move(rows);
     if (m_selected >= static_cast<int>(m_rows.size())) m_selected = 0;
     // 查询刷新后仍默认第一项；静止光标下的行不能立刻抢走选中。
