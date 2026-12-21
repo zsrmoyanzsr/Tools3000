@@ -97,8 +97,9 @@ impl Element for HotkeyInput {
                     .on_scroll(move |event: &gpui::ScrollEvent, _, cx| {
                         if let Some(view) = scroll_view.upgrade() {
                             let delta = match event.delta {
-                                gpui::ScrollDelta::Pixels(delta) => delta.x,
-                                gpui::ScrollDelta::Lines(delta) => px(delta.x * 24.0),
+                                // Positive GPUI deltas mean wheel-up/left; input_scroll grows to the right.
+                                gpui::ScrollDelta::Pixels(delta) => -delta.x,
+                                gpui::ScrollDelta::Lines(delta) => -px(delta.x * 24.0),
                             };
                             if delta != px(0.0) {
                                 cx.stop_propagation();

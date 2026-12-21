@@ -453,7 +453,7 @@ fn initial_launcher_bounds() -> Bounds<Pixels> {
 }
 
 #[cfg(windows)]
-fn resize_launcher_window(window: &mut Window, height: f32) {
+fn resize_launcher_window(window: &mut Window, height: f32, cx: &mut App) {
     use windows_sys::Win32::{
         Foundation::HWND,
         UI::{
@@ -482,10 +482,15 @@ fn resize_launcher_window(window: &mut Window, height: f32) {
             SWP_NOACTIVATE | SWP_NOZORDER,
         );
     }
+    // `SetWindowPos` runs while the App is already borrowed inside a window
+    // update, so GPUI's resize callback cannot re-enter `App` to refresh the
+    // viewport. Sync it explicitly; otherwise the root keeps laying out at the
+    // previous height and clips the newly revealed result rows.
+    window.bounds_changed(cx);
 }
 
 #[cfg(not(windows))]
-fn resize_launcher_window(window: &mut Window, height: f32) {
+fn resize_launcher_window(window: &mut Window, height: f32, _cx: &mut App) {
     window.resize(size(px(geometry::LAUNCHER_WIDTH), px(height)));
 }
 
@@ -576,14 +581,14 @@ impl Launcher {
         self.shown_at = Instant::now();
         self.hide_on_blur = true;
         self.reset_hover_gate();
-        self.sync_window_height(window);
+        self.sync_window_height(window, cx);
         show_window(window);
         window.focus(&self.focus_handle, cx);
-        window.defer(cx, |window, _| {
+        window.defer(cx, |window, cx| {
             // Re-apply geometry before the next paint in case activation consumed
             // GPUI's stored initial placement.
             let height = f32::from(window.window_bounds().get_bounds().size.height);
-            resize_launcher_window(window, height);
+            resize_launcher_window(window, height, cx);
         });
         if let Some(window_handle) = LAUNCHER_WINDOW.with(|slot| *slot.borrow()) {
             cx.spawn(async move |_, cx| {
@@ -597,6 +602,7 @@ impl Launcher {
                         resize_launcher_window(
                             window,
                             launcher_height(view.query_state.list().rows().len()),
+                            cx,
                         );
                         cx.notify();
                     }
@@ -682,7 +688,7 @@ impl Launcher {
         }
     }
 
-    fn sync_window_height(&mut self, window: &mut Window) {
+    fn sync_window_height(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = if self.query_status.is_error() {
             0
         } else {
@@ -690,7 +696,7 @@ impl Launcher {
         };
         let visible_rows = rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
         self.query_state.list_mut().set_visible_rows(visible_rows);
-        resize_launcher_window(window, launcher_height(rows));
+        resize_launcher_window(window, launcher_height(rows), cx);
     }
 
     fn load_settings(&mut self, cx: &mut Context<Self>) {
@@ -804,7 +810,7 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) {
         self.query_status = LauncherQueryStatus::Error(error);
-        self.sync_window_height(window);
+        self.sync_window_height(window, cx);
         self.reset_hover_gate();
         cx.notify();
     }
@@ -817,7 +823,7 @@ impl Launcher {
     ) {
         self.query_state.apply_result(result);
         self.query_status = LauncherQueryStatus::Ready;
-        self.sync_window_height(window);
+        self.sync_window_height(window, cx);
         self.reset_hover_gate();
         cx.notify();
     }
@@ -892,7 +898,9 @@ impl Launcher {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let lines = match event.delta {
+        // GPUI reports positive deltas when the wheel is rolled up. This list
+        // uses positive step counts for moving toward later rows, so flip it.
+        let lines = -match event.delta {
             ScrollDelta::Lines(lines) => lines.y,
             ScrollDelta::Pixels(pixels) => pixels.y / px(geometry::LAUNCHER_ROW_HEIGHT),
         };
@@ -1507,7 +1515,7 @@ impl Render for Launcher {
                                     .on_click(cx.listener(|view, _, window, cx| {
                                         window.focus(&view.focus_handle, cx);
                                         view.start_query(cx);
-                                        view.sync_window_height(window);
+                                        view.sync_window_height(window, cx);
                                     }))
                                     .child("重试"),
                             ),

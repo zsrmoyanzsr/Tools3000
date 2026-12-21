@@ -539,6 +539,7 @@ impl ClipboardWindow {
                         view.monitor,
                         view.settings.width,
                         view.settings.height,
+                        cx,
                     );
                     view.window_rect = view
                         .monitor
@@ -583,6 +584,7 @@ impl ClipboardWindow {
                 self.monitor,
                 self.settings.width,
                 self.settings.height,
+                cx,
             );
             self.window_rect = self
                 .monitor
@@ -1073,7 +1075,8 @@ impl ClipboardWindow {
             ScrollDelta::Pixels(delta) => delta.y.as_f32(),
             ScrollDelta::Lines(delta) => delta.y * layout::CLIPBOARD_ROW_HEIGHT * 3.0,
         };
-        self.list_scroll_pixels += delta;
+        // Positive GPUI deltas mean wheel-up; scroll offsets grow downward.
+        self.list_scroll_pixels -= delta;
         self.sync_list_scroll(now_ms());
         self.reset_hover_gate();
         cx.notify();
@@ -1741,7 +1744,7 @@ impl ClipboardWindow {
                     .child("粘贴")
                     .child(keycap("⇧↵"))
                     .child("纯文本")
-                    .child(keycap("^P"))
+                    .child(keycap("Ctrl+P"))
                     .child("钉住")
                     .child(keycap("Del"))
                     .child("删除")
@@ -1922,12 +1925,12 @@ impl ClipboardWindow {
                 icons::TEXT,
                 "⇧↵",
             ),
-            (ClipboardAction::Copy, "复制", icons::COPY, "^C"),
+            (ClipboardAction::Copy, "复制", icons::COPY, "Ctrl+C"),
             (
                 ClipboardAction::TogglePin,
                 if pinned { "取消钉住" } else { "钉住" },
                 icons::PIN,
-                "^P",
+                "Ctrl+P",
             ),
             (
                 ClipboardAction::OpenLocation,
@@ -2662,6 +2665,7 @@ fn show_clipboard_window(bridge: Bridge, cx: &mut AsyncApp) {
                         view.monitor,
                         view.settings.width,
                         view.settings.height,
+                        cx,
                     );
                 }
                 view.shown_at = Instant::now();
@@ -2722,6 +2726,7 @@ fn ensure_clipboard_window(bridge: Bridge, cx: &mut AsyncApp) {
                         monitor,
                         view.settings.width,
                         view.settings.height,
+                        cx,
                     );
                     window.on_window_should_close(cx, move |window, cx| {
                         window_shell::hide_window(window);
@@ -2873,7 +2878,7 @@ fn update_preview_window_now(
                     preview.show_generation = preview.show_generation.wrapping_add(1);
                 }
                 preview.visible = true;
-                position_preview_window(window, placement.rect, scale);
+                position_preview_window(window, placement.rect, scale, cx);
                 cx.notify();
             })
             .is_err()
@@ -2925,7 +2930,7 @@ fn update_preview_window_now(
                         .update(cx, |preview, window, cx| {
                             preview.visible = true;
                             preview.show_generation = preview.show_generation.wrapping_add(1);
-                            position_preview_window(window, placement.rect, scale);
+                            position_preview_window(window, placement.rect, scale, cx);
                             cx.notify();
                         })
                         .is_err()
@@ -2992,7 +2997,13 @@ fn physical_bounds(rect: Rect, scale: f64) -> Bounds<Pixels> {
 }
 
 #[cfg(windows)]
-fn position_main_window(window: &Window, monitor: MonitorSnapshot, width: f64, height: f64) {
+fn position_main_window(
+    window: &mut Window,
+    monitor: MonitorSnapshot,
+    width: f64,
+    height: f64,
+    cx: &mut App,
+) {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE};
     let Some(hwnd) = window_shell::window_hwnd(window) else {
@@ -3010,10 +3021,20 @@ fn position_main_window(window: &Window, monitor: MonitorSnapshot, width: f64, h
             SWP_NOACTIVATE,
         );
     }
+    // Resizing through raw Win32 inside a window update prevents GPUI's
+    // resize callback from re-entering App; refresh the viewport ourselves.
+    window.bounds_changed(cx);
 }
 
 #[cfg(not(windows))]
-fn position_main_window(_window: &Window, _monitor: MonitorSnapshot, _width: f64, _height: f64) {}
+fn position_main_window(
+    _window: &mut Window,
+    _monitor: MonitorSnapshot,
+    _width: f64,
+    _height: f64,
+    _cx: &mut App,
+) {
+}
 
 #[cfg(windows)]
 fn configure_main_window(window: &Window) {
@@ -3037,12 +3058,11 @@ fn configure_main_window(window: &Window) {
 fn configure_main_window(_window: &Window) {}
 
 #[cfg(windows)]
-fn position_preview_window(window: &Window, rect: Rect, scale: f64) {
+fn position_preview_window(window: &mut Window, rect: Rect, scale: f64, cx: &mut App) {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
         SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_EX_TRANSPARENT,
     };
     let Some(hwnd) = window_shell::window_hwnd(window) else {
         return;
@@ -3052,11 +3072,7 @@ fn position_preview_window(window: &Window, rect: Rect, scale: f64) {
         SetWindowLongPtrW(
             hwnd as _,
             GWL_EXSTYLE,
-            style
-                | WS_EX_NOACTIVATE as isize
-                | WS_EX_TRANSPARENT as isize
-                | WS_EX_TOOLWINDOW as isize
-                | WS_EX_TOPMOST as isize,
+            style | WS_EX_NOACTIVATE as isize | WS_EX_TOOLWINDOW as isize | WS_EX_TOPMOST as isize,
         );
         SetWindowPos(
             hwnd as HWND,
@@ -3068,10 +3084,14 @@ fn position_preview_window(window: &Window, rect: Rect, scale: f64) {
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
+    // The preview is created hidden and positioned with raw Win32 from inside
+    // a window update; sync GPUI's viewport so the layout matches the resized
+    // client area instead of the creation-time default.
+    window.bounds_changed(cx);
 }
 
 #[cfg(not(windows))]
-fn position_preview_window(_window: &Window, _rect: Rect, _scale: f64) {}
+fn position_preview_window(_window: &mut Window, _rect: Rect, _scale: f64, _cx: &mut App) {}
 
 #[cfg(windows)]
 fn drag_threshold_pixels() -> f32 {
@@ -3480,7 +3500,9 @@ struct ParsedHexColor {
 
 impl ParsedHexColor {
     fn to_rgba(self) -> gpui::Rgba {
-        rgba((self.rgb.to_rgb_u32() & 0x00FF_FFFF) | (u32::from(self.alpha) << 24))
+        // gpui::rgba expects 0xRRGGBBAA, while the parsed token stores the
+        // alpha separately (and CSS hex uses 0xRRGGBBAA for eight digits).
+        rgba(((self.rgb.to_rgb_u32() & 0x00FF_FFFF) << 8) | u32::from(self.alpha))
     }
 }
 
@@ -3934,20 +3956,18 @@ mod tests {
 
     #[test]
     fn hex_color_parser_supports_rgb_and_argb_without_panicking() {
-        assert_eq!(
-            parse_hex_color(" #f0a "),
-            Some(ParsedHexColor {
-                rgb: ColorToken::new(255, 0, 170),
-                alpha: 255
-            })
-        );
-        assert_eq!(
-            parse_hex_color("#80112233"),
-            Some(ParsedHexColor {
-                rgb: ColorToken::new(17, 34, 51),
-                alpha: 128
-            })
-        );
+        let short = parse_hex_color(" #f0a ").unwrap();
+        assert_eq!(short.rgb, ColorToken::new(255, 0, 170));
+        assert_eq!(short.alpha, 255);
+        assert_eq!(short.to_rgba(), rgba(0xFF00AAFF));
+
+        let alpha = parse_hex_color("#80112233").unwrap();
+        assert_eq!(alpha.rgb, ColorToken::new(17, 34, 51));
+        assert_eq!(alpha.alpha, 128);
+        assert_eq!(alpha.to_rgba(), rgba(0x11223380));
+
+        let green = parse_hex_color("#10B981").unwrap();
+        assert_eq!(green.to_rgba(), rgba(0x10B981FF));
         for invalid in ["", "#12", "#1234", "#12345", "#gg0000", "你好", "#1234567"] {
             assert_eq!(parse_hex_color(invalid), None, "{invalid}");
         }

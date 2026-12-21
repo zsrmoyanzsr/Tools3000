@@ -160,6 +160,46 @@ pub(crate) fn apply_window_geometry(window: &Window, _saved: Option<WindowGeomet
 #[cfg(not(windows))]
 pub(crate) fn apply_hwnd_geometry(_hwnd: Option<isize>, _saved: Option<WindowGeometry>) {}
 
+/// Force a dark native caption bar on the frameless-dark settings window even
+/// when Windows itself is using the light app theme.
+#[cfg(windows)]
+pub(crate) fn force_dark_titlebar(hwnd: Option<isize>) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            attribute: u32,
+            value: *const core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    let Some(hwnd) = hwnd else {
+        return;
+    };
+    let enabled: i32 = 1;
+    unsafe {
+        let result = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &enabled as *const i32 as *const core::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+        if result != 0 {
+            // Windows 10 1809-1909 used attribute 19 before it became 20.
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                19,
+                &enabled as *const i32 as *const core::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn force_dark_titlebar(_hwnd: Option<isize>) {}
+
 /// Captures outer window bounds in physical pixels. Hidden/minimized windows
 /// are never persisted, and the caller decides when to deduplicate requests.
 #[cfg(windows)]

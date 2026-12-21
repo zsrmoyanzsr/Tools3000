@@ -66,6 +66,22 @@ inline bool isUnresolvableShellPath(const std::wstring& sourcePath) {
     return lowered.find(L"://") != std::wstring::npos;
 }
 
+inline constexpr wchar_t kAppsFolderPrefix[] = L"shell:AppsFolder\\";
+
+inline bool appsFolderAppId(const std::wstring& sourcePath, std::wstring& appId) {
+    const std::wstring prefix(kAppsFolderPrefix);
+    if (sourcePath.size() <= prefix.size()) return false;
+    if (lowercaseInvariant(sourcePath.substr(0, prefix.size())) !=
+        lowercaseInvariant(prefix)) {
+        return false;
+    }
+    appId = sourcePath.substr(prefix.size());
+    while (!appId.empty() && (appId.back() == L' ' || appId.back() == L'\t')) {
+        appId.pop_back();
+    }
+    return !appId.empty();
+}
+
 inline void hashInPlace(std::wstring& key) {
     std::uint64_t first = 1469598103934665603ULL;
     std::uint64_t second = 1099511628211ULL;
@@ -112,6 +128,9 @@ inline std::wstring cacheStem(const std::wstring& sourcePath) {
                 static_cast<std::uint64_t>(data.nFileSizeLow)));
         }
     }
+    // Bump when icon extraction changes so stale placeholder PNGs are not
+    // reused from an older cache.
+    key.append(L"|v2");
     hashInPlace(key);
     return key;
 }
@@ -137,16 +156,6 @@ inline HICON shellIconForPath(const std::wstring& sourcePath) {
     return nullptr;
 }
 
-inline HICON stockApplicationIcon() {
-    SHSTOCKICONINFO info{};
-    info.cbSize = sizeof(info);
-    if (SUCCEEDED(SHGetStockIconInfo(
-            SIID_APPLICATION, SHGSI_ICON | SHGSI_LARGEICON, &info))) {
-        return info.hIcon;
-    }
-    return nullptr;
-}
-
 inline HBITMAP shellImageForPath(const std::wstring& sourcePath) {
     if (isUnresolvableShellPath(sourcePath)) return nullptr;
     HRESULT initialization = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -162,6 +171,73 @@ inline HBITMAP shellImageForPath(const std::wstring& sourcePath) {
     }
     if (item) item->Release();
     if (factory) factory->Release();
+    if (shouldUninitialize) CoUninitialize();
+    return bitmap;
+}
+
+inline HBITMAP appsFolderImageForPath(const std::wstring& sourcePath) {
+    std::wstring appId;
+    if (!appsFolderAppId(sourcePath, appId)) return nullptr;
+
+    static constexpr GUID kFolderIdAppsFolder = {
+        0x1e87508d, 0x89c2, 0x42f0, {0x8a, 0x7e, 0x64, 0x5a, 0x0f, 0x50, 0xca, 0x58}
+    };
+    static constexpr GUID kBhidEnumItems = {
+        0x94f60519, 0x2850, 0x4924, {0xaa, 0x5a, 0xd1, 0x5e, 0x84, 0x86, 0x80, 0x39}
+    };
+    const HRESULT initialization = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool shouldUninitialize = SUCCEEDED(initialization);
+    HBITMAP bitmap = nullptr;
+    IShellItem* appsFolder = nullptr;
+    IEnumShellItems* enumItems = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderItem(
+            kFolderIdAppsFolder,
+            KF_FLAG_DONT_VERIFY,
+            nullptr,
+            IID_PPV_ARGS(&appsFolder))) &&
+        appsFolder &&
+        SUCCEEDED(appsFolder->BindToHandler(
+            nullptr,
+            kBhidEnumItems,
+            IID_PPV_ARGS(&enumItems))) &&
+        enumItems) {
+        const std::wstring wanted = lowercaseInvariant(appId);
+        IShellItem* item = nullptr;
+        ULONG fetched = 0;
+        while (enumItems->Next(1, &item, &fetched) == S_OK && item != nullptr) {
+            PWSTR parsing = nullptr;
+            bool matched = false;
+            if (SUCCEEDED(item->GetDisplayName(
+                    SIGDN_DESKTOPABSOLUTEPARSING, &parsing)) &&
+                parsing) {
+                const std::wstring candidate = lowercaseInvariant(parsing);
+                CoTaskMemFree(parsing);
+                matched = candidate == wanted ||
+                    (candidate.size() > wanted.size() &&
+                     candidate[candidate.size() - wanted.size() - 1] == L'\\' &&
+                     candidate.compare(
+                         candidate.size() - wanted.size(),
+                         wanted.size(),
+                         wanted) == 0);
+            }
+            if (matched) {
+                IShellItemImageFactory* factory = nullptr;
+                if (SUCCEEDED(item->QueryInterface(IID_PPV_ARGS(&factory))) &&
+                    factory) {
+                    const SIZE size{kIconSize, kIconSize};
+                    factory->GetImage(
+                        size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &bitmap);
+                    factory->Release();
+                }
+                item->Release();
+                break;
+            }
+            item->Release();
+            item = nullptr;
+        }
+    }
+    if (enumItems) enumItems->Release();
+    if (appsFolder) appsFolder->Release();
     if (shouldUninitialize) CoUninitialize();
     return bitmap;
 }
@@ -349,10 +425,22 @@ inline std::wstring ensureIconPng(
             return destination.wstring();
         }
 
-        HICON icon = icon_cache_detail::shellIconForPath(sourcePath);
+        HICON icon = nullptr;
         HBITMAP bitmap = nullptr;
-        if (!icon) bitmap = icon_cache_detail::shellImageForPath(sourcePath);
-        if (!icon && !bitmap) icon = icon_cache_detail::stockApplicationIcon();
+        std::wstring appsFolderId;
+        const bool isAppsFolder =
+            icon_cache_detail::appsFolderAppId(sourcePath, appsFolderId);
+        if (!isAppsFolder && icon_cache_detail::isUnresolvableShellPath(sourcePath)) {
+            // Let the Rust layer choose a typed glyph placeholder (globe,
+            // document, app) instead of baking the generic Windows app icon.
+            return {};
+        }
+        if (isAppsFolder) {
+            bitmap = icon_cache_detail::appsFolderImageForPath(sourcePath);
+        } else {
+            icon = icon_cache_detail::shellIconForPath(sourcePath);
+            if (!icon) bitmap = icon_cache_detail::shellImageForPath(sourcePath);
+        }
         const bool rendered = icon_cache_detail::renderPng(icon, bitmap, destination);
         if (icon) DestroyIcon(icon);
         if (bitmap) DeleteObject(bitmap);
