@@ -48,6 +48,11 @@ $Cases = @(
         Name = "cmake-gpui-broken"
         ExpectedExit = 1
         Required = @("drop_guard rustflag", "forced offline build")
+    },
+    @{
+        Name = "link-suppression-broken"
+        ExpectedExit = 1
+        Required = @("link suppression", "/FORCE:MULTIPLE", "/NODEFAULTLIB", "--allow-multiple-definition")
     }
 )
 

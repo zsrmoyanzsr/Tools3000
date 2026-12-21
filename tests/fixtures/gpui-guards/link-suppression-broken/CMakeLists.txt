@@ -1,0 +1,2 @@
+option(TOOLS3000_ENABLE_GPUI "GPUI" OFF)
+target_link_options(Tools3000 PRIVATE /FORCE:MULTIPLE /NODEFAULTLIB:libcmt)
