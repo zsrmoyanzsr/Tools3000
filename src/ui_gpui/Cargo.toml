@@ -14,14 +14,16 @@ crate-type = ["staticlib", "rlib"]
 name = "tools3000_gpui_smoke"
 path = "src/smoke.rs"
 
-# Build with Rust nightly and RUSTFLAGS="-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)"
-# (upstream gpui 0.3.0 uses DropGuard; gpui-macros uses trim_prefix_suffix).
+# Build with Rust nightly and both crate attributes:
+# RUSTFLAGS="-Zcrate-attr=feature(drop_guard) -Zcrate-attr=feature(trim_prefix_suffix)"
+# gpui 0.3.0 uses DropGuard; gpui-macros 0.3.0 uses trim_prefix_suffix.
 
 [dependencies]
+async-channel = "2.5.0"
 gpui = { version = "0.3.0", default-features = false, features = ["windows-manifest", "font-kit"] }
 gpui_platform = "0.3.0"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 
 [profile.release]
 opt-level = 3
