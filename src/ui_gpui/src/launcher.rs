@@ -9,11 +9,11 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    div, fill, point, prelude::*, px, relative, rgb, rgba, size, App, AsyncApp, Bounds,
-    ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    EntityInputHandler, FocusHandle, Focusable, FontWeight, GlobalElementId, Hsla,
-    InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Point, Render, ScrollDelta,
-    ScrollEvent, ShapedLine, SharedString, Styled, TextAlign, TextInputAction,
+    div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb, rgba,
+    size, App, AsyncApp, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, FontWeight, GlobalElementId,
+    Hsla, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Point, Render,
+    ScrollDelta, ScrollEvent, ShapedLine, SharedString, Styled, TextAlign, TextInputAction,
     TextInputConfiguration, TextRun, UTF16Selection, UnderlineStyle, Window, WindowBounds,
     WindowHandle, WindowKind, WindowOptions,
 };
@@ -105,6 +105,108 @@ fn activation_response_is_current(
 
 fn response_json(response: &HostResponse) -> Option<Value> {
     (response.status == 0).then(|| response.body.clone())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LauncherQueryError {
+    RequestUnavailable,
+    HostRejected(i32),
+    Disconnected,
+    InvalidResponse,
+}
+
+impl LauncherQueryError {
+    fn message(self) -> &'static str {
+        match self {
+            Self::RequestUnavailable => "无法连接搜索服务，请重试",
+            Self::HostRejected(_) => "搜索服务返回错误，请重试",
+            Self::Disconnected => "与搜索服务的连接已断开，请重试",
+            Self::InvalidResponse => "搜索服务返回了无法识别的数据，请重试",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LauncherQueryStatus {
+    Idle,
+    Loading,
+    Ready,
+    Error(LauncherQueryError),
+}
+
+impl LauncherQueryStatus {
+    fn is_error(self) -> bool {
+        matches!(self, Self::Error(_))
+    }
+}
+
+fn parse_query_response(
+    response: &HostResponse,
+) -> Result<LauncherQueryResult, LauncherQueryError> {
+    if response.status != 0 {
+        return Err(LauncherQueryError::HostRejected(response.status));
+    }
+    serde_json::from_value(response.body.clone()).map_err(|_| LauncherQueryError::InvalidResponse)
+}
+
+fn ime_reserves_key(marked_range: &Option<Range<usize>>, key: &str, control: bool) -> bool {
+    marked_range.is_some() && !control && matches!(key, "enter" | "escape")
+}
+
+fn selected_text_range(text: &str, selection: Range<usize>, reversed: bool) -> UTF16Selection {
+    UTF16Selection {
+        range: utf8_to_utf16_range(text, selection),
+        reversed,
+    }
+}
+
+fn input_caret_for_point(
+    point_x: f32,
+    bounds_left: f32,
+    bounds_right: f32,
+    scroll_x: f32,
+    closest_index: impl FnOnce(f32) -> usize,
+) -> Option<usize> {
+    if !(bounds_left..=bounds_right).contains(&point_x) {
+        return None;
+    }
+    Some(closest_index(point_x - bounds_left + scroll_x))
+}
+
+/// Keep the caret/active selection inside the input viewport without jumping
+/// back to the start whenever a short query becomes visible again.
+fn input_scroll_offset(
+    selection_start: f32,
+    selection_end: f32,
+    viewport_width: f32,
+    line_width: f32,
+    current: f32,
+) -> f32 {
+    const EDGE_PADDING: f32 = 8.0;
+    let max_scroll = (line_width - viewport_width).max(0.0);
+    if max_scroll <= 0.0 {
+        return 0.0;
+    }
+    let (caret, other) = if selection_start <= selection_end {
+        (selection_end, selection_start)
+    } else {
+        (selection_start, selection_end)
+    };
+    let low = caret - viewport_width;
+    let high = caret - EDGE_PADDING;
+    let current = current.clamp(0.0, max_scroll);
+    let next = if current < low {
+        low.min(max_scroll)
+    } else if current > high {
+        high.max(0.0)
+    } else {
+        current
+    };
+    if selection_start == selection_end {
+        next
+    } else {
+        next.max(other - viewport_width).clamp(0.0, max_scroll)
+    }
 }
 
 fn hover_moved_enough(origin: (i32, i32), current: (i32, i32), threshold: (i32, i32)) -> bool {
@@ -255,9 +357,12 @@ struct Launcher {
     hover_origin: Option<(i32, i32)>,
     hover_enabled: bool,
     selection: Range<usize>,
+    selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     last_input_bounds: Option<Bounds<Pixels>>,
     last_input_layout: Option<ShapedLine>,
+    input_scroll_x: f32,
+    query_status: LauncherQueryStatus,
     request_generation: u64,
     visibility_generation: u64,
     latest_request_id: Option<u64>,
@@ -280,9 +385,12 @@ impl Launcher {
             hover_origin: current_cursor_position(),
             hover_enabled: false,
             selection: 0..0,
+            selection_reversed: false,
             marked_range: None,
             last_input_bounds: None,
             last_input_layout: None,
+            input_scroll_x: 0.0,
+            query_status: LauncherQueryStatus::Idle,
             request_generation: 0,
             visibility_generation: 0,
             latest_request_id: None,
@@ -296,7 +404,10 @@ impl Launcher {
         self.request_generation = self.request_generation.wrapping_add(1);
         self.query_state = LauncherQueryState::new();
         self.selection = 0..0;
+        self.selection_reversed = false;
         self.marked_range = None;
+        self.input_scroll_x = 0.0;
+        self.query_status = LauncherQueryStatus::Loading;
         self.latest_request_id = None;
         self.last_input_bounds = None;
         self.last_input_layout = None;
@@ -362,6 +473,7 @@ impl Launcher {
         self.request_generation = self.request_generation.wrapping_add(1);
         self.latest_request_id = None;
         self.marked_range = None;
+        self.query_status = LauncherQueryStatus::Idle;
         hide_window(window);
         if was_visible {
             let _ = self.bridge.emit_event(
@@ -407,7 +519,11 @@ impl Launcher {
     }
 
     fn sync_window_height(&mut self, window: &mut Window) {
-        let rows = self.query_state.list().rows().len();
+        let rows = if self.query_status.is_error() {
+            0
+        } else {
+            self.query_state.list().rows().len()
+        };
         let visible_rows = rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
         self.query_state.list_mut().set_visible_rows(visible_rows);
         resize_launcher_window(window, launcher_height(rows));
@@ -465,32 +581,37 @@ impl Launcher {
         }
         self.request_generation = self.request_generation.wrapping_add(1);
         let generation = self.request_generation;
+        self.latest_request_id = None;
+        self.query_status = LauncherQueryStatus::Loading;
         self.reset_hover_gate();
         let Ok((request_id, receiver)) = self
             .bridge
             .request("launcher.query", query_params(query, category))
         else {
+            self.query_status = LauncherQueryStatus::Error(LauncherQueryError::RequestUnavailable);
+            cx.notify();
             return;
         };
         self.latest_request_id = Some(request_id);
         let window_handle = LAUNCHER_WINDOW.with(|slot| *slot.borrow());
         cx.spawn(async move |_, cx| {
-            if let Ok(response) = receiver.recv().await {
-                let Some(window_handle) = window_handle else {
+            let result = match receiver.recv().await {
+                Ok(response) => parse_query_response(&response),
+                Err(_) => Err(LauncherQueryError::Disconnected),
+            };
+            let Some(window_handle) = window_handle else {
+                return;
+            };
+            let _ = window_handle.update(cx, |view, window, cx| {
+                if !view.visible || view.request_generation != generation {
                     return;
-                };
-                let _ = window_handle.update(cx, |view, window, cx| {
-                    if !view.visible || view.request_generation != generation {
-                        return;
-                    }
-                    view.latest_request_id = None;
-                    if let Some(body) = response_json(&response) {
-                        if let Ok(result) = serde_json::from_value::<LauncherQueryResult>(body) {
-                            view.apply_result(result, window, cx);
-                        }
-                    }
-                });
-            }
+                }
+                view.latest_request_id = None;
+                match result {
+                    Ok(result) => view.apply_result(result, window, cx),
+                    Err(error) => view.apply_query_error(error, window, cx),
+                }
+            });
         })
         .detach();
         cx.notify();
@@ -506,9 +627,22 @@ impl Launcher {
             }
         }
         self.latest_request_id = None;
-        if let Ok(result) = serde_json::from_value::<LauncherQueryResult>(params) {
-            self.apply_result(result, window, cx);
+        match serde_json::from_value::<LauncherQueryResult>(params) {
+            Ok(result) => self.apply_result(result, window, cx),
+            Err(_) => self.apply_query_error(LauncherQueryError::InvalidResponse, window, cx),
         }
+    }
+
+    fn apply_query_error(
+        &mut self,
+        error: LauncherQueryError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.query_status = LauncherQueryStatus::Error(error);
+        self.sync_window_height(window);
+        self.reset_hover_gate();
+        cx.notify();
     }
 
     fn apply_result(
@@ -518,6 +652,7 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) {
         self.query_state.apply_result(result);
+        self.query_status = LauncherQueryStatus::Ready;
         self.sync_window_height(window);
         self.reset_hover_gate();
         cx.notify();
@@ -560,6 +695,9 @@ impl Launcher {
     }
 
     fn activate_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.query_status.is_error() {
+            return;
+        }
         let Some(row) = self.query_state.list().rows().get(index).cloned() else {
             return;
         };
@@ -622,6 +760,7 @@ impl Launcher {
         let caret = range.start + text.len();
         self.query_state.set_query(next);
         self.selection = caret..caret;
+        self.selection_reversed = false;
         self.marked_range = None;
     }
 
@@ -713,6 +852,16 @@ fn utf16_to_utf8_range(text: &str, range: Range<usize>) -> Range<usize> {
     utf16_to_utf8_offset(text, range.start)..utf16_to_utf8_offset(text, range.end)
 }
 
+fn utf16_selection_to_utf8(text: &str, range: Range<usize>) -> (Range<usize>, bool) {
+    let reversed = range.start > range.end;
+    let ordered = if reversed {
+        range.end..range.start
+    } else {
+        range
+    };
+    (utf16_to_utf8_range(text, ordered), reversed)
+}
+
 fn input_replacement_range(
     text: &str,
     selection: Range<usize>,
@@ -766,10 +915,11 @@ impl EntityInputHandler for Launcher {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        Some(UTF16Selection {
-            range: utf8_to_utf16_range(self.query_state.query(), self.selection.clone()),
-            reversed: false,
-        })
+        Some(selected_text_range(
+            self.query_state.query(),
+            self.selection.clone(),
+            self.selection_reversed,
+        ))
     }
 
     fn marked_text_range(
@@ -839,11 +989,11 @@ impl EntityInputHandler for Launcher {
         let end = utf16_to_utf8_offset(self.query_state.query(), range_utf16.end);
         Some(Bounds::from_corners(
             point(
-                element_bounds.left() + line.x_for_index(start),
+                element_bounds.left() + line.x_for_index(start) - px(self.input_scroll_x),
                 element_bounds.top(),
             ),
             point(
-                element_bounds.left() + line.x_for_index(end),
+                element_bounds.left() + line.x_for_index(end) - px(self.input_scroll_x),
                 element_bounds.bottom(),
             ),
         ))
@@ -872,10 +1022,14 @@ impl EntityInputHandler for Launcher {
         if !bounds.contains(&point) {
             return None;
         }
-        Some(utf8_to_utf16_offset(
-            self.query_state.query(),
-            line.closest_index_for_x(point.x - bounds.left()),
-        ))
+        let index = input_caret_for_point(
+            f32::from(point.x),
+            f32::from(bounds.left()),
+            f32::from(bounds.right()),
+            self.input_scroll_x,
+            |x| line.closest_index_for_x(px(x)),
+        )?;
+        Some(utf8_to_utf16_offset(self.query_state.query(), index))
     }
 
     fn set_selected_text_range(
@@ -884,7 +1038,8 @@ impl EntityInputHandler for Launcher {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selection = utf16_to_utf8_range(self.query_state.query(), range_utf16);
+        (self.selection, self.selection_reversed) =
+            utf16_selection_to_utf8(self.query_state.query(), range_utf16);
         cx.notify();
     }
 
@@ -928,6 +1083,10 @@ impl EntityInputHandler for Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // GPUI 0.3's public text-style API accepts one family. Keep the
+        // HarmonyOS Sans SC setting; FONT_FALLBACKS documents the intended
+        // platform fallback order but cannot be supplied through this API.
+        let (glass_top, glass_bottom) = crate::theme::glass_gradient();
         let mut root = div()
             .size_full()
             .flex()
@@ -935,10 +1094,14 @@ impl Render for Launcher {
             .overflow_hidden()
             .font_family(FONT_FAMILY)
             .text_color(rgb(colors::TEXT.to_rgb_u32()))
-            .bg(rgb(colors::BG.to_rgb_u32()))
-            .rounded(px(12.0))
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(rgb(glass_top.to_rgb_u32()), 0.0),
+                linear_color_stop(rgb(glass_bottom.to_rgb_u32()), 1.0),
+            ))
+            .rounded(px(geometry::RADIUS_MEDIUM))
             .border_1()
-            .border_color(rgba(0xFFFFFF18))
+            .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
             .shadow(vec![gpui::BoxShadow {
                 color: rgba(0x00000066).into(),
                 offset: point(px(0.0), px(8.0)),
@@ -949,6 +1112,9 @@ impl Render for Launcher {
             .track_focus(&self.focus_handle(cx))
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
+                if ime_reserves_key(&view.marked_range, key, event.keystroke.modifiers.control) {
+                    return;
+                }
                 if key == "escape" {
                     view.hide(window, cx);
                     return;
@@ -989,22 +1155,101 @@ impl Render for Launcher {
                     .pr_4()
                     .border_b_1()
                     .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-                    .bg(rgb(colors::BG_TOP.to_rgb_u32()))
+                    .bg(rgba(0xFFFFFF08))
                     .cursor(CursorStyle::IBeam)
                     .on_mouse_down(
                         gpui::MouseButton::Left,
-                        cx.listener(|view, _, window, cx| {
+                        cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
                             window.focus(&view.focus_handle, cx);
+                            if let Some(index) =
+                                view.character_index_for_point(event.position, window, cx)
+                            {
+                                let range =
+                                    utf16_to_utf8_range(view.query_state.query(), index..index);
+                                view.selection = range;
+                                view.selection_reversed = false;
+                                window.notify_text_input_changed(&view.focus_handle);
+                            }
                             cx.notify();
                         }),
                     )
-                    .child(LauncherInputElement {
-                        entity: cx.weak_entity(),
-                    }),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(LauncherInputElement {
+                                entity: cx.weak_entity(),
+                            }),
+                    )
+                    .when(
+                        self.query_status == LauncherQueryStatus::Loading,
+                        |header| {
+                            header.child(
+                                div()
+                                    .pl_2()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_size(px(typography::LAUNCHER_BADGE_SIZE))
+                                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                                    .child("●")
+                                    .child("加载中"),
+                            )
+                        },
+                    ),
             );
 
         let rows = self.query_state.list().visible_slice();
-        if rows.is_empty() {
+        if let LauncherQueryStatus::Error(error) = self.query_status {
+            root = root.child(
+                div()
+                    .flex_1()
+                    .p(px(geometry::SPACE_LG))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(typography::LAUNCHER_EMPTY_SIZE))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                            .child(error.message()),
+                    )
+                    .child(
+                        div()
+                            .id("launcher-query-retry")
+                            .px_3()
+                            .py_1()
+                            .rounded(px(geometry::RADIUS_SMALL))
+                            .border_1()
+                            .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                            .bg(rgb(colors::FIELD.to_rgb_u32()))
+                            .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
+                            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                window.focus(&view.focus_handle, cx);
+                                view.start_query(cx);
+                                view.sync_window_height(window);
+                            }))
+                            .child("重试"),
+                    ),
+            );
+        } else if rows.is_empty() && self.query_status == LauncherQueryStatus::Loading {
+            root = root.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(typography::LAUNCHER_EMPTY_SIZE))
+                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .child("正在加载搜索结果…"),
+            );
+        } else if rows.is_empty() {
             let hint = match self
                 .query_state
                 .empty_hint()
@@ -1053,6 +1298,7 @@ impl Render for Launcher {
                         .items_center()
                         .gap_3()
                         .px_4()
+                        .relative()
                         .border_b_1()
                         .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
                         .when(is_selected, |row| {
@@ -1071,6 +1317,17 @@ impl Render for Launcher {
                             view.query_state.list_mut().select(absolute_index);
                             view.activate_index(absolute_index, cx);
                         }))
+                        .when(is_selected, |row| {
+                            row.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .bottom_0()
+                                    .w(px(2.0))
+                                    .bg(rgb(colors::ACCENT.to_rgb_u32())),
+                            )
+                        })
                         .child(
                             div()
                                 .size(px(32.0))
@@ -1080,7 +1337,12 @@ impl Render for Launcher {
                                 .justify_center()
                                 .rounded(px(6.0))
                                 .bg(rgb(colors::CARD.to_rgb_u32()))
-                                .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                                .text_color(rgb(if is_selected {
+                                    colors::TEXT
+                                } else {
+                                    colors::MUTED
+                                }
+                                .to_rgb_u32()))
                                 .child(if row.icon_path.is_empty() {
                                     "◆"
                                 } else {
@@ -1098,7 +1360,11 @@ impl Render for Launcher {
                                     div()
                                         .w_full()
                                         .text_size(px(typography::LAUNCHER_TITLE_SIZE))
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .font_weight(if is_selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
                                         .whitespace_nowrap()
                                         .overflow_hidden()
                                         .text_ellipsis()
@@ -1108,7 +1374,12 @@ impl Render for Launcher {
                                     div()
                                         .w_full()
                                         .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
-                                        .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                                        .text_color(rgb(if is_selected {
+                                            colors::TEXT
+                                        } else {
+                                            colors::MUTED
+                                        }
+                                        .to_rgb_u32()))
                                         .whitespace_nowrap()
                                         .overflow_hidden()
                                         .text_ellipsis()
@@ -1126,7 +1397,12 @@ impl Render for Launcher {
                                 .rounded(px(4.0))
                                 .bg(rgb(colors::KEYCAP.to_rgb_u32()))
                                 .text_size(px(typography::LAUNCHER_BADGE_SIZE))
-                                .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                                .text_color(rgb(if is_selected {
+                                    colors::TEXT
+                                } else {
+                                    colors::MUTED
+                                }
+                                .to_rgb_u32()))
                                 .child(format!("Alt+{badge}")),
                         ),
                 );
@@ -1161,6 +1437,7 @@ impl Element for LauncherInputElement {
         let mut style = gpui::Style::default();
         style.size.width = relative(1.0).into();
         style.size.height = relative(1.0).into();
+        style.overflow = point(gpui::Overflow::Hidden, gpui::Overflow::Hidden);
         (_window.request_layout(style, [], cx), ())
     }
 
@@ -1176,14 +1453,16 @@ impl Element for LauncherInputElement {
         let Some(view) = self.entity.upgrade() else {
             return None;
         };
-        let (text, query, selection, marked_range, focused) = {
+        let (text, query, selection, selection_reversed, marked_range, focused, scroll_x) = {
             let view = view.read(cx);
             (
                 view.input_text(),
                 view.query_state.query().to_owned(),
                 view.selection.clone(),
+                view.selection_reversed,
                 view.marked_range.clone(),
                 view.focus_handle.is_focused(window),
+                view.input_scroll_x,
             )
         };
         let color = if query.is_empty() {
@@ -1236,15 +1515,29 @@ impl Element for LauncherInputElement {
             &runs,
             None,
         );
+        let scroll_x = input_scroll_offset(
+            f32::from(line.x_for_index(selection.start)),
+            f32::from(line.x_for_index(selection.end)),
+            f32::from(bounds.size.width),
+            f32::from(line.width()),
+            scroll_x,
+        );
         if focused {
-            let start = selection.start;
-            let end = selection.end;
+            let (start, end) = (
+                selection.start.min(selection.end),
+                selection.end.max(selection.start),
+            );
+            let caret = if selection_reversed {
+                selection.start
+            } else {
+                selection.end
+            };
             let line_height = window.line_height();
             if selection.is_empty() {
                 window.paint_quad(fill(
                     Bounds::new(
                         point(
-                            bounds.left() + line.x_for_index(end),
+                            bounds.left() + line.x_for_index(caret) - px(scroll_x),
                             bounds.top() + px(12.0),
                         ),
                         size(px(2.0), line_height),
@@ -1255,11 +1548,11 @@ impl Element for LauncherInputElement {
                 window.paint_quad(fill(
                     Bounds::from_corners(
                         point(
-                            bounds.left() + line.x_for_index(start),
+                            bounds.left() + line.x_for_index(start) - px(scroll_x),
                             bounds.top() + px(12.0),
                         ),
                         point(
-                            bounds.left() + line.x_for_index(end),
+                            bounds.left() + line.x_for_index(end) - px(scroll_x),
                             bounds.top() + px(12.0) + line_height,
                         ),
                     ),
@@ -1268,6 +1561,7 @@ impl Element for LauncherInputElement {
             }
         }
         let _ = view.update(cx, |view, _| {
+            view.input_scroll_x = scroll_x;
             view.last_input_bounds = Some(bounds);
             view.last_input_layout = Some(line.clone());
         });
@@ -1288,10 +1582,11 @@ impl Element for LauncherInputElement {
             return;
         };
         let focus_handle = entity.read(cx).focus_handle.clone();
+        let scroll_x = entity.read(cx).input_scroll_x;
         window.handle_input(&focus_handle, ElementInputHandler::new(bounds, entity), cx);
         if let Some(line) = line.take() {
             let _ = line.paint(
-                bounds.origin + point(px(0.0), px(12.0)),
+                bounds.origin + point(-px(scroll_x), px(12.0)),
                 window.line_height(),
                 TextAlign::Left,
                 None,
@@ -1604,6 +1899,84 @@ mod tests {
         assert_eq!(
             input_replacement_range("a漢b", 2..2, Some(1..4), Some(2..2)),
             4..4
+        );
+    }
+
+    #[test]
+    fn query_response_failures_are_distinct_from_empty_results() {
+        let response = |status, body| HostResponse {
+            request_id: 1,
+            status,
+            body,
+        };
+        assert_eq!(
+            parse_query_response(&response(-7, json!({}))),
+            Err(LauncherQueryError::HostRejected(-7))
+        );
+        assert_eq!(
+            parse_query_response(&response(0, json!({ "rows": "invalid" }))),
+            Err(LauncherQueryError::InvalidResponse)
+        );
+        let result = parse_query_response(&response(
+            0,
+            json!({ "rows": [], "routesToEverything": true }),
+        ))
+        .unwrap();
+        assert!(result.rows.is_empty());
+        assert!(result.routes_to_everything);
+    }
+
+    #[test]
+    fn ime_owns_enter_and_escape_while_text_is_marked() {
+        let marked = Some(1..3);
+        assert!(ime_reserves_key(&marked, "enter", false));
+        assert!(ime_reserves_key(&marked, "escape", false));
+        assert!(!ime_reserves_key(&marked, "enter", true));
+        assert!(!ime_reserves_key(&marked, "up", false));
+        assert!(!ime_reserves_key(&None, "enter", false));
+        assert!(!ime_reserves_key(&None, "escape", false));
+    }
+
+    #[test]
+    fn selected_text_range_preserves_reversed_direction_and_surrogate_pairs() {
+        let selection = selected_text_range("a😀b", 1..5, true);
+        assert_eq!(selection.range, 1..3);
+        assert!(selection.reversed);
+        let forward = selected_text_range("a😀b", 1..5, false);
+        assert_eq!(forward.range, selection.range);
+        assert!(!forward.reversed);
+        assert_eq!(utf16_selection_to_utf8("a😀b", 3..1), (1..5, true));
+    }
+
+    #[test]
+    fn input_scroll_keeps_both_caret_directions_visible() {
+        assert_eq!(input_scroll_offset(250.0, 250.0, 100.0, 300.0, 0.0), 150.0);
+        assert_eq!(input_scroll_offset(10.0, 10.0, 100.0, 300.0, 150.0), 2.0);
+        assert_eq!(input_scroll_offset(250.0, 250.0, 100.0, 120.0, 0.0), 20.0);
+        assert_eq!(input_scroll_offset(90.0, 0.0, 100.0, 300.0, 150.0), 82.0);
+        assert_eq!(input_scroll_offset(0.0, 90.0, 100.0, 300.0, 0.0), 0.0);
+        assert_eq!(input_scroll_offset(10.0, 10.0, 100.0, 80.0, 30.0), 0.0);
+    }
+
+    #[test]
+    fn input_click_maps_window_position_through_horizontal_scroll() {
+        assert_eq!(
+            input_caret_for_point(10.0, 0.0, 100.0, 30.0, |x| {
+                assert_eq!(x, 40.0);
+                7
+            }),
+            Some(7)
+        );
+        assert!(input_caret_for_point(-1.0, 0.0, 100.0, 30.0, |_| 0).is_none());
+        assert!(input_caret_for_point(101.0, 0.0, 100.0, 30.0, |_| 0).is_none());
+    }
+
+    #[test]
+    fn selected_row_text_meets_aa_on_the_selection_fill() {
+        use crate::theme::{colors, contrast_ratio};
+        assert!(
+            contrast_ratio(colors::TEXT, colors::LAUNCHER_SELECTION_FILL) >= 4.5,
+            "selected subtitles must not use low-contrast MUTED text"
         );
     }
 }
