@@ -1,0 +1,27 @@
+[package]
+name = "tools3000_ui_gpui"
+version = "0.1.0"
+edition = "2021"
+description = "Tools3000 daily UI on Rust GPUI. No WebView."
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "tools3000_ui_gpui"
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+name = "tools3000_gpui_smoke"
+path = "src/smoke.rs"
+
+# Build with Rust nightly and RUSTFLAGS="-Zcrate-attr=feature(drop_guard)"
+# (upstream gpui 0.3.0 uses std::mem::DropGuard without the feature gate).
+
+[dependencies]
+gpui = { version = "0.3.0", default-features = false, features = ["windows-manifest", "font-kit"] }
+gpui_platform = "0.3.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

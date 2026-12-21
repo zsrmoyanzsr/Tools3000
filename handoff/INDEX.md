@@ -3,7 +3,7 @@
 写于 2026-12-21 21:40（UTC+8）。下一任先读本文件，再按任务打开对应分册。旧的单文件 `HANDOFF.md` 只保留入口，内容以本套文档为准。
 
 项目目录：`D:\project\grok\tools3000`  
-本地基线：上游 **v1.6.27**，提交 `baa2704`。工作区有大量未提交改动，用户没说提交就不要提交。  
+本地基线：上游 **v1.6.27**，提交 `baa2704`。当前按 [PR_WORKFLOW.md](PR_WORKFLOW.md) 在 fork `zsrmoyanzsr/Tools3000` 的 `integration/gpui` 走分支/PR/审查/合并；`vendor/`、`target/`、`.cargo/config.toml` 本地忽略不提交。  
 用户用中文沟通，直接改，不要反复问。产物放在本项目目录内。
 
 ## 先读什么
@@ -35,6 +35,11 @@
 | [12-remaining-improvements.md](12-remaining-improvements.md) | 全软件剩余可完善项：尽快做 / 值得做 / 以后 / 不要做 |
 | [13-gpui-migration.md](13-gpui-migration.md) | 用户最新要求：日常界面改 Rust + GPUI。当前做到哪、卡在哪、下一步 |
 | [14-gpui-scope.md](14-gpui-scope.md) | 2026-12-21 晚范围决定：保留哪些、舍去哪些、Swarm 分工 |
+| [15-gpui-contracts.md](15-gpui-contracts.md) | 启动器/剪贴板/设置/托盘接口契约与 C ABI 建议 |
+| [16-dropped-features.md](16-dropped-features.md) | 舍去功能守卫盘点与防误开启清单 |
+| [17-gpui-acceptance.md](17-gpui-acceptance.md) | 64 条 GPUI 验收矩阵 |
+| [18-gpui-host-integration.md](18-gpui-host-integration.md) | CMake/C ABI/线程/回退/部署方案 |
+| [19-gpui-build-result.md](19-gpui-build-result.md) | GPUI 冒烟构建、rustflags、实测窗口证据 |
 | [PR_WORKFLOW.md](PR_WORKFLOW.md) | 集成 fork/分支拓扑、API 推送脚本、PR 审查合并流程 |
 | [HANDOFF.md](HANDOFF.md) | 指向本索引的旧入口 |
 
@@ -50,7 +55,7 @@
 - `Tools3000Core.dll` 时间戳 **2026-12-21 20:21:53**，大小 4298752
 - 当前进程已加载：`Tools3000Core.dll`、`Plugin_Capture.dll`、`Plugin_DialogEnhancer.dll`、`Plugin_Search.dll`。没有 WebView2 / msedge / EmbeddedBrowser。`deploy_dist\plugins` 已去掉 `Plugin_Gesture.dll`。
 - 旧 WebView 搜索窗 / QuickLook / 托盘菜单实现已换成空壳。`ui/` 前端、`deploy_dist\ui`、`webview2_data`、WebView2 SDK 包已删。产品不再链接 WebView2Loader。
-- GPUI 草稿在 `src\ui_gpui\`。冒烟 exe 还没有。详见 [13-gpui-migration.md](13-gpui-migration.md)。
+- GPUI 地基在 `src\ui_gpui\`，冒烟 exe 已编出并实际开窗验证（440×240、`Tools3000 GPUI`）。日常宿主尚未接入。详见 [13-gpui-migration.md](13-gpui-migration.md)、[19-gpui-build-result.md](19-gpui-build-result.md)。
 
 除非要重新链接，**不要关掉这个 `--silent` 进程，也不要弹出设置**。
 
@@ -93,7 +98,7 @@ GPUI 草稿不要走上面的 cmake 路径。它在 `src\ui_gpui`，要用 `carg
 2. 确认 `Tools3000.exe --silent` 是否还在。在跑且任务不是重新链接，就让它继续跑。
 3. 读 [02-requirements.md](02-requirements.md)、[11-do-not.md](11-do-not.md)、[13-gpui-migration.md](13-gpui-migration.md)。
 4. 不要为了“看看界面”去弹设置。用户要验证时再用托盘或热键。
-5. 不要提交 git。
-6. 用户最新要求是 Rust + GPUI，但当前日常入口仍是 Win32。冒烟窗编出来之前，不要把热键改去调空的 GPUI 接口。
+5. 按 [PR_WORKFLOW.md](PR_WORKFLOW.md) 走分支、提交、PR、审查、合并；用户已授权正常开发流程。
+6. 用户最新要求是 Rust + GPUI，但当前日常入口仍是 Win32。宿主接入完成前，不要把热键改去调空的 GPUI C ABI。
 
 
