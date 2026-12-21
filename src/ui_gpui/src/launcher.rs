@@ -516,6 +516,8 @@ struct Launcher {
     selection: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
+    undo_stack: Vec<InputUndo>,
+    input_drag_anchor: Option<usize>,
     last_input_bounds: Option<Bounds<Pixels>>,
     last_input_layout: Option<ShapedLine>,
     input_scroll_x: f32,
@@ -528,6 +530,13 @@ struct Launcher {
     scrollbar_drag: Option<f32>,
     latest_request_id: Option<u64>,
     _activation_subscription: Option<gpui::Subscription>,
+}
+
+#[derive(Clone)]
+struct InputUndo {
+    query: String,
+    selection: Range<usize>,
+    selection_reversed: bool,
 }
 
 impl Launcher {
@@ -548,6 +557,8 @@ impl Launcher {
             selection: 0..0,
             selection_reversed: false,
             marked_range: None,
+            undo_stack: Vec::new(),
+            input_drag_anchor: None,
             last_input_bounds: None,
             last_input_layout: None,
             input_scroll_x: 0.0,
@@ -572,6 +583,8 @@ impl Launcher {
         self.selection = 0..0;
         self.selection_reversed = false;
         self.marked_range = None;
+        self.undo_stack.clear();
+        self.input_drag_anchor = None;
         self.input_scroll_x = 0.0;
         self.query_status = LauncherQueryStatus::Loading;
         self.latest_request_id = None;
@@ -1000,6 +1013,225 @@ impl Launcher {
         self.marked_range = None;
     }
 
+    fn record_undo(&mut self) {
+        self.undo_stack.push(InputUndo {
+            query: self.query_state.query().to_owned(),
+            selection: self.selection.clone(),
+            selection_reversed: self.selection_reversed,
+        });
+        if self.undo_stack.len() > 64 {
+            self.undo_stack.remove(0);
+        }
+    }
+
+    fn undo_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.undo_stack.pop() else {
+            return false;
+        };
+        self.query_state.set_query(entry.query);
+        self.selection = normalized_range(self.query_state.query(), entry.selection);
+        self.selection_reversed = entry.selection_reversed;
+        self.marked_range = None;
+        self.start_query(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+        true
+    }
+
+    fn ordered_selection(&self) -> (usize, usize) {
+        let len = self.query_state.query().len();
+        let start = self.selection.start.min(len);
+        let end = self.selection.end.min(len);
+        if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        }
+    }
+
+    fn selection_caret(&self) -> usize {
+        let (start, end) = self.ordered_selection();
+        if start == end {
+            start
+        } else if self.selection_reversed {
+            start
+        } else {
+            end
+        }
+    }
+
+    fn move_input_caret(
+        &mut self,
+        target: usize,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.query_state.query().to_owned();
+        let len = text.len();
+        let target = normalized_range(&text, target.min(len)..target.min(len)).start;
+        if extend {
+            let (start, end) = self.ordered_selection();
+            let anchor = if start == end {
+                start
+            } else if self.selection_reversed {
+                end
+            } else {
+                start
+            };
+            self.selection = target.min(anchor)..target.max(anchor);
+            self.selection_reversed = target < anchor;
+        } else {
+            self.selection = target..target;
+            self.selection_reversed = false;
+        }
+        self.marked_range = None;
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn handle_input_key(
+        &mut self,
+        key: &str,
+        control: bool,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.marked_range.is_some() && !control {
+            return false;
+        }
+        let text = self.query_state.query().to_owned();
+        let len = text.len();
+        let (start, end) = self.ordered_selection();
+        match key {
+            "left" | "right" => {
+                let from = if start == end {
+                    start
+                } else if shift {
+                    self.selection_caret()
+                } else if key == "left" {
+                    start
+                } else {
+                    end
+                };
+                let target = if key == "left" {
+                    if control {
+                        word_left(&text, from)
+                    } else {
+                        previous_char_boundary(&text, from)
+                    }
+                } else if control {
+                    word_right(&text, from)
+                } else {
+                    next_char_boundary(&text, from)
+                };
+                self.move_input_caret(target, shift, window, cx);
+                true
+            }
+            "home" | "end" => {
+                // Unmodified Home/End remain list navigation; Ctrl/Shift
+                // preserve text caret/selection behavior from the native UI.
+                if !control && !shift {
+                    return false;
+                }
+                let target = if key == "home" { 0 } else { len };
+                self.move_input_caret(target, shift, window, cx);
+                true
+            }
+            "backspace" | "delete" => {
+                let range = if start != end {
+                    start..end
+                } else if key == "backspace" {
+                    let from = if control {
+                        word_left(&text, start)
+                    } else {
+                        previous_char_boundary(&text, start)
+                    };
+                    from..start
+                } else {
+                    let to = if control {
+                        word_right(&text, end)
+                    } else {
+                        next_char_boundary(&text, end)
+                    };
+                    end..to
+                };
+                if !range.is_empty() {
+                    self.record_undo();
+                    self.replace_utf8_range(range.clone(), "");
+                    self.selection = range.start..range.start;
+                    self.selection_reversed = false;
+                    self.start_query(cx);
+                    window.notify_text_input_changed(&self.focus_handle);
+                    window.notify_text_selection_changed(&self.focus_handle);
+                    cx.notify();
+                }
+                true
+            }
+            "a" if control => {
+                self.selection = 0..len;
+                self.selection_reversed = false;
+                self.marked_range = None;
+                window.notify_text_selection_changed(&self.focus_handle);
+                cx.notify();
+                true
+            }
+            "c" if control => {
+                if start != end {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text[start..end].to_owned()));
+                }
+                true
+            }
+            "x" if control => {
+                if start != end {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text[start..end].to_owned()));
+                    self.record_undo();
+                    self.replace_utf8_range(start..end, "");
+                    self.selection = start..start;
+                    self.selection_reversed = false;
+                    self.start_query(cx);
+                    window.notify_text_input_changed(&self.focus_handle);
+                    window.notify_text_selection_changed(&self.focus_handle);
+                    cx.notify();
+                }
+                true
+            }
+            "v" if control => {
+                if let Some(pasted) = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .map(|text| text.replace(['\r', '\n'], " "))
+                {
+                    if !pasted.is_empty() {
+                        self.record_undo();
+                        self.replace_utf8_range(start..end, &pasted);
+                        self.start_query(cx);
+                        window.notify_text_input_changed(&self.focus_handle);
+                        window.notify_text_selection_changed(&self.focus_handle);
+                        cx.notify();
+                    }
+                }
+                true
+            }
+            "z" if control && !shift => {
+                self.undo_input(window, cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn input_index_for_point(&self, point: Point<Pixels>) -> Option<usize> {
+        let bounds = self.last_input_bounds?;
+        let line = self.last_input_layout.as_ref()?;
+        let local_x =
+            (point.x - bounds.left() + px(self.input_scroll_x)).clamp(px(0.0), line.width());
+        let index = line.closest_index_for_x(local_x);
+        Some(utf8_to_utf16_offset(self.query_state.query(), index))
+    }
+
     fn replace_input_range(
         &mut self,
         range: Option<Range<usize>>,
@@ -1007,12 +1239,21 @@ impl Launcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = input_replacement_range(
-            self.query_state.query(),
-            self.selection.clone(),
-            self.marked_range.clone(),
-            range,
+        let before = self.query_state.query().to_owned();
+        let range = normalized_range(
+            &before,
+            input_replacement_range(
+                &before,
+                self.selection.clone(),
+                self.marked_range.clone(),
+                range,
+            ),
         );
+        let mut next = before.clone();
+        next.replace_range(range.clone(), text);
+        if next != before {
+            self.record_undo();
+        }
         self.replace_utf8_range(range, text);
         self.start_query(cx);
         window.notify_text_input_changed(&self.focus_handle);
@@ -1062,6 +1303,114 @@ fn normalized_range(text: &str, range: Range<usize>) -> Range<usize> {
         end -= 1;
     }
     start..end
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch == '_' || ch.is_alphanumeric()
+}
+
+fn floor_char_boundary(text: &str, mut index: usize) -> usize {
+    index = index.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn previous_char_boundary(text: &str, index: usize) -> usize {
+    let index = floor_char_boundary(text, index);
+    text[..index]
+        .char_indices()
+        .next_back()
+        .map(|(offset, _)| offset)
+        .unwrap_or(0)
+}
+
+fn next_char_boundary(text: &str, index: usize) -> usize {
+    let index = floor_char_boundary(text, index);
+    text[index..]
+        .char_indices()
+        .nth(1)
+        .map(|(offset, _)| index + offset)
+        .unwrap_or(text.len())
+}
+
+fn word_left(text: &str, index: usize) -> usize {
+    let mut position = floor_char_boundary(text, index);
+    while position > 0 {
+        let previous = previous_char_boundary(text, position);
+        let ch = text[previous..position].chars().next().unwrap_or('\0');
+        if is_word_char(ch) {
+            break;
+        }
+        position = previous;
+    }
+    while position > 0 {
+        let previous = previous_char_boundary(text, position);
+        let ch = text[previous..position].chars().next().unwrap_or('\0');
+        if !is_word_char(ch) {
+            break;
+        }
+        position = previous;
+    }
+    position
+}
+
+fn word_right(text: &str, index: usize) -> usize {
+    let mut position = floor_char_boundary(text, index);
+    while position < text.len() {
+        let next = next_char_boundary(text, position);
+        let ch = text[position..next].chars().next().unwrap_or('\0');
+        if is_word_char(ch) {
+            break;
+        }
+        position = next;
+    }
+    while position < text.len() {
+        let next = next_char_boundary(text, position);
+        let ch = text[position..next].chars().next().unwrap_or('\0');
+        if !is_word_char(ch) {
+            break;
+        }
+        position = next;
+    }
+    position
+}
+
+fn word_range_at(text: &str, index: usize) -> Option<Range<usize>> {
+    if text.is_empty() {
+        return None;
+    }
+    let index = floor_char_boundary(text, index);
+    let start = if index == text.len() {
+        previous_char_boundary(text, index)
+    } else {
+        index
+    };
+    let next = next_char_boundary(text, start);
+    let ch = text[start..next].chars().next()?;
+    if !is_word_char(ch) {
+        return Some(start..next);
+    }
+    let mut left = start;
+    while left > 0 {
+        let previous = previous_char_boundary(text, left);
+        let candidate = text[previous..left].chars().next().unwrap_or('\0');
+        if !is_word_char(candidate) {
+            break;
+        }
+        left = previous;
+    }
+    let mut right = next;
+    while right < text.len() {
+        let following = next_char_boundary(text, right);
+        let candidate = text[right..following].chars().next().unwrap_or('\0');
+        if !is_word_char(candidate) {
+            break;
+        }
+        right = following;
+    }
+    Some(left..right)
 }
 
 fn utf8_to_utf16_offset(text: &str, offset: usize) -> usize {
@@ -1196,12 +1545,23 @@ impl EntityInputHandler for Launcher {
         // Windows sends a composition-relative caret range and no replacement
         // range on updates. Replace the whole active mark, then translate the
         // caret back to an absolute document range.
-        let range = input_replacement_range(
-            self.query_state.query(),
-            self.selection.clone(),
-            self.marked_range.clone(),
-            range,
+        let before = self.query_state.query().to_owned();
+        let range = normalized_range(
+            &before,
+            input_replacement_range(
+                &before,
+                self.selection.clone(),
+                self.marked_range.clone(),
+                range,
+            ),
         );
+        if self.marked_range.is_none() {
+            let mut next = before.clone();
+            next.replace_range(range.clone(), new_text);
+            if next != before {
+                self.record_undo();
+            }
+        }
         self.replace_utf8_range(range.clone(), new_text);
         let mark_end = range.start + new_text.len();
         self.marked_range = (!new_text.is_empty()).then(|| range.start..mark_end);
@@ -1348,18 +1708,22 @@ impl Render for Launcher {
             .track_focus(&self.focus_handle(cx))
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
-                if ime_reserves_key(&view.marked_range, key, event.keystroke.modifiers.control) {
+                let modifiers = event.keystroke.modifiers;
+                if ime_reserves_key(&view.marked_range, key, modifiers.control) {
+                    return;
+                }
+                if view.marked_range.is_some() && !modifiers.control {
                     return;
                 }
                 if key == "escape" {
                     view.hide(window, cx);
                     return;
                 }
-                if event.keystroke.modifiers.control && key == "enter" {
+                if modifiers.control && key == "enter" {
                     view.activate_everything(cx);
                     return;
                 }
-                if event.keystroke.modifiers.alt {
+                if modifiers.alt {
                     if let Some(digit) = key.chars().next().and_then(|ch| ch.to_digit(10)) {
                         if (1..=9).contains(&digit) {
                             let index =
@@ -1369,11 +1733,13 @@ impl Render for Launcher {
                         }
                     }
                 }
-                if key == "enter"
-                    && !event.keystroke.modifiers.control
-                    && !event.keystroke.modifiers.alt
-                {
+                if key == "enter" && !modifiers.control && !modifiers.alt {
                     view.activate_selected(cx);
+                    return;
+                }
+                if view.handle_input_key(key, modifiers.control, modifiers.shift, window, cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
                     return;
                 }
                 if let Some(action) = selection_action(key) {
@@ -1381,33 +1747,47 @@ impl Render for Launcher {
                 }
             }))
             .on_scroll(cx.listener(Launcher::scroll))
-            .on_mouse_move(cx.listener(|view, event: &gpui::MouseMoveEvent, _, cx| {
-                if view.scrollbar_drag.is_some() {
-                    return;
-                }
-                let (list_top, list_height) = view.list_geometry();
-                let position = (f32::from(event.position.x), f32::from(event.position.y));
-                let in_list = (list_top..=list_top + list_height).contains(&position.1);
-                let over_scrollbar = in_list
-                    && view.scrollbar_geometry().is_some()
-                    && scrollbar_hit_test(
-                        position,
-                        geometry::LAUNCHER_WIDTH,
-                        list_top,
-                        list_height,
-                    );
-                let scrollbar_hovered = over_scrollbar && view.hover_allowed();
-                if view.scrollbar_hovered != scrollbar_hovered {
-                    view.scrollbar_hovered = scrollbar_hovered;
-                    cx.notify();
-                }
-                if scrollbar_hovered {
-                    view.hovered_row = None;
-                }
-            }))
+            .on_mouse_move(
+                cx.listener(|view, event: &gpui::MouseMoveEvent, window, cx| {
+                    if let Some(anchor) = view.input_drag_anchor {
+                        if let Some(index_utf16) = view.input_index_for_point(event.position) {
+                            let index = utf16_to_utf8_offset(view.query_state.query(), index_utf16);
+                            view.selection = anchor.min(index)..anchor.max(index);
+                            view.selection_reversed = index < anchor;
+                            view.marked_range = None;
+                            window.notify_text_selection_changed(&view.focus_handle);
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    if view.scrollbar_drag.is_some() {
+                        return;
+                    }
+                    let (list_top, list_height) = view.list_geometry();
+                    let position = (f32::from(event.position.x), f32::from(event.position.y));
+                    let in_list = (list_top..=list_top + list_height).contains(&position.1);
+                    let over_scrollbar = in_list
+                        && view.scrollbar_geometry().is_some()
+                        && scrollbar_hit_test(
+                            position,
+                            geometry::LAUNCHER_WIDTH,
+                            list_top,
+                            list_height,
+                        );
+                    let scrollbar_hovered = over_scrollbar && view.hover_allowed();
+                    if view.scrollbar_hovered != scrollbar_hovered {
+                        view.scrollbar_hovered = scrollbar_hovered;
+                        cx.notify();
+                    }
+                    if scrollbar_hovered {
+                        view.hovered_row = None;
+                    }
+                }),
+            )
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|view, _, _, cx| {
+                    view.input_drag_anchor = None;
                     if view.scrollbar_drag.take().is_some() {
                         cx.notify();
                     }
@@ -1429,14 +1809,26 @@ impl Render for Launcher {
                         gpui::MouseButton::Left,
                         cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
                             window.focus(&view.focus_handle, cx);
-                            if let Some(index) =
+                            if let Some(index_utf16) =
                                 view.character_index_for_point(event.position, window, cx)
                             {
-                                let range =
-                                    utf16_to_utf8_range(view.query_state.query(), index..index);
-                                view.selection = range;
-                                view.selection_reversed = false;
-                                window.notify_text_input_changed(&view.focus_handle);
+                                let index =
+                                    utf16_to_utf8_offset(view.query_state.query(), index_utf16);
+                                if event.click_count >= 2 {
+                                    if let Some(range) =
+                                        word_range_at(view.query_state.query(), index)
+                                    {
+                                        view.selection = range;
+                                        view.selection_reversed = false;
+                                    }
+                                    view.input_drag_anchor = None;
+                                } else {
+                                    view.selection = index..index;
+                                    view.selection_reversed = false;
+                                    view.input_drag_anchor = Some(index);
+                                }
+                                view.marked_range = None;
+                                window.notify_text_selection_changed(&view.focus_handle);
                             }
                             cx.notify();
                         }),
@@ -2461,5 +2853,19 @@ mod tests {
             contrast_ratio(colors::TEXT, colors::LAUNCHER_SELECTION_FILL) >= 4.5,
             "selected subtitles must not use low-contrast MUTED text"
         );
+    }
+
+    #[test]
+    fn text_editing_helpers_respect_utf8_words_and_char_boundaries() {
+        let text = "alpha beta_2 你好!";
+        assert_eq!(word_left(text, text.len()), text.find('你').unwrap());
+        assert_eq!(word_right(text, 0), 5);
+        assert_eq!(word_right(text, 6), 12);
+        assert_eq!(word_range_at("hello world", 7), Some(6..11));
+        assert_eq!(word_range_at("你好世界", 4), Some(0..12));
+        assert_eq!(next_char_boundary("a😀b", 1), 5);
+        assert_eq!(previous_char_boundary("a😀b", 5), 1);
+        assert_eq!(previous_char_boundary("a😀b", 2), 0);
+        assert_eq!(word_left("a😀b", 5), 0);
     }
 }

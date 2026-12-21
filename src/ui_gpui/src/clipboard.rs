@@ -322,6 +322,7 @@ struct ClipboardWindow {
     selection: Range<usize>,
     selection_reversed: bool,
     marked_text: Option<Range<usize>>,
+    search_undo: Vec<SearchUndo>,
     refresh_generation: u64,
     settings_generation: u64,
     show_generation: u64,
@@ -349,6 +350,13 @@ struct ClipboardWindow {
     scrollbar_drag: Option<ScrollbarDrag>,
 }
 
+#[derive(Clone)]
+struct SearchUndo {
+    search: String,
+    selection: Range<usize>,
+    selection_reversed: bool,
+}
+
 impl ClipboardWindow {
     fn new(bridge: Bridge, cx: &mut Context<Self>) -> Self {
         let monitor = MonitorSnapshot::current();
@@ -365,6 +373,7 @@ impl ClipboardWindow {
             selection: 0..0,
             selection_reversed: false,
             marked_text: None,
+            search_undo: Vec::new(),
             refresh_generation: 0,
             settings_generation: 0,
             show_generation: 0,
@@ -862,95 +871,220 @@ impl ClipboardWindow {
         self.refresh(cx);
     }
 
+    fn record_search_undo(&mut self) {
+        self.search_undo.push(SearchUndo {
+            search: self.list.search.clone(),
+            selection: self.selection.clone(),
+            selection_reversed: self.selection_reversed,
+        });
+        if self.search_undo.len() > 64 {
+            self.search_undo.remove(0);
+        }
+    }
+
+    fn undo_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.search_undo.pop() else {
+            return false;
+        };
+        self.list.search = entry.search;
+        self.selection = entry.selection;
+        self.selection_reversed = entry.selection_reversed;
+        self.marked_text = None;
+        self.list.set_search(self.list.search.clone());
+        self.list_scroll_pixels = 0.0;
+        window.notify_text_input_changed(&self.focus_handle);
+        window.notify_text_selection_changed(&self.focus_handle);
+        self.refresh(cx);
+        true
+    }
+
+    fn search_ordered_selection(&self) -> (usize, usize) {
+        let len = self.list.search.len();
+        let start = self.selection.start.min(len);
+        let end = self.selection.end.min(len);
+        if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        }
+    }
+
+    fn search_selection_caret(&self) -> usize {
+        let (start, end) = self.search_ordered_selection();
+        if start == end {
+            start
+        } else if self.selection_reversed {
+            start
+        } else {
+            end
+        }
+    }
+
+    fn move_search_caret(
+        &mut self,
+        target: usize,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut target = target.min(self.list.search.len());
+        while target > 0 && !self.list.search.is_char_boundary(target) {
+            target -= 1;
+        }
+        if extend {
+            let (start, end) = self.search_ordered_selection();
+            let anchor = if start == end {
+                start
+            } else if self.selection_reversed {
+                end
+            } else {
+                start
+            };
+            self.selection = target.min(anchor)..target.max(anchor);
+            self.selection_reversed = target < anchor;
+        } else {
+            self.selection = target..target;
+            self.selection_reversed = false;
+        }
+        self.marked_text = None;
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
     fn edit_key(
         &mut self,
         key: &str,
         control: bool,
+        shift: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let len = self.list.search.len();
-        let (start, end) = (self.selection.start.min(len), self.selection.end.min(len));
+        let text = self.list.search.clone();
+        let len = text.len();
+        let (start, end) = self.search_ordered_selection();
         match key {
-            "backspace" => {
-                let range = if start == end {
-                    let previous = self.list.search[..start]
-                        .char_indices()
-                        .next_back()
-                        .map(|(index, _)| index)
-                        .unwrap_or(0);
-                    previous..start
-                } else {
-                    start..end
-                };
-                self.replace_search_range(
-                    Some(utf16_range(range, &self.list.search)),
-                    "",
-                    None,
-                    false,
-                    window,
-                    cx,
-                );
-                true
-            }
-            "delete" => {
-                let range = if start == end {
-                    let next = self.list.search[end..]
-                        .char_indices()
-                        .nth(1)
-                        .map(|(index, _)| end + index)
-                        .unwrap_or(len);
-                    end..next
-                } else {
-                    start..end
-                };
-                self.replace_search_range(
-                    Some(utf16_range(range, &self.list.search)),
-                    "",
-                    None,
-                    false,
-                    window,
-                    cx,
-                );
-                true
-            }
-            "left" => {
-                let target = if start == end {
-                    self.list.search[..start]
-                        .char_indices()
-                        .next_back()
-                        .map(|(index, _)| index)
-                        .unwrap_or(0)
-                } else {
+            "left" | "right" => {
+                let from = if start == end {
                     start
-                };
-                self.selection = target..target;
-                self.selection_reversed = false;
-                window.notify_text_selection_changed(&self.focus_handle);
-                cx.notify();
-                true
-            }
-            "right" => {
-                let target = if start == end {
-                    self.list.search[end..]
-                        .char_indices()
-                        .nth(1)
-                        .map(|(index, _)| end + index)
-                        .unwrap_or(len)
+                } else if shift {
+                    self.search_selection_caret()
+                } else if key == "left" {
+                    start
                 } else {
                     end
                 };
-                self.selection = target..target;
-                self.selection_reversed = false;
-                window.notify_text_selection_changed(&self.focus_handle);
-                cx.notify();
+                let target = if key == "left" {
+                    if control {
+                        search_word_left(&text, from)
+                    } else {
+                        search_previous_char_boundary(&text, from)
+                    }
+                } else if control {
+                    search_word_right(&text, from)
+                } else {
+                    search_next_char_boundary(&text, from)
+                };
+                self.move_search_caret(target, shift, window, cx);
+                true
+            }
+            "home" | "end" => {
+                let target = if key == "home" { 0 } else { len };
+                self.move_search_caret(target, shift, window, cx);
+                true
+            }
+            "backspace" | "delete" => {
+                let range = if start != end {
+                    start..end
+                } else if key == "backspace" {
+                    let from = if control {
+                        search_word_left(&text, start)
+                    } else {
+                        search_previous_char_boundary(&text, start)
+                    };
+                    from..start
+                } else {
+                    let to = if control {
+                        search_word_right(&text, end)
+                    } else {
+                        search_next_char_boundary(&text, end)
+                    };
+                    end..to
+                };
+                if !range.is_empty() {
+                    self.record_search_undo();
+                    self.replace_search_range(
+                        Some(utf16_range(range.clone(), &self.list.search)),
+                        "",
+                        None,
+                        false,
+                        window,
+                        cx,
+                    );
+                    self.selection = range.start..range.start;
+                    self.selection_reversed = false;
+                    window.notify_text_selection_changed(&self.focus_handle);
+                }
                 true
             }
             "a" if control => {
                 self.selection = 0..len;
                 self.selection_reversed = false;
+                self.marked_text = None;
                 window.notify_text_selection_changed(&self.focus_handle);
                 cx.notify();
+                true
+            }
+            "c" if control => {
+                if start != end {
+                    cx.write_to_clipboard(GpuiClipboardItem::new_string(
+                        text[start..end].to_owned(),
+                    ));
+                }
+                true
+            }
+            "x" if control => {
+                if start != end {
+                    cx.write_to_clipboard(GpuiClipboardItem::new_string(
+                        text[start..end].to_owned(),
+                    ));
+                    self.record_search_undo();
+                    self.replace_search_range(
+                        Some(utf16_range(start..end, &self.list.search)),
+                        "",
+                        None,
+                        false,
+                        window,
+                        cx,
+                    );
+                    self.selection = start..start;
+                    self.selection_reversed = false;
+                    window.notify_text_selection_changed(&self.focus_handle);
+                }
+                true
+            }
+            "v" if control => {
+                if let Some(pasted) = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .map(|text| text.replace(['\r', '\n'], " "))
+                {
+                    if !pasted.is_empty() {
+                        self.record_search_undo();
+                        self.replace_search_range(
+                            Some(utf16_range(start..end, &self.list.search)),
+                            &pasted,
+                            None,
+                            false,
+                            window,
+                            cx,
+                        );
+                        window.notify_text_selection_changed(&self.focus_handle);
+                    }
+                }
+                true
+            }
+            "z" if control && !shift => {
+                self.undo_search(window, cx);
                 true
             }
             _ => false,
@@ -967,6 +1101,9 @@ impl ClipboardWindow {
         // these keys as window actions would paste or hide mid-composition.
         if should_defer_key_during_composition(self.marked_text.is_some(), key) {
             cx.stop_propagation();
+            return;
+        }
+        if self.marked_text.is_some() && !modifiers.control {
             return;
         }
         if key == "escape" {
@@ -1054,6 +1191,14 @@ impl ClipboardWindow {
             }
             return;
         }
+        if search_focused
+            && matches!(key, "home" | "end" | "left" | "right")
+            && self.edit_key(key, modifiers.control, modifiers.shift, window, cx)
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if let Some(key) = clipboard_key(key) {
             let action = self.list.handle_key(key, modifiers);
             self.ensure_selected_list_scroll(now_ms());
@@ -1065,7 +1210,8 @@ impl ClipboardWindow {
                 return;
             }
         }
-        if search_focused && self.edit_key(key, modifiers.control, window, cx) {
+        if search_focused && self.edit_key(key, modifiers.control, modifiers.shift, window, cx) {
+            window.prevent_default();
             cx.stop_propagation();
         }
     }
@@ -2487,6 +2633,18 @@ impl EntityInputHandler for ClipboardWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let before = self.list.search.clone();
+        let replacement = range
+            .clone()
+            .or(self.marked_text.clone())
+            .unwrap_or_else(|| utf16_range(self.selection.clone(), &before));
+        let start = utf16_offset_to_byte(&before, replacement.start);
+        let end = utf16_offset_to_byte(&before, replacement.end);
+        let mut next = before.clone();
+        next.replace_range(start..end, &text.replace(['\r', '\n'], " "));
+        if next != before {
+            self.record_search_undo();
+        }
         self.replace_search_range(range, text, None, false, window, cx);
     }
 
@@ -2498,6 +2656,20 @@ impl EntityInputHandler for ClipboardWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.marked_text.is_none() {
+            let before = self.list.search.clone();
+            let replacement = range
+                .clone()
+                .or_else(|| Some(utf16_range(self.selection.clone(), &before)))
+                .unwrap_or_default();
+            let start = utf16_offset_to_byte(&before, replacement.start);
+            let end = utf16_offset_to_byte(&before, replacement.end);
+            let mut next = before.clone();
+            next.replace_range(start..end, &new_text.replace(['\r', '\n'], " "));
+            if next != before {
+                self.record_search_undo();
+            }
+        }
         self.replace_search_range(range, new_text, new_selected_range, true, window, cx);
     }
 
@@ -3564,6 +3736,78 @@ fn utf16_range(range: Range<usize>, value: &str) -> Range<usize> {
     byte_to_utf16(value, range.start)..byte_to_utf16(value, range.end)
 }
 
+fn search_is_word_char(ch: char) -> bool {
+    ch == '_' || ch.is_alphanumeric()
+}
+
+fn search_floor_char_boundary(text: &str, mut index: usize) -> usize {
+    index = index.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn search_previous_char_boundary(text: &str, index: usize) -> usize {
+    let index = search_floor_char_boundary(text, index);
+    text[..index]
+        .char_indices()
+        .next_back()
+        .map(|(offset, _)| offset)
+        .unwrap_or(0)
+}
+
+fn search_next_char_boundary(text: &str, index: usize) -> usize {
+    let index = search_floor_char_boundary(text, index);
+    text[index..]
+        .char_indices()
+        .nth(1)
+        .map(|(offset, _)| index + offset)
+        .unwrap_or(text.len())
+}
+
+fn search_word_left(text: &str, index: usize) -> usize {
+    let mut position = search_floor_char_boundary(text, index);
+    while position > 0 {
+        let previous = search_previous_char_boundary(text, position);
+        let ch = text[previous..position].chars().next().unwrap_or('\0');
+        if search_is_word_char(ch) {
+            break;
+        }
+        position = previous;
+    }
+    while position > 0 {
+        let previous = search_previous_char_boundary(text, position);
+        let ch = text[previous..position].chars().next().unwrap_or('\0');
+        if !search_is_word_char(ch) {
+            break;
+        }
+        position = previous;
+    }
+    position
+}
+
+fn search_word_right(text: &str, index: usize) -> usize {
+    let mut position = search_floor_char_boundary(text, index);
+    while position < text.len() {
+        let next = search_next_char_boundary(text, position);
+        let ch = text[position..next].chars().next().unwrap_or('\0');
+        if search_is_word_char(ch) {
+            break;
+        }
+        position = next;
+    }
+    while position < text.len() {
+        let next = search_next_char_boundary(text, position);
+        let ch = text[position..next].chars().next().unwrap_or('\0');
+        if !search_is_word_char(ch) {
+            break;
+        }
+        position = next;
+    }
+    position
+}
+
 /// Applies a platform text edit. `range`, `marked_text`, and
 /// `new_selected_range` are UTF-16 offsets; the returned selection is a byte
 /// range for internal string editing, while the returned mark remains UTF-16.
@@ -4048,5 +4292,16 @@ mod tests {
             context_menu_position(point(px(100.0), px(120.0)), 440.0, 560.0),
             (92.0, 112.0)
         );
+    }
+
+    #[test]
+    fn search_editing_helpers_respect_utf8_words_and_boundaries() {
+        let text = "alpha beta_2 你好!";
+        assert_eq!(search_word_left(text, text.len()), text.find('你').unwrap());
+        assert_eq!(search_word_right(text, 0), 5);
+        assert_eq!(search_word_right(text, 6), 12);
+        assert_eq!(search_next_char_boundary("a😀b", 1), 5);
+        assert_eq!(search_previous_char_boundary("a😀b", 5), 1);
+        assert_eq!(search_previous_char_boundary("a😀b", 2), 0);
     }
 }
