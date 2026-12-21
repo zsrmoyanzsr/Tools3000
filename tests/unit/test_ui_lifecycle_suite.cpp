@@ -9,6 +9,7 @@
 #include <shellapi.h>
 
 #include "ui/ToastStyle.h"
+#include "ui/NativeCommandWindow.h"
 #include "ui/PasteQueueOverlay.h"
 #include "ui/CinemaZoomEngine.h"
 #include "ui/SpotlightOverlay.h"
@@ -91,4 +92,104 @@ TEST(UiThreadJoinTest, PumpsCrossThreadSentMessagesDuringShutdown) {
     tools3000::core::joinWorkerWhilePumpingSentMessages(worker);
     EXPECT_TRUE(sendCompleted.load(std::memory_order_acquire));
     DestroyWindow(window);
+}
+
+TEST(NativeLauncherViewportTest, KeepsEightVisibleRowsAndReachesEveryResult) {
+    using tools3000::ui::launcher_viewport::State;
+    State state;
+    state.reset(20);
+    std::vector<int> visited;
+    for (int i = 0; i < 20; ++i) {
+        visited.push_back(state.selected);
+        EXPECT_EQ(state.visibleCount(), 8);
+        EXPECT_GE(state.firstVisible, 0);
+        EXPECT_LE(state.firstVisible + state.visibleCount(), 20);
+        EXPECT_GE(state.selected, state.firstVisible);
+        EXPECT_LT(state.selected, state.firstVisible + state.visibleCount());
+        state.move(1);
+    }
+    EXPECT_EQ(visited, std::vector<int>({0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+                                         10, 11, 12, 13, 14, 15, 16, 17, 18, 19}));
+    state.move(1);
+    EXPECT_EQ(state.selected, 19);
+    state.move(-100);
+    EXPECT_EQ(state.selected, 0);
+    EXPECT_EQ(state.firstVisible, 0);
+}
+
+TEST(NativeLauncherViewportTest, PageHomeEndAndWheelKeepSelectionVisible) {
+    using tools3000::ui::launcher_viewport::State;
+    State state;
+    state.reset(25);
+    state.page(1);
+    EXPECT_EQ(state.selected, 8);
+    EXPECT_EQ(state.firstVisible, 8);
+    state.page(1);
+    EXPECT_EQ(state.selected, 16);
+    EXPECT_EQ(state.firstVisible, 16);
+    state.page(1);
+    EXPECT_EQ(state.selected, 24);
+    EXPECT_EQ(state.firstVisible, 17);
+    state.edge(false);
+    EXPECT_EQ(state.selected, 0);
+    EXPECT_EQ(state.firstVisible, 0);
+    state.edge(true);
+    EXPECT_EQ(state.selected, 24);
+    EXPECT_EQ(state.firstVisible, 17);
+    state.page(-1);
+    EXPECT_EQ(state.selected, 16);
+    EXPECT_EQ(state.firstVisible, 9);
+    state.page(-1);
+    EXPECT_EQ(state.selected, 8);
+    EXPECT_EQ(state.firstVisible, 1);
+    state.page(-1);
+    EXPECT_EQ(state.selected, 0);
+    EXPECT_EQ(state.firstVisible, 0);
+    state.scroll(3);
+    EXPECT_EQ(state.firstVisible, 3);
+    EXPECT_EQ(state.selected, 3);
+    state.scroll(-3);
+    EXPECT_EQ(state.firstVisible, 0);
+    EXPECT_EQ(state.selected, 3);
+    state.scroll(100);
+    EXPECT_EQ(state.firstVisible, 17);
+    EXPECT_EQ(state.selected, 17);
+    state.scroll(-100);
+    EXPECT_EQ(state.firstVisible, 0);
+    EXPECT_EQ(state.selected, 7);
+}
+
+TEST(NativeLauncherViewportTest, ShortEmptyAndResetResultsRemainBounded) {
+    using tools3000::ui::launcher_viewport::State;
+    State state;
+    state.reset(0);
+    state.move(1);
+    state.page(1);
+    state.edge(true);
+    state.scroll(3);
+    EXPECT_EQ(state.visibleCount(), 0);
+    EXPECT_EQ(state.selected, 0);
+    EXPECT_EQ(state.firstVisible, 0);
+
+    state.reset(3);
+    state.edge(true);
+    EXPECT_EQ(state.selected, 2);
+    EXPECT_EQ(state.firstVisible, 0);
+    EXPECT_EQ(state.visibleCount(), 3);
+    state.reset(12);
+    EXPECT_EQ(state.selected, 0);
+    EXPECT_EQ(state.firstVisible, 0);
+    EXPECT_EQ(state.visibleCount(), 8);
+}
+
+TEST(NativeLauncherViewportTest, UnmodifiedHomeEndNavigateResultsWhileModifiedKeysPreserveInputEditing) {
+    using tools3000::ui::launcher_viewport::isListBoundaryKey;
+    EXPECT_TRUE(isListBoundaryKey(VK_HOME, false, false));
+    EXPECT_TRUE(isListBoundaryKey(VK_END, false, false));
+    EXPECT_FALSE(isListBoundaryKey(VK_HOME, false, true));
+    EXPECT_FALSE(isListBoundaryKey(VK_END, false, true));
+    EXPECT_FALSE(isListBoundaryKey(VK_HOME, true, false));
+    EXPECT_FALSE(isListBoundaryKey(VK_END, true, false));
+    EXPECT_FALSE(isListBoundaryKey(VK_END, true, true));
+    EXPECT_FALSE(isListBoundaryKey(VK_NEXT, false, false));
 }

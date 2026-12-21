@@ -58,8 +58,9 @@ public:
     // MainThreadDispatcher and copy the returned UTF-8 DTOs into its own thread.
     void warmup();
 
-    // limit == 0 returns every row produced by the existing indexes. The Win32
-    // caller passes 8 explicitly to preserve its current visible-row behavior.
+    // limit == 0 returns every row produced by the existing indexes. A nonzero
+    // limit is one shared total budget across all sources. The Win32 caller uses
+    // 0 and keeps its eight-row visible window/scroll offset in the UI layer.
     LauncherQueryResult query(std::string_view query, std::string_view category = {}, std::size_t limit = 0);
 
     LauncherActivationResult activate(std::string_view rowId);

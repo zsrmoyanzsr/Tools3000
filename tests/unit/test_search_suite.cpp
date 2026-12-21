@@ -21,6 +21,7 @@
 #include "core/utils/WinUtils.h"
 #include "core/utils/PathOperations.h"
 #include "search/SearchPropertyExtractor.h"
+#include "search/LauncherBackend.h"
 #include "search/ServiceStartupPolicy.h"
 #include "service/PipeEndpoint.h"
 #include "service/PipeClientAuth.h"
@@ -60,3 +61,37 @@
 #include <vector>
 
 #include "test_search.inc"
+
+TEST(LauncherBackendLimitTest, ZeroIsUnboundedAndExplicitLimitIsTotalBudget) {
+    tools3000::search::LauncherBackend backend;
+    const auto all = backend.query("cmd:", {});
+    ASSERT_GT(all.rows.size(), 8u);
+
+    for (const std::size_t limit : {std::size_t{1}, std::size_t{8}, std::size_t{24}}) {
+        const auto limited = backend.query("cmd:", {}, limit);
+        EXPECT_LE(limited.rows.size(), limit);
+        for (std::size_t i = 0; i < limited.rows.size(); ++i) {
+            EXPECT_EQ(limited.rows[i].id, all.rows[i].id);
+            EXPECT_EQ(limited.rows[i].path, all.rows[i].path);
+        }
+    }
+}
+
+TEST(LauncherBackendLimitTest, AppendedSourcesShareTheExplicitLimitWithoutTruncatingUnlimitedResults) {
+    nlohmann::json items = nlohmann::json::array();
+    for (int i = 0; i < 20; ++i) {
+        items.push_back({{"name", "App " + std::to_string(i)},
+                         {"path", "C:\\Apps\\App" + std::to_string(i) + ".exe"},
+                         {"resultType", "app"}});
+    }
+
+    std::vector<tools3000::search::LauncherRow> rows;
+    tools3000::search::appendLauncherRows(rows, items, "", "open", false);
+    tools3000::search::appendLauncherRows(rows, items, "", "open", false);
+    EXPECT_EQ(rows.size(), 40u);
+
+    rows.clear();
+    tools3000::search::appendLauncherRows(rows, items, "", "open", false, 8);
+    tools3000::search::appendLauncherRows(rows, items, "", "open", false, 8);
+    EXPECT_EQ(rows.size(), 8u);
+}

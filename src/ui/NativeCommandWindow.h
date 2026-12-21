@@ -16,6 +16,79 @@
 
 namespace tools3000::ui {
 
+// UI-independent row-window state. Keeping this separate from HWND handling
+// lets unit tests exercise every selection/scroll invariant without a live UI.
+namespace launcher_viewport {
+
+constexpr int kMaxVisibleRows = 8;
+
+// Unmodified Home/End navigate the result list. Ctrl/Shift preserve the input
+// caret/selection behavior (including Ctrl+Shift selection).
+inline bool isListBoundaryKey(WPARAM key, bool ctrl, bool shift) noexcept {
+    return (key == VK_HOME || key == VK_END) && !ctrl && !shift;
+}
+
+struct State {
+    int rowCount = 0;
+    int selected = 0;
+    int firstVisible = 0;
+
+    int visibleCount() const noexcept {
+        return rowCount < kMaxVisibleRows ? rowCount : kMaxVisibleRows;
+    }
+
+    void reset(int count) noexcept {
+        rowCount = count > 0 ? count : 0;
+        selected = 0;
+        firstVisible = 0;
+    }
+
+    void select(int index) noexcept {
+        if (rowCount == 0) {
+            selected = 0;
+            firstVisible = 0;
+            return;
+        }
+        selected = index < 0 ? 0 : (index >= rowCount ? rowCount - 1 : index);
+        const int lastVisible = firstVisible + visibleCount() - 1;
+        if (selected < firstVisible) firstVisible = selected;
+        if (selected > lastVisible) firstVisible = selected - visibleCount() + 1;
+    }
+
+    void move(int delta) noexcept {
+        select(selected + delta);
+    }
+
+    void page(int direction) noexcept {
+        if (visibleCount() == 0) return;
+        const int maxOffset = rowCount - visibleCount();
+        if (direction < 0) {
+            firstVisible = firstVisible > visibleCount() ? firstVisible - visibleCount() : 0;
+        } else {
+            firstVisible = firstVisible + visibleCount() < maxOffset
+                ? firstVisible + visibleCount() : maxOffset;
+        }
+        move(direction * visibleCount());
+    }
+
+    void edge(bool last) noexcept {
+        select(last ? rowCount - 1 : 0);
+    }
+
+    void scroll(int delta) noexcept {
+        if (rowCount == 0) return;
+        const int maxOffset = rowCount - visibleCount();
+        firstVisible += delta;
+        if (firstVisible < 0) firstVisible = 0;
+        if (firstVisible > maxOffset) firstVisible = maxOffset;
+        const int lastVisible = firstVisible + visibleCount() - 1;
+        if (selected < firstVisible) select(firstVisible);
+        else if (selected > lastVisible) select(lastVisible);
+    }
+};
+
+}  // namespace launcher_viewport
+
 class NativeCommandWindow {
 public:
     static NativeCommandWindow& instance();
@@ -42,6 +115,8 @@ private:
     void show(bool clipboard);
     void refresh();
     void moveSelection(int delta);
+    void scrollSelection(int delta);
+    bool handleSelectionKey(WPARAM key);
     void setSelection(int index);
     void activateSelection();
     void activateIndex(int index);
@@ -89,7 +164,7 @@ private:
     std::vector<std::pair<std::wstring, size_t>> m_undo;
     std::vector<CommandRow> m_rows;
     tools3000::search::LauncherBackend m_launcher;
-    int m_selected = 0;
+    launcher_viewport::State m_viewport;
     POINT m_hoverGateOrigin{};
     bool m_hoverArmed = false;
     int m_fontDpi = 0;
