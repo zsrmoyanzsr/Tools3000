@@ -5,6 +5,8 @@
 //! milliseconds, matching the clipboard store DTO. Date helpers use UTC because
 //! converting to the machine's local time zone would require platform APIs.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_WINDOW_WIDTH: f64 = 440.0;
@@ -63,6 +65,9 @@ pub struct ClipboardItem {
     pub line_count: usize,
     #[serde(default)]
     pub image_file: String,
+    /// Absolute, host-validated path to the image blob. Optional for older hosts.
+    #[serde(default)]
+    pub image_path: Option<PathBuf>,
     #[serde(default)]
     pub image_width: u32,
     #[serde(default)]
@@ -144,10 +149,15 @@ pub struct PreviewPlacement {
     pub side: PreviewSide,
 }
 
-/// Place the preview outside the clipboard window, preferring the right side.
-/// If neither side fits, the rect is clamped into the work area and shrunk only
-/// when the work area itself is smaller than the preview plus its margins.
-pub fn preview_placement(window_rect: Rect, work_area: Rect, is_image: bool) -> PreviewPlacement {
+/// Place the full-size preview outside the clipboard window, preferring the
+/// right side. The fixed 292 dip width and 328/180 dip heights are contracts:
+/// never shrink or clamp the preview over the list. If neither side fits within
+/// the 4 dip work-area margins, return `None` so the caller hides the preview.
+pub fn preview_placement(
+    window_rect: Rect,
+    work_area: Rect,
+    is_image: bool,
+) -> Option<PreviewPlacement> {
     let height = if is_image {
         IMAGE_PREVIEW_HEIGHT
     } else {
@@ -163,25 +173,25 @@ pub fn preview_placement(window_rect: Rect, work_area: Rect, is_image: bool) -> 
         )
     };
 
-    let work_width = (work_area.width - 2.0 * WORK_AREA_MARGIN).max(0.0);
-    let work_height = (work_area.height - 2.0 * WORK_AREA_MARGIN).max(0.0);
-    let width = PREVIEW_WIDTH.min(work_width);
-    let height = height.min(work_height);
     let min_x = work_area.x + WORK_AREA_MARGIN;
+    let max_x = work_area.right() - WORK_AREA_MARGIN;
     let min_y = work_area.y + WORK_AREA_MARGIN;
-    let max_x = (work_area.right() - WORK_AREA_MARGIN - width).max(min_x);
-    let max_y = (work_area.bottom() - WORK_AREA_MARGIN - height).max(min_y);
+    let max_y = work_area.bottom() - WORK_AREA_MARGIN;
+    if max_x - min_x < PREVIEW_WIDTH || max_y - min_y < height {
+        return None;
+    }
 
-    PreviewPlacement {
+    let placement = PreviewPlacement {
         rect: Rect::new(
-            x.clamp(min_x, max_x),
+            x,
             // Prefer the window's top edge, matching the existing Win32 host.
-            window_rect.y.clamp(min_y, max_y),
-            width,
+            window_rect.y.clamp(min_y, max_y - height),
+            PREVIEW_WIDTH,
             height,
         ),
         side,
-    }
+    };
+    (placement.rect.x >= min_x && placement.rect.right() <= max_x).then_some(placement)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -635,6 +645,7 @@ mod tests {
         assert_eq!(entry.char_count, 5);
         assert_eq!(entry.line_count, 1);
         assert_eq!(entry.image_file, "");
+        assert_eq!(entry.image_path, None);
         assert_eq!(entry.image_width, 0);
         assert_eq!(entry.image_height, 0);
         assert_eq!(entry.source_app, "Editor");
@@ -659,6 +670,7 @@ mod tests {
     fn page_dto_round_trips_optional_details() {
         let mut entry = item(1, ClipboardKind::Image, "image");
         entry.image_file = "a.png".into();
+        entry.image_path = Some(PathBuf::from(r"D:\clipboard\blobs\a.png"));
         entry.text = Some("detail".into());
         entry.html_file = Some("a.html".into());
         let page = ClipboardPage {
@@ -668,6 +680,7 @@ mod tests {
         let encoded = serde_json::to_string(&page).unwrap();
         assert!(encoded.contains(r#""hasRichText":false"#));
         assert!(encoded.contains(r#""hiddenPinnedCount":0"#));
+        assert!(encoded.contains(r#""imagePath":"D:\\clipboard\\blobs\\a.png""#));
         assert_eq!(
             serde_json::from_str::<ClipboardPage>(&encoded).unwrap(),
             page
@@ -687,6 +700,7 @@ mod tests {
             Rect::new(0.0, 0.0, 1920.0, 1080.0),
             true,
         );
+        let placement = placement.expect("right side has room");
         assert_eq!(placement.side, PreviewSide::Right);
         assert_eq!(placement.rect, Rect::new(548.0, 200.0, 292.0, 328.0));
     }
@@ -698,6 +712,7 @@ mod tests {
             Rect::new(0.0, 0.0, 1500.0, 1080.0),
             false,
         );
+        let placement = placement.expect("left side has room");
         assert_eq!(placement.side, PreviewSide::Left);
         assert_eq!(placement.rect, Rect::new(700.0, 200.0, 292.0, 180.0));
     }
@@ -709,29 +724,82 @@ mod tests {
             Rect::new(0.0, 0.0, 1920.0, 1080.0),
             true,
         );
-        assert_close(placement.rect.y, 1080.0 - 4.0 - 328.0);
+        assert_close(
+            placement.expect("right side has room").rect.y,
+            1080.0 - 4.0 - 328.0,
+        );
         let top = preview_placement(
             Rect::new(100.0, -50.0, 440.0, 560.0),
             Rect::new(0.0, 0.0, 1920.0, 1080.0),
             false,
         );
-        assert_close(top.rect.y, 4.0);
+        assert_close(top.expect("right side has room").rect.y, 4.0);
     }
 
     #[test]
-    fn preview_placement_clamps_horizontally_in_narrow_work_area() {
+    fn preview_placement_hides_instead_of_overlapping_when_neither_side_fits() {
         let work = Rect::new(50.0, 100.0, 300.0, 500.0);
-        let placement = preview_placement(Rect::new(60.0, 150.0, 100.0, 400.0), work, false);
-        assert_close(placement.rect.x, 54.0);
-        assert_close(placement.rect.width, 292.0);
-        assert!(placement.rect.right() <= work.right() - WORK_AREA_MARGIN);
-
-        let tiny = preview_placement(
-            Rect::new(60.0, 150.0, 100.0, 400.0),
-            Rect::new(50.0, 100.0, 280.0, 180.0),
-            true,
+        assert_eq!(
+            preview_placement(Rect::new(60.0, 150.0, 100.0, 400.0), work, false),
+            None
         );
-        assert_eq!(tiny.rect, Rect::new(54.0, 104.0, 272.0, 172.0));
+
+        assert_eq!(
+            preview_placement(
+                Rect::new(60.0, 150.0, 100.0, 400.0),
+                Rect::new(50.0, 100.0, 280.0, 180.0),
+                true,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn preview_placement_keeps_fixed_size_and_never_overlaps_window() {
+        let window = Rect::new(400.0, 100.0, 440.0, 560.0);
+        let work = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let right = preview_placement(window, work, true).unwrap();
+        assert!(right.rect.x >= window.right() + PREVIEW_GAP);
+        assert_eq!(right.rect.width, PREVIEW_WIDTH);
+        assert_eq!(right.rect.height, IMAGE_PREVIEW_HEIGHT);
+
+        let near_right_edge = Rect::new(1200.0, 100.0, 440.0, 560.0);
+        let left = preview_placement(near_right_edge, work, false).unwrap();
+        assert_eq!(left.side, PreviewSide::Left);
+        assert!(left.rect.right() <= near_right_edge.x - PREVIEW_GAP);
+        assert_eq!(left.rect.width, PREVIEW_WIDTH);
+        assert_eq!(left.rect.height, TEXT_PREVIEW_HEIGHT);
+
+        let no_vertical_room = Rect::new(0.0, 0.0, 1920.0, 320.0);
+        assert_eq!(preview_placement(window, no_vertical_room, true), None);
+    }
+
+    #[test]
+    fn image_path_dto_is_optional_and_accepts_absolute_paths() {
+        let old: ClipboardItem =
+            serde_json::from_str(r#"{"id":1,"kind":"image","imageFile":"a.png"}"#).unwrap();
+        assert_eq!(old.image_path, None);
+
+        let new: ClipboardItem = serde_json::from_str(
+            r#"{"id":1,"kind":"image","imageFile":"a.png","imagePath":"D:\\clipboard\\blobs\\a.png"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            new.image_path,
+            Some(PathBuf::from(r"D:\clipboard\blobs\a.png"))
+        );
+    }
+
+    #[test]
+    fn preview_placement_rejects_too_short_work_area() {
+        assert_eq!(
+            preview_placement(
+                Rect::new(60.0, 150.0, 100.0, 400.0),
+                Rect::new(0.0, 0.0, 1920.0, 180.0),
+                false,
+            ),
+            None
+        );
     }
 
     #[test]

@@ -14,13 +14,13 @@ use std::ops::Range;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    div, fill, point, prelude::*, px, relative, rgb, rgba, size, App, AppContext, AsyncApp, Bounds,
-    ClipboardItem as GpuiClipboardItem, ContentMask, Context, Element, ElementId,
+    div, fill, img, point, prelude::*, px, relative, rgb, rgba, size, AnyElement, App, AppContext,
+    AsyncApp, Bounds, ClipboardItem as GpuiClipboardItem, ContentMask, Context, Element, ElementId,
     ElementInputHandler, EntityInputHandler, FocusHandle, FontWeight, GlobalElementId, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, ShapedLine,
-    SharedString, StatefulInteractiveElement, Styled, TextAlign, TextRun, UTF16Selection,
-    UnderlineStyle, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    ShapedLine, SharedString, StatefulInteractiveElement, Styled, StyledImage, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -41,7 +41,7 @@ pub(crate) const CAPABILITY: u32 = 1 << 1;
 thread_local! {
     static WINDOW: RefCell<Option<WindowHandle<ClipboardWindow>>> = const { RefCell::new(None) };
     static PREVIEW: RefCell<Option<WindowHandle<ClipboardPreview>>> = const { RefCell::new(None) };
-    static PENDING_PREVIEW: RefCell<Option<(ClipboardItem, Option<String>, crate::clipboard_model::PreviewPlacement, f64)>> = const { RefCell::new(None) };
+    static PENDING_PREVIEW: RefCell<Option<(ClipboardItem, Option<String>, Option<crate::clipboard_model::PreviewPlacement>, f64)>> = const { RefCell::new(None) };
     static CREATING_WINDOW: Cell<bool> = const { Cell::new(false) };
     static CREATING_PREVIEW: Cell<bool> = const { Cell::new(false) };
     static WANTED_VISIBLE: Cell<bool> = const { Cell::new(false) };
@@ -574,6 +574,12 @@ impl ClipboardWindow {
             self.monitor.dip_rect(self.monitor.work_area),
             item.kind == ClipboardKind::Image,
         );
+        if placement.is_none() {
+            self.preview_id = None;
+            self.preview_text = None;
+            hide_preview_window(&mut cx.to_async());
+            return;
+        }
         update_preview_window(
             item.clone(),
             self.preview_text.clone(),
@@ -581,7 +587,7 @@ impl ClipboardWindow {
             self.monitor.scale,
             &mut cx.to_async(),
         );
-        if item.text.is_none() {
+        if item.text.is_none() || (item.kind == ClipboardKind::Image && item.image_path.is_none()) {
             let bridge = self.bridge.clone();
             let item_id = item.id;
             let window = window_handle();
@@ -604,9 +610,6 @@ impl ClipboardWindow {
                 else {
                     return;
                 };
-                let Some(text) = item.text.clone() else {
-                    return;
-                };
                 if let Some(window) = window {
                     let current = window
                         .read_with(cx, |view, _| {
@@ -617,15 +620,21 @@ impl ClipboardWindow {
                         return;
                     }
                     let _ = window.update(cx, |view, _, cx| {
-                        view.preview_text = Some(text.clone());
+                        view.preview_text = item.text.clone();
                         let placement = preview_placement(
                             view.monitor.dip_rect(view.window_rect),
                             view.monitor.dip_rect(view.monitor.work_area),
                             item.kind == ClipboardKind::Image,
                         );
+                        if placement.is_none() {
+                            view.preview_id = None;
+                            view.preview_text = None;
+                            hide_preview_window(&mut cx.to_async());
+                            return;
+                        }
                         update_preview_window(
                             item,
-                            Some(text),
+                            view.preview_text.clone(),
                             placement,
                             view.monitor.scale,
                             &mut cx.to_async(),
@@ -1066,6 +1075,19 @@ impl Render for ClipboardWindow {
             let item_id = item.id;
             let title = row_title(item);
             let meta = row_meta(item, now);
+            let thumbnail = (item.kind == ClipboardKind::Image).then(|| {
+                let fallback_item = item.clone();
+                div()
+                    .w(px(40.0))
+                    .h(px(40.0))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .rounded(px(layout::RADIUS_SMALL))
+                    .child(clipboard_image(item.image_path.as_deref(), move || {
+                        image_placeholder(&fallback_item, true)
+                    }))
+                    .into_any_element()
+            });
             rows.push(
                 div()
                     .id(("clipboard-row", item_id))
@@ -1136,6 +1158,7 @@ impl Render for ClipboardWindow {
                             .flex()
                             .items_center()
                             .gap(px(layout::SPACE_SM))
+                            .children(thumbnail)
                             .child(
                                 div()
                                     .flex_1()
@@ -1557,68 +1580,11 @@ impl Render for ClipboardPreview {
                         )
                     })
                     .when(self.item.kind == ClipboardKind::Image, |this| {
-                        this.child(
-                            div()
-                                .w_full()
-                                .h_full()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(6.0))
-                                .text_center()
-                                .child(
-                                    div()
-                                        .w(px(64.0))
-                                        .h(px(52.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(layout::RADIUS_MEDIUM))
-                                        .border_1()
-                                        .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-                                        .bg(rgb(colors::TRACK.to_rgb_u32()))
-                                        .text_size(px(24.0))
-                                        .text_color(rgb(colors::MUTED.to_rgb_u32()))
-                                        .child("▧"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(typography::CLIPBOARD_ROW_TITLE_SIZE))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child("图片预览"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
-                                        .text_color(rgb(colors::MUTED.to_rgb_u32()))
-                                        .child(format!(
-                                            "{} × {} 像素",
-                                            self.item.image_width, self.item.image_height
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .max_w_full()
-                                        .px(px(layout::SPACE_MD))
-                                        .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
-                                        .text_color(rgb(colors::MUTED.to_rgb_u32()))
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .child(if self.item.image_file.is_empty() {
-                                            "存储于剪贴板历史".to_owned()
-                                        } else {
-                                            self.item.image_file.clone()
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(typography::CLIPBOARD_COUNT_SIZE))
-                                        .text_color(rgb(colors::MUTED.to_rgb_u32()))
-                                        .child("当前版本仅展示元信息，不伪造缩略图"),
-                                ),
-                        )
+                        let item = self.item.clone();
+                        let image_path = item.image_path.clone();
+                        this.child(clipboard_image(image_path.as_deref(), move || {
+                            image_placeholder(&item, false)
+                        }))
                     })
                     .when(
                         matches!(self.item.kind, ClipboardKind::Text | ClipboardKind::Files),
@@ -2291,10 +2257,22 @@ fn watch_focus(
 fn update_preview_window(
     item: ClipboardItem,
     text: Option<String>,
-    placement: crate::clipboard_model::PreviewPlacement,
+    placement: Option<crate::clipboard_model::PreviewPlacement>,
     scale: f64,
     cx: &mut AsyncApp,
 ) {
+    let Some(placement) = placement else {
+        // A narrow work area must never produce a compressed preview over the
+        // clipboard list. Keep the latest request so an in-flight creation is
+        // hidden as soon as it finishes.
+        if CREATING_PREVIEW.get() {
+            PENDING_PREVIEW.with(|slot| {
+                *slot.borrow_mut() = Some((item, text, None, scale));
+            });
+        }
+        hide_preview_window(cx);
+        return;
+    };
     if let Some(handle) = preview_handle() {
         if handle
             .update(cx, |preview, window, cx| {
@@ -2312,7 +2290,7 @@ fn update_preview_window(
     }
     if CREATING_PREVIEW.replace(true) {
         PENDING_PREVIEW.with(|slot| {
-            *slot.borrow_mut() = Some((item, text, placement, scale));
+            *slot.borrow_mut() = Some((item, text, Some(placement), scale));
         });
         return;
     }
@@ -2334,18 +2312,21 @@ fn update_preview_window(
         match opening.await {
             Ok(handle) => {
                 PREVIEW.with(|slot| *slot.borrow_mut() = Some(handle));
-                let result = handle.update(cx, |_, window, cx| {
-                    position_preview_window(window, placement.rect, scale);
-                    cx.notify();
-                });
-                if result.is_err() {
-                    clear_preview_handle();
-                }
                 CREATING_PREVIEW.set(false);
                 if let Some((item, text, placement, scale)) =
                     PENDING_PREVIEW.with(|slot| slot.borrow_mut().take())
                 {
                     update_preview_window(item, text, placement, scale, cx);
+                } else {
+                    if handle
+                        .update(cx, |_, window, cx| {
+                            position_preview_window(window, placement.rect, scale);
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        clear_preview_handle();
+                    }
                 }
             }
             Err(_) => CREATING_PREVIEW.set(false),
@@ -2355,6 +2336,13 @@ fn update_preview_window(
 }
 
 fn hide_preview_window(cx: &mut AsyncApp) {
+    if CREATING_PREVIEW.get() {
+        // Cancel a not-yet-created preview as well; otherwise its original
+        // request could show the window after the list was hidden or cleared.
+        PENDING_PREVIEW.with(|slot| {
+            *slot.borrow_mut() = Some((ClipboardItem::default(), None, None, 1.0));
+        });
+    }
     if let Some(handle) = preview_handle() {
         if handle
             .update(cx, |_, window, _| window_shell::hide_window(window))
@@ -2577,7 +2565,7 @@ fn row_meta(item: &ClipboardItem, now: u64) -> String {
 fn preview_body(item: &ClipboardItem, detail: Option<&str>) -> String {
     match item.kind {
         ClipboardKind::Image => format!(
-            "图片预览\n{} × {}\n{}\n\n当前版本展示图片元信息与占位，不异步解码图片。",
+            "图片预览\n{} × {}\n{}",
             item.image_width,
             item.image_height,
             if item.image_file.is_empty() {
@@ -2595,6 +2583,92 @@ fn preview_body(item: &ClipboardItem, detail: Option<&str>) -> String {
             4000,
         ),
     }
+}
+
+/// Render only host-provided absolute image paths. GPUI owns asynchronous decode
+/// and invokes the fallback for missing or invalid files; no synthetic thumbnail
+/// is presented as a successfully decoded image.
+fn clipboard_image(
+    image_path: Option<&std::path::Path>,
+    fallback: impl Fn() -> AnyElement + 'static,
+) -> AnyElement {
+    match image_path.filter(|path| path.is_absolute()) {
+        Some(path) => img(path.to_path_buf())
+            .size_full()
+            .object_fit(ObjectFit::Contain)
+            .with_fallback(fallback)
+            .into_any_element(),
+        None => fallback(),
+    }
+}
+
+fn image_placeholder(item: &ClipboardItem, compact: bool) -> AnyElement {
+    let mut placeholder = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(if compact { 0.0 } else { 6.0 }))
+        .text_center();
+    if compact {
+        placeholder = placeholder
+            .bg(rgb(colors::TRACK.to_rgb_u32()))
+            .text_size(px(22.0))
+            .text_color(rgb(colors::MUTED.to_rgb_u32()))
+            .child("▧");
+    } else {
+        placeholder = placeholder
+            .child(
+                div()
+                    .w(px(64.0))
+                    .h(px(52.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(layout::RADIUS_MEDIUM))
+                    .border_1()
+                    .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                    .bg(rgb(colors::TRACK.to_rgb_u32()))
+                    .text_size(px(24.0))
+                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .child("▧"),
+            )
+            .child(
+                div()
+                    .text_size(px(typography::CLIPBOARD_ROW_TITLE_SIZE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("图片暂时无法预览"),
+            )
+            .child(
+                div()
+                    .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
+                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .child(format!("{} × {} 像素", item.image_width, item.image_height)),
+            )
+            .child(
+                div()
+                    .max_w_full()
+                    .px(px(layout::SPACE_MD))
+                    .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
+                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(if item.image_file.is_empty() {
+                        "存储于剪贴板历史".to_owned()
+                    } else {
+                        item.image_file.clone()
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(typography::CLIPBOARD_COUNT_SIZE))
+                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .child("未加载到有效图片文件"),
+            );
+    }
+    placeholder.into_any_element()
 }
 
 fn sanitize_preview(value: &str, max_chars: usize) -> String {
@@ -2836,6 +2910,22 @@ mod tests {
             sanitize_preview("\u{1b}[31mred\u{1b}[0m\nnext", 20),
             "red next"
         );
+    }
+
+    #[test]
+    fn image_render_uses_fallback_for_missing_or_relative_paths() {
+        let calls = std::rc::Rc::new(Cell::new(0));
+        let fallback_calls = calls.clone();
+        let _ = clipboard_image(None, move || {
+            fallback_calls.set(fallback_calls.get() + 1);
+            div().into_any_element()
+        });
+        let fallback_calls = calls.clone();
+        let _ = clipboard_image(Some(std::path::Path::new("relative.png")), move || {
+            fallback_calls.set(fallback_calls.get() + 1);
+            div().into_any_element()
+        });
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]
