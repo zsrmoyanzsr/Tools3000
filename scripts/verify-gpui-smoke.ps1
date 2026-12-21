@@ -133,7 +133,7 @@ public static class GpuiSmokeNative {
     private static extern bool GetClientRect(IntPtr hWnd, out Rect rect);
 
     [DllImport("user32.dll")]
-    private static extern bool ClientToScreen(IntPtr hWnd, ref Point point);
+    public static extern bool ClientToScreen(IntPtr hWnd, ref Point point);
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hWnd);
