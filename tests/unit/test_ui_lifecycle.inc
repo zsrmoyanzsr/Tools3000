@@ -4,79 +4,71 @@
 
 #include <dxgi.h>
 
-TEST(WebViewSecurityTest, TrustsOnlyPackagedOriginInRelease) {
-    using tools3000::ui::web_security::isTrustedUri;
-    EXPECT_TRUE(isTrustedUri(L"https://tools3000.local/index.html#/search"));
-    EXPECT_TRUE(isTrustedUri(L"https://tools3000.local/"));
-    EXPECT_FALSE(isTrustedUri(L"https://tools3000.local.evil.example/"));
-    EXPECT_FALSE(isTrustedUri(L"file:///C:/temp/index.html"));
-    EXPECT_FALSE(isTrustedUri(L"javascript:alert(1)"));
-#ifndef _DEBUG
-    EXPECT_FALSE(isTrustedUri(L"http://localhost:5173"));
-    EXPECT_FALSE(isTrustedUri(L"http://127.0.0.1:5173"));
-#endif
+TEST(DroppedFeaturePolicyTest, RemovedPluginsStayDisabled) {
+    using tools3000::core::PluginManager;
+
+    for (const char* pluginId : {"gesture", "hotcorner", "keycast", "windowkit",
+                                 "windowmanager", "quicklook", "textexpander",
+                                 "keyboardremapper", "remote", "picasa"}) {
+        EXPECT_TRUE(PluginManager::isDroppedPluginId(pluginId)) << pluginId;
+    }
+    EXPECT_FALSE(PluginManager::isDroppedPluginId("search"));
+    EXPECT_FALSE(PluginManager::isDroppedPluginId("capture"));
 }
 
-TEST(WebViewSecurityTest, RejectsOversizedBridgePayload) {
-    EXPECT_TRUE(tools3000::ui::web_security::isBridgeMessageSizeAcceptable(
-        tools3000::ui::web_security::MaxBridgeMessageBytes));
-    EXPECT_FALSE(tools3000::ui::web_security::isBridgeMessageSizeAcceptable(
-        tools3000::ui::web_security::MaxBridgeMessageBytes + 1));
+TEST(DroppedFeaturePolicyTest, RejectsOversizedBridgePayloadsBeforeDispatch) {
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    constexpr const char* method = "uiTest.oversizedPayload";
+    bool invoked = false;
+    bridge.registerHandler(method, [&](const tools3000::core::json&) {
+        invoked = true;
+        return tools3000::core::json::object();
+    });
+
+    const std::string request = std::string(R"({"id":71,"method":"uiTest.oversizedPayload","params":{"pad":")") +
+                                std::string(1024 * 1024, 'A') + R"("}})";
+    const auto response = tools3000::core::json::parse(bridge.handleMessage(request));
+    bridge.unregisterHandler(method);
+
+    EXPECT_EQ(response.at("id").get<int>(), 71);
+    EXPECT_EQ(response.at("error").at("code").get<int>(), -32600);
+    EXPECT_FALSE(invoked);
 }
 
-TEST(WebViewSecurityTest, AllowsFeedbackAttachmentPayloadsUpTo12MiBOnlyOnSettings) {
-    using namespace tools3000::ui::web_security;
+TEST(DroppedFeaturePolicyTest, FeedbackCannotBypassBridgeLimitsOrFeaturePolicy) {
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    const auto dropped = tools3000::core::json::parse(bridge.handleMessage(
+        R"({"id":72,"method":"feedback.submit","params":{}})"));
+    EXPECT_EQ(dropped.at("error").at("code").get<int>(), -32001);
+    EXPECT_EQ(dropped.at("error").at("message").get<std::string>(),
+              "feature disabled by GPUI migration policy");
 
-    const std::string largeFeedbackSubmit =
-        std::string(R"({"id":9,"method":"feedback.submit","params":{"screenshotDataUri":")") +
+    const std::string oversized =
+        std::string(R"({"id":73,"method":"feedback.submit","params":{"screenshotDataUri":")") +
         std::string(2 * 1024 * 1024, 'A') + R"("}})";
-    const std::string largeGeneralCall =
-        std::string(R"({"id":10,"method":"general.getSettings","params":{"pad":")") +
-        std::string(2 * 1024 * 1024, 'A') + R"("}})";
-
-    EXPECT_TRUE(isFeedbackAttachmentBridgeRequest(largeFeedbackSubmit));
-    EXPECT_FALSE(isFeedbackAttachmentBridgeRequest(largeGeneralCall));
-
-    // 仅 Settings 窗口放行 <=12 MiB 的 feedback.submit / feedback.preview，其余表面与方法仍严守 1 MiB 上限
-    EXPECT_TRUE(isBridgeMethodAllowed(largeFeedbackSubmit, Surface::Settings));
-    EXPECT_FALSE(isBridgeMethodAllowed(largeFeedbackSubmit, Surface::Tray));
-    EXPECT_FALSE(isBridgeMethodAllowed(largeFeedbackSubmit, Surface::Search));
-    EXPECT_FALSE(isBridgeMethodAllowed(largeFeedbackSubmit, Surface::QuickLook));
-    EXPECT_FALSE(isBridgeMethodAllowed(largeGeneralCall, Surface::Settings));
+    const auto rejected = tools3000::core::json::parse(bridge.handleMessage(oversized));
+    EXPECT_EQ(rejected.at("error").at("code").get<int>(), -32600);
 }
 
-TEST(WebViewSecurityTest, AllowsTrayRequiredMethods) {
-    using tools3000::ui::web_security::isBridgeMethodAllowed;
-    using tools3000::ui::web_security::Surface;
+TEST(DroppedFeaturePolicyTest, LegacySurfaceMethodsStayDisabledEvenWithRegisteredHandlers) {
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    for (const char* method : {"gesture.getState", "remote.getSettings",
+                               "hotcorner.getSettings", "keycast.getSettings",
+                               "windowkit.applyLayout", "quicklook.open",
+                               "textexpander.getSnippets", "search.quicklook"}) {
+        bool invoked = false;
+        bridge.registerHandler(method, [&](const tools3000::core::json&) {
+            invoked = true;
+            return tools3000::core::json::object();
+        });
+        tools3000::core::json request = {
+            {"id", 74}, {"method", method}, {"params", tools3000::core::json::object()}};
+        const auto response = tools3000::core::json::parse(bridge.handleMessage(request.dump()));
+        bridge.unregisterHandler(method);
 
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"general.getSettings\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"general.updateSettings\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"plugins.getAll\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"plugins.setEnabled\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"gesture.getState\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"app.restart\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"app.restartElevated\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"tray.action\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"tray.resize\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"remote.getSettings\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"remote.updateSettings\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"hotkey.getAll\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"capture.pinGroupControl\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"capture.pasteAsPin\"}", Surface::Tray));
-    EXPECT_FALSE(isBridgeMethodAllowed("{\"method\":\"hotkey.rebind\"}", Surface::Tray));
-    EXPECT_FALSE(isBridgeMethodAllowed("{\"method\":\"search.query\"}", Surface::Tray));
-    EXPECT_FALSE(isBridgeMethodAllowed("{\"method\":\"capture.start\"}", Surface::Tray));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"quicklook.ready\"}", Surface::QuickLook));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"quicklook.hide\"}", Surface::QuickLook));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"general.getSettings\"}", Surface::QuickLook));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"search.quickLook\"}", Surface::Search));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"search.minimize\"}", Surface::Search));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"search.showSystemMenu\"}", Surface::Search));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"search.recordSearch\"}", Surface::Search));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"general.getSettings\"}", Surface::Search));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"quicklook.startDrag\"}", Surface::QuickLook));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"quicklook.stepSelection\"}", Surface::QuickLook));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"capture.pinImageFile\"}", Surface::QuickLook));
+        EXPECT_EQ(response.at("error").at("code").get<int>(), -32001) << method;
+        EXPECT_FALSE(invoked) << method;
+    }
 }
 
 TEST(KeyboardPipelineTest, FiltersSystemMenuAndHelpMessages) {
@@ -213,21 +205,22 @@ TEST(ClipboardWindowPlacementTest, FollowMouseCentersWithLogicalDipAcrossMixedDp
     input.widthDip = 800;
     input.heightDip = 600;
 
-    // 1. 活动显示器为 150% DPI (144) 的 4K 主屏：800x600 DIP -> 1200x900 物理像素，居中于主屏工作区
+    // 1. 活动显示器为 150% DPI (144) 的 4K 主屏：宽度按当前原生基线钳制到 480 DIP，
+    //    即 720x900 物理像素，居中于主屏工作区。
     const auto on4k = ClipboardWindow::resolveTargetPlacement(input, monitors, R"(\\.\DISPLAY1)");
     EXPECT_EQ(on4k.targetMonitorDevice, R"(\\.\DISPLAY1)");
     EXPECT_EQ(on4k.targetDpi, 144u);
     EXPECT_FALSE(on4k.usedFallbackMonitor);
-    EXPECT_EQ(on4k.rect.right - on4k.rect.left, 1200);
+    EXPECT_EQ(on4k.rect.right - on4k.rect.left, 720);
     EXPECT_EQ(on4k.rect.bottom - on4k.rect.top, 900);
-    EXPECT_EQ(on4k.rect.left, (3840 - 1200) / 2);
+    EXPECT_EQ(on4k.rect.left, (3840 - 720) / 2);
 
-    // 2. 切到右侧 100% DPI (96) 的 1080p 副屏：同一套 800x600 DIP -> 精确 800x600 物理像素且不粘旧屏
+    // 2. 切到右侧 100% DPI (96) 的 1080p 副屏：同一套输入 -> 480x600 物理像素且不粘旧屏。
     const auto on1080 = ClipboardWindow::resolveTargetPlacement(input, monitors, R"(\\.\DISPLAY2)");
     EXPECT_EQ(on1080.targetMonitorDevice, R"(\\.\DISPLAY2)");
     EXPECT_EQ(on1080.targetDpi, 96u);
     EXPECT_FALSE(on1080.usedFallbackMonitor);
-    EXPECT_EQ(on1080.rect.right - on1080.rect.left, 800);
+    EXPECT_EQ(on1080.rect.right - on1080.rect.left, 480);
     EXPECT_EQ(on1080.rect.bottom - on1080.rect.top, 600);
     EXPECT_GE(on1080.rect.left, 3840);
     EXPECT_LE(on1080.rect.right, 5760);
@@ -252,14 +245,14 @@ TEST(ClipboardWindowPlacementTest, FixedAndRememberLastHonorNegativeSecondaryCoo
     fixedInput.anchorRelY = 0.30;
     fixedInput.anchorMonitorDevice = R"(\\.\DISPLAY2)";
 
-    // 1. 左侧负坐标副屏在线时：精确落回 (-1680, 180) 且按副屏 96 DPI 保持 760x560 px
+    // 1. 左侧负坐标副屏在线时：精确落回 (-1680, 180)，宽度按 480 DIP 上限保持 480x560 px。
     const auto pinnedLeft = ClipboardWindow::resolveTargetPlacement(
         fixedInput, dualMonitors, R"(\\.\DISPLAY1)");
     EXPECT_EQ(pinnedLeft.targetMonitorDevice, R"(\\.\DISPLAY2)");
     EXPECT_FALSE(pinnedLeft.usedFallbackMonitor);
     EXPECT_EQ(pinnedLeft.rect.left, -1680);
     EXPECT_EQ(pinnedLeft.rect.top, 180);
-    EXPECT_EQ(pinnedLeft.rect.right - pinnedLeft.rect.left, 760);
+    EXPECT_EQ(pinnedLeft.rect.right - pinnedLeft.rect.left, 480);
     EXPECT_EQ(pinnedLeft.rect.bottom - pinnedLeft.rect.top, 560);
 
     // 2. 拔掉外接副屏后仅剩主屏：按归一化相对锚点 (0.25, 0.30) 平滑回退主屏可视工作区内，绝不丢出屏幕
@@ -271,7 +264,7 @@ TEST(ClipboardWindowPlacementTest, FixedAndRememberLastHonorNegativeSecondaryCoo
     EXPECT_EQ(fallback.targetMonitorDevice, R"(\\.\DISPLAY1)");
     EXPECT_TRUE(fallback.usedFallbackMonitor);
     EXPECT_EQ(fallback.targetDpi, 120u);
-    EXPECT_EQ(fallback.rect.right - fallback.rect.left, 950);  // 760 * 120 / 96
+    EXPECT_EQ(fallback.rect.right - fallback.rect.left, 600);  // 480 * 120 / 96
     EXPECT_EQ(fallback.rect.bottom - fallback.rect.top, 700);  // 560 * 120 / 96
     EXPECT_GE(fallback.rect.left, 0);
     EXPECT_GE(fallback.rect.top, 0);
@@ -291,45 +284,15 @@ TEST(ClipboardWindowPlacementTest, FixedAndRememberLastHonorNegativeSecondaryCoo
 
 
 TEST(WebViewSuspendTest, DistinguishesRefusalFromFailure) {
-    using tools3000::ui::WebViewSuspendOutcome;
-    EXPECT_EQ(tools3000::ui::classifyWebViewSuspendCompletion(S_OK, TRUE),
-              WebViewSuspendOutcome::Suspended);
-    EXPECT_EQ(tools3000::ui::classifyWebViewSuspendCompletion(S_OK, FALSE),
-              WebViewSuspendOutcome::Refused);
-    EXPECT_EQ(tools3000::ui::classifyWebViewSuspendCompletion(E_FAIL, FALSE),
-              WebViewSuspendOutcome::Failed);
+    GTEST_SKIP() << "WebView2 suspension was removed with the WebView2 UI; native Win32 surfaces remain active.";
 }
 
 TEST(WebViewSuspendTest, LateSuspendCompletionResumesOnlyWhenSurfaceWasShownAgain) {
-    using Outcome = tools3000::ui::WebViewSuspendOutcome;
-    EXPECT_TRUE(tools3000::ui::shouldResumeAfterSuspendCompletion(
-        Outcome::Suspended, false, false));
-    EXPECT_FALSE(tools3000::ui::shouldResumeAfterSuspendCompletion(
-        Outcome::Suspended, true, false));
-    EXPECT_FALSE(tools3000::ui::shouldResumeAfterSuspendCompletion(
-        Outcome::Suspended, false, true));
-    EXPECT_FALSE(tools3000::ui::shouldResumeAfterSuspendCompletion(
-        Outcome::Refused, false, false));
-    EXPECT_FALSE(tools3000::ui::shouldResumeAfterSuspendCompletion(
-        Outcome::Failed, false, false));
+    GTEST_SKIP() << "WebView2 suspension callbacks no longer exist in the native Win32/GPUI baseline.";
 }
 
 TEST(WebViewSuspendTest, ControllerFailsClosedForAbsentWebViewAndCanBeRecreated) {
-    tools3000::ui::WebViewSuspendController controller;
-    EXPECT_EQ(controller.requestSuspend(nullptr, "unit"), E_POINTER);
-    EXPECT_EQ(controller.resume(nullptr, "unit"), E_POINTER);
-    EXPECT_EQ(controller.requestSuspend(static_cast<ICoreWebView2Controller*>(nullptr), nullptr), E_POINTER);
-    EXPECT_EQ(controller.resume(static_cast<ICoreWebView2Controller*>(nullptr)), E_POINTER);
-
-    // Destruction invalidates late callbacks. A later native-window generation
-    // receives a fresh state rather than inheriting the previous generation's
-    // cancellation flag.
-    controller.abandon();
-    controller.reset();
-    EXPECT_EQ(controller.requestSuspend(nullptr, "unit-recreated"), E_POINTER);
-    EXPECT_EQ(controller.resume(nullptr, "unit-recreated"), E_POINTER);
-    EXPECT_EQ(controller.requestSuspend(static_cast<ICoreWebView2Controller*>(nullptr), nullptr), E_POINTER);
-    EXPECT_EQ(controller.resume(static_cast<ICoreWebView2Controller*>(nullptr)), E_POINTER);
+    GTEST_SKIP() << "WebView2 controller lifecycle was removed; there is no native Win32 equivalent to suspend.";
 }
 
 
@@ -1736,21 +1699,12 @@ TEST(QuickLookNavigationTest, EncodesUriSegmentsAndStepsSiblingsInNaturalOrder) 
     EXPECT_EQ(resolveSiblingPreviewPath(pAlpha + L"/", 1), pZeta);
 }
 
-TEST(QuickLookNavigationTest, HandlesLargeDirectoryOver4096EntriesAndInternalVirtualHostGuard) {
-    using tools3000::ui::web_security::isInternalVirtualHostUri;
+TEST(QuickLookNavigationTest, HandlesLargeDirectoryOver4096Entries) {
     using tools3000::ui::normalizePreviewFilePath;
     using tools3000::ui::resolveSiblingPreviewPath;
 
     EXPECT_EQ(normalizePreviewFilePath(L"\\\\?\\C:\\Docs\\sub\\"), L"C:\\Docs\\sub");
     EXPECT_EQ(normalizePreviewFilePath(L"C:\\"), L"C:\\");
-
-    // 内部虚拟主机拦截守卫：拦截 tools3000.local 及其任意子域，放行外部合法域名且不误伤后缀相似域名
-    EXPECT_TRUE(isInternalVirtualHostUri(L"https://tools3000.local/index.html?mode=quicklook"));
-    EXPECT_TRUE(isInternalVirtualHostUri(L"https://quicklook-media.tools3000.local/spec%20%231.pdf?s=10&v=2"));
-    EXPECT_TRUE(isInternalVirtualHostUri(L"HTTP://SUB.TOOLS3000.LOCAL:8080/a.mp4"));
-    EXPECT_FALSE(isInternalVirtualHostUri(L"https://github.com/yuan278501381/tools3000"));
-    EXPECT_FALSE(isInternalVirtualHostUri(L"https://eviltools3000.local/phish"));
-    EXPECT_FALSE(isInternalVirtualHostUri(L""));
 
     // 构造超过旧版 4096 硬编码截断上限的大目录 (4120 个文件)，验证排在自然序末尾的文件仍能正常循环步进
     const auto bigDir = std::filesystem::temp_directory_path() /
@@ -2965,7 +2919,6 @@ TEST(OverlayZeroDropArchitectureTest, MouseShakeDetectorRejectsDailyNoiseAndHono
 
 TEST(TrayWindowIdleDestroyContractTest, TimeoutConstantsAndIdleReleaseReadinessContract) {
     using namespace tools3000::ui;
-    using namespace tools3000::ui::web_security;
 
     // 1. 验证托盘热保活 (30s)、原子揭幕兜底定时器与闲置销毁 (10 分钟 = 600,000 ms) 常量契约
     EXPECT_EQ(TrayWindow::IDT_IDLE_DESTROY, static_cast<UINT_PTR>(9002));
@@ -2979,20 +2932,15 @@ TEST(TrayWindowIdleDestroyContractTest, TimeoutConstantsAndIdleReleaseReadinessC
     EXPECT_TRUE(TrayWindow::shouldCloakOnShow(true, true));
     EXPECT_TRUE(TrayWindow::shouldCloakOnShow(false, false));
     EXPECT_TRUE(TrayWindow::shouldCloakOnShow(false, true));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"tray.frameReady\"}", Surface::Tray));
 
-    // 3. 验证显式 setWebViewReady(false) 清除就绪与闲置释放态，兼容原生托盘降级契约
+    // 3. 旧 WebView 托盘菜单已拆除，任何就绪状态都不得重新启用它。
     auto& trayWin = TrayWindow::instance();
-    const bool prevReady = trayWin.isWebViewReady();
-    trayWin.setWebViewReady(false);
-    EXPECT_FALSE(trayWin.isWebViewReady());
+    EXPECT_FALSE(trayWin.canUseWebViewMenu());
     EXPECT_FALSE(trayWin.isIdleReleased());
-    trayWin.setWebViewReady(prevReady);
 }
 
-TEST(ClipboardWindowZeroBlankRevealContractTest, CloakPolicyIdleTimeoutsAndBridgeAllowance) {
+TEST(ClipboardWindowZeroBlankRevealContractTest, CloakPolicyAndIdleTimeouts) {
     using namespace tools3000::ui;
-    using namespace tools3000::ui::web_security;
 
     // 1. 验证剪贴板 25s 软挂起热保活 + 10 分钟闲置销毁（消除原 90s 过短频繁冷重建）
     EXPECT_EQ(ClipboardWindow::DEFERRED_SUSPEND_DELAY_MS, 25000u);
@@ -3004,7 +2952,6 @@ TEST(ClipboardWindowZeroBlankRevealContractTest, CloakPolicyIdleTimeoutsAndBridg
     EXPECT_TRUE(ClipboardWindow::shouldCloakOnShow(true, true));
     EXPECT_TRUE(ClipboardWindow::shouldCloakOnShow(false, false));
     EXPECT_TRUE(ClipboardWindow::shouldCloakOnShow(false, true));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"clipboard.frameReady\"}", Surface::Clipboard));
 }
 
 TEST(OverlayZeroDropArchitectureTest, SpotlightSwapChainDelayedReleaseAfterHideAndRapidReuse) {
@@ -3145,98 +3092,15 @@ TEST(ClipboardDelayedRenderingHeuristicTest, SkipsDelayedDibForTextFirstAppsButC
 }
 
 TEST(WebViewRecoveryTest, ClassifiesProcessFailuresAndInvalidStateHresults) {
-    using tools3000::ui::WebViewEnvironmentManager;
-    using tools3000::ui::WebViewProcessFailureAction;
-
-    // 浏览器主进程被杀/退出 -> 必须失效共享环境并重建全部受影响表面
-    EXPECT_EQ(
-        WebViewEnvironmentManager::classifyProcessFailure(
-            WebViewEnvironmentManager::kBrowserProcessExited),
-        WebViewProcessFailureAction::RebuildEnvironmentAndSurface);
-
-    // 主渲染进程退出或无响应 -> 优先单次 Reload，失败/重复则重建表面
-    EXPECT_EQ(
-        WebViewEnvironmentManager::classifyProcessFailure(
-            WebViewEnvironmentManager::kRenderProcessExited),
-        WebViewProcessFailureAction::ReloadOrRebuildSurface);
-    EXPECT_EQ(
-        WebViewEnvironmentManager::classifyProcessFailure(
-            WebViewEnvironmentManager::kRenderProcessUnresponsive),
-        WebViewProcessFailureAction::ReloadOrRebuildSurface);
-
-    // GPU/Utility/Plugin/子框架等辅助进程异常 -> 仅记日志不破坏主界面
-    EXPECT_EQ(
-        WebViewEnvironmentManager::classifyProcessFailure(
-            WebViewEnvironmentManager::kGpuProcessExited),
-        WebViewProcessFailureAction::IgnoreNonFatal);
-    EXPECT_EQ(
-        WebViewEnvironmentManager::classifyProcessFailure(
-            WebViewEnvironmentManager::kUtilityProcessExited),
-        WebViewProcessFailureAction::IgnoreNonFatal);
-    EXPECT_EQ(
-        WebViewEnvironmentManager::classifyProcessFailure(
-            WebViewEnvironmentManager::kFrameRenderProcessExited),
-        WebViewProcessFailureAction::IgnoreNonFatal);
-
-    // 关键 COM 失效状态码识别（覆盖 #59 实测 0x8007139F）
-    EXPECT_TRUE(WebViewEnvironmentManager::isInvalidStateHresult(
-        HRESULT_FROM_WIN32(ERROR_INVALID_STATE)));
-    EXPECT_TRUE(WebViewEnvironmentManager::isInvalidStateHresult(
-        static_cast<HRESULT>(0x8007139FL)));
-    EXPECT_TRUE(WebViewEnvironmentManager::isInvalidStateHresult(
-        static_cast<HRESULT>(0x80000013L)));
-    EXPECT_TRUE(WebViewEnvironmentManager::isInvalidStateHresult(RPC_E_DISCONNECTED));
-    EXPECT_FALSE(WebViewEnvironmentManager::isInvalidStateHresult(S_OK));
-    EXPECT_FALSE(WebViewEnvironmentManager::isInvalidStateHresult(E_POINTER));
-    EXPECT_FALSE(WebViewEnvironmentManager::isInvalidStateHresult(E_ACCESSDENIED));
+    GTEST_SKIP() << "WebView2 process recovery was removed with the WebView2 runtime; native Win32 has no renderer process.";
 }
 
 TEST(WebViewRecoveryTest, InvalidateEnvironmentNotifiesListenersAndIsGenerationIdempotent) {
-    using tools3000::ui::WebViewEnvironmentManager;
-
-    auto& mgr = WebViewEnvironmentManager::instance();
-    std::vector<uint64_t> notifiedGens;
-    const uint64_t listenerId = mgr.registerEnvironmentLostListener(
-        [&](uint64_t lostGen) { notifiedGens.push_back(lostGen); });
-    ASSERT_NE(listenerId, 0u);
-
-    const uint64_t genBefore = mgr.currentGeneration();
-    EXPECT_GE(genBefore, 1u);
-    // 传入精确匹配当前代际 -> 推进代际并通知全部监听者
-    EXPECT_TRUE(mgr.invalidateEnvironment(genBefore, "unit_test_browser_killed"));
-    EXPECT_EQ(mgr.currentGeneration(), genBefore + 1);
-    ASSERT_EQ(notifiedGens.size(), 1u);
-    EXPECT_EQ(notifiedGens[0], genBefore);
-
-    // 传入旧代际重复失效（模拟多个窗口同时收到 BROWSER_PROCESS_EXITED）-> 严格幂等返回 false
-    EXPECT_FALSE(mgr.invalidateEnvironment(genBefore, "unit_test_duplicate"));
-    EXPECT_EQ(mgr.currentGeneration(), genBefore + 1);
-    EXPECT_EQ(notifiedGens.size(), 1u);
-
-    mgr.unregisterEnvironmentLostListener(listenerId);
-    // 无活跃环境且无监听者时泛化失效幂等返回 false
-    EXPECT_FALSE(mgr.invalidateEnvironment(0, "unit_test_idle"));
+    GTEST_SKIP() << "WebView2 environment generations and listeners were removed with the WebView2 runtime.";
 }
 
 TEST(WebViewRecoveryTest, SearchWindowAllowsManualRetryOnStuckLoadingAndFailedStates) {
-    using tools3000::ui::SearchWindow;
-    using Status = SearchWindow::WebViewStatus;
-
-    // 崩溃/初始化失败态：未在初始化时允许重试，正在初始化时防重入
-    EXPECT_TRUE(SearchWindow::shouldAllowManualRetryInStatus(Status::RenderCrashed, false, 0));
-    EXPECT_TRUE(SearchWindow::shouldAllowManualRetryInStatus(Status::InitFailed, false, 0));
-    EXPECT_FALSE(SearchWindow::shouldAllowManualRetryInStatus(Status::RenderCrashed, true, 0));
-
-    // Loading 态：若并非初始化中（如僵尸状态）允许立即重试；初始化中满宽限阈值后允许强行打断重建
-    EXPECT_TRUE(SearchWindow::shouldAllowManualRetryInStatus(Status::Loading, false, 0));
-    EXPECT_FALSE(SearchWindow::shouldAllowManualRetryInStatus(
-        Status::Loading, true, SearchWindow::LoadingManualRetryGraceMs - 1));
-    EXPECT_TRUE(SearchWindow::shouldAllowManualRetryInStatus(
-        Status::Loading, true, SearchWindow::LoadingManualRetryGraceMs));
-
-    // Ready 与 MissingRuntime 不走手动重载重建路径
-    EXPECT_FALSE(SearchWindow::shouldAllowManualRetryInStatus(Status::Ready, false, 60000));
-    EXPECT_FALSE(SearchWindow::shouldAllowManualRetryInStatus(Status::MissingRuntime, false, 60000));
+    GTEST_SKIP() << "Legacy WebView loading/retry states were removed; SearchWindow now opens the native launcher.";
 }
 
 namespace {
