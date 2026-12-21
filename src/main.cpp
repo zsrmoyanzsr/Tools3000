@@ -39,7 +39,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
-#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -1074,51 +1073,6 @@ struct ParsedCommandLine {
 };
 
 } // namespace
-
-// Resolve through ClipboardManager first, then verify the canonical file remains
-// inside the clipboard blob directory. This prevents stale, missing, traversing,
-// or reparse-point paths from being exposed to the GPUI image loader.
-static std::string gpuiSafeClipboardImagePath(const nlohmann::json& item, std::uint64_t id) {
-    if (id == 0 || !item.is_object() || item.value("kind", "") != "image") return {};
-
-    auto& manager = tools3000::clipboard::ClipboardManager::instance();
-    const auto path = manager.resolveImageBlobPath(id);
-    std::error_code ec;
-    if (path.empty() || !std::filesystem::is_regular_file(path, ec)) return {};
-
-    const auto extension = path.extension().wstring();
-    if (extension.size() != 4 || std::towlower(extension[1]) != L'p' ||
-        std::towlower(extension[2]) != L'n' || std::towlower(extension[3]) != L'g' ||
-        extension[0] != L'.') {
-        return {};
-    }
-
-    const auto root = std::filesystem::canonical(manager.getBlobsDir(), ec);
-    if (ec) return {};
-    const auto file = std::filesystem::canonical(path, ec);
-    if (ec) return {};
-
-    auto rootPart = root.begin();
-    auto filePart = file.begin();
-    for (; rootPart != root.end(); ++rootPart, ++filePart) {
-        if (filePart == file.end()) return {};
-        const auto& rootName = rootPart->native();
-        const auto& fileName = filePart->native();
-        if (rootName.size() != fileName.size()) return {};
-        bool same = true;
-        for (size_t index = 0; index < rootName.size(); ++index) {
-            if (std::towlower(rootName[index]) != std::towlower(fileName[index])) {
-                same = false;
-                break;
-            }
-        }
-        if (!same) {
-            return {};
-        }
-    }
-    if (filePart == file.end()) return {};
-    return tools3000::core::WinUtils::wstringToUtf8(file.wstring());
-}
 
 bool parseWindowPos(int& x, int& y, int& w, int& h) {
     const auto& args = ParsedCommandLine::instance().args;
@@ -3194,27 +3148,12 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const bool excludePinned = params.is_object() && params.contains("excludePinned") && params["excludePinned"].is_boolean()
                 ? params["excludePinned"].get<bool>()
                 : (kind != "pinned" && tools3000::clipboard::ClipboardManager::instance().getSettings().hidePinnedInOtherCategories);
-            auto page = tools3000::clipboard::ClipboardManager::instance().queryItems(q, kind, limit, offset, groupId, excludePinned);
-            if (page.is_object() && page.contains("items") && page["items"].is_array()) {
-                for (auto& entry : page["items"]) {
-                    if (!entry.is_object()) continue;
-                    entry.erase("imagePath");
-                    const auto id = entry.value("id", static_cast<uint64_t>(0));
-                    const auto imagePath = gpuiSafeClipboardImagePath(entry, id);
-                    if (!imagePath.empty()) entry["imagePath"] = imagePath;
-                }
-            }
-            return page;
+            return tools3000::clipboard::ClipboardManager::instance().queryItems(q, kind, limit, offset, groupId, excludePinned);
         });
 
         mb.registerHostHandler("clipboard.getItem", [](const nlohmann::json& params) -> nlohmann::json {
             const uint64_t id = params.is_object() ? params.value("id", static_cast<uint64_t>(0)) : 0;
             auto item = tools3000::clipboard::ClipboardManager::instance().getItem(id);
-            if (item.is_object()) {
-                item.erase("imagePath");
-                const auto imagePath = gpuiSafeClipboardImagePath(item, id);
-                if (!imagePath.empty()) item["imagePath"] = imagePath;
-            }
             return {{"success", item.is_object()}, {"item", std::move(item)}};
         });
 
@@ -4280,6 +4219,82 @@ static std::wstring gpuiClipboardItemLocationPath(const nlohmann::json& item, st
     return tools3000::core::WinUtils::utf8ToWstring(path);
 }
 
+static std::optional<nlohmann::json> gpuiSettingsWindowGeometry() {
+    auto& config = tools3000::core::ConfigManager::instance();
+    const auto readInteger = [](const nlohmann::json& value) -> std::optional<std::int64_t> {
+        if (value.is_number_unsigned()) {
+            const auto number = value.get<std::uint64_t>();
+            if (number <= static_cast<std::uint64_t>(INT64_MAX)) return static_cast<std::int64_t>(number);
+        } else if (value.is_number_integer()) {
+            return value.get<std::int64_t>();
+        }
+        return std::nullopt;
+    };
+    const auto x = readInteger(config.get<nlohmann::json>("/ui/settingsWindow/x", nlohmann::json()));
+    const auto y = readInteger(config.get<nlohmann::json>("/ui/settingsWindow/y", nlohmann::json()));
+    const auto width = readInteger(config.get<nlohmann::json>("/ui/settingsWindow/width", nlohmann::json()));
+    const auto height = readInteger(config.get<nlohmann::json>("/ui/settingsWindow/height", nlohmann::json()));
+    if (!x || !y || !width || !height) return std::nullopt;
+    constexpr std::int64_t maxCoordinate = 1000000;
+    constexpr std::int64_t maxDimension = 16384;
+    if (*x < -maxCoordinate || *x > maxCoordinate || *y < -maxCoordinate || *y > maxCoordinate ||
+        *width <= 0 || *height <= 0) return std::nullopt;
+    const auto dpi = readInteger(config.get<nlohmann::json>("/ui/settingsWindow/dpi", nlohmann::json(96))).value_or(96);
+    return nlohmann::json{
+        {"x", *x}, {"y", *y},
+        {"width", (*width < 720 ? 720 : (*width > maxDimension ? maxDimension : *width))},
+        {"height", (*height < 540 ? 540 : (*height > maxDimension ? maxDimension : *height))},
+        {"dpi", (dpi < 24 ? 24 : (dpi > 960 ? 960 : dpi))},
+    };
+}
+
+static nlohmann::json updateGpuiSettingsWindowGeometry(const nlohmann::json& params) {
+    const auto readInteger = [&](const char* key, std::int64_t& result) -> bool {
+        if (!params.contains(key)) return false;
+        const auto& value = params[key];
+        try {
+            if (value.is_number_unsigned()) {
+                const auto number = value.get<std::uint64_t>();
+                if (number > static_cast<std::uint64_t>(INT64_MAX)) return false;
+                result = static_cast<std::int64_t>(number);
+                return true;
+            }
+            if (value.is_number_integer()) {
+                result = value.get<std::int64_t>();
+                return true;
+            }
+        } catch (...) {
+        }
+        return false; // Reject floats (including NaN), strings, booleans and null.
+    };
+    std::int64_t x = 0, y = 0, width = 0, height = 0, dpi = 0;
+    if (!readInteger("x", x) || !readInteger("y", y) ||
+        !readInteger("width", width) || !readInteger("height", height) ||
+        !readInteger("dpi", dpi)) {
+        return {{"success", false}, {"error", "window geometry requires integer x/y/width/height/dpi"}};
+    }
+    constexpr std::int64_t maxCoordinate = 1000000;
+    if (x < -maxCoordinate || x > maxCoordinate || y < -maxCoordinate || y > maxCoordinate) {
+        return {{"success", false}, {"error", "window geometry coordinates are out of range"}};
+    }
+    if (width < 720 || width > 16384 || height < 540 || height > 16384) {
+        return {{"success", false}, {"error", "window geometry dimensions must be 720..16384 by 540..16384"}};
+    }
+    if (dpi < 24 || dpi > 960) {
+        return {{"success", false}, {"error", "window geometry dpi must be 24..960"}};
+    }
+    const nlohmann::json geometry{{"x", x}, {"y", y}, {"width", width}, {"height", height}, {"dpi", dpi}};
+    try {
+        if (!tools3000::core::ConfigManager::instance().mergePatch(
+                {{"ui", {{"settingsWindow", geometry}}}}, "/ui/settingsWindow")) {
+            return {{"success", false}, {"error", "failed to persist settings window geometry"}};
+        }
+    } catch (const std::exception& error) {
+        return {{"success", false}, {"error", std::string("failed to persist settings window geometry: ") + error.what()}};
+    }
+    return {{"success", true}};
+}
+
 static nlohmann::json handleGpuiHostRequest(
     std::uint64_t requestId, const std::string& method, const nlohmann::json& params) {
     using tools3000::core::gpui::GpuiHostAdapter;
@@ -4411,7 +4426,7 @@ static nlohmann::json handleGpuiHostRequest(
             autoStart = bridge.invokeHandler("autoStart.get").value("enabled", autoStart);
         }
         const auto clipboard = tools3000::clipboard::ClipboardManager::instance().getSettings();
-        return {
+        auto response = nlohmann::json{
             {"general", {
                 {"language", config.get<std::string>("/general/language", "auto")},
                 {"autoStart", autoStart},
@@ -4449,6 +4464,12 @@ static nlohmann::json handleGpuiHostRequest(
                 {"screenshot", config.get<std::string>("/hotkeys/Screenshot", "Shift+Win+S")},
             }},
         };
+        if (const auto geometry = gpuiSettingsWindowGeometry()) response["windowGeometry"] = *geometry;
+        return response;
+    }
+
+    if (method == "settings.updateWindowGeometry") {
+        return updateGpuiSettingsWindowGeometry(params);
     }
 
     if (method == "settings.update") {

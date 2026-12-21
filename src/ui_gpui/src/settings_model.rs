@@ -11,6 +11,100 @@ use std::str::FromStr;
 
 pub const DEFAULT_SETTINGS_WINDOW_WIDTH: u32 = 860;
 pub const DEFAULT_SETTINGS_WINDOW_HEIGHT: u32 = 640;
+pub const MIN_SETTINGS_WINDOW_WIDTH: u32 = 720;
+pub const MIN_SETTINGS_WINDOW_HEIGHT: u32 = 540;
+pub const MAX_SETTINGS_WINDOW_DIMENSION: u32 = 16384;
+pub const MAX_SETTINGS_WINDOW_COORDINATE: i32 = 1_000_000;
+pub const MIN_SETTINGS_WINDOW_DPI: u32 = 24;
+pub const MAX_SETTINGS_WINDOW_DPI: u32 = 960;
+
+/// Physical-pixel placement shared with the Win32 settings window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default = "default_window_dpi")]
+    pub dpi: u32,
+}
+
+fn default_window_dpi() -> u32 {
+    96
+}
+
+impl WindowGeometry {
+    pub fn sanitized(self) -> Self {
+        Self {
+            x: self.x.clamp(
+                -MAX_SETTINGS_WINDOW_COORDINATE,
+                MAX_SETTINGS_WINDOW_COORDINATE,
+            ),
+            y: self.y.clamp(
+                -MAX_SETTINGS_WINDOW_COORDINATE,
+                MAX_SETTINGS_WINDOW_COORDINATE,
+            ),
+            width: self
+                .width
+                .clamp(MIN_SETTINGS_WINDOW_WIDTH, MAX_SETTINGS_WINDOW_DIMENSION),
+            height: self
+                .height
+                .clamp(MIN_SETTINGS_WINDOW_HEIGHT, MAX_SETTINGS_WINDOW_DIMENSION),
+            dpi: self
+                .dpi
+                .clamp(MIN_SETTINGS_WINDOW_DPI, MAX_SETTINGS_WINDOW_DPI),
+        }
+    }
+}
+
+fn optional_i64_field(object: &mut Map<String, Value>, key: &'static str) -> Option<i64> {
+    match object.remove(key) {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(value)) => value.as_i64(),
+        Some(_) => None,
+    }
+}
+
+fn window_geometry_field(
+    object: &mut Map<String, Value>,
+    errors: &mut Vec<SettingsValidationError>,
+) -> Option<WindowGeometry> {
+    let Some(value) = object.remove("windowGeometry") else {
+        return None;
+    };
+    let Some(mut value) = value.as_object().cloned() else {
+        if !value.is_null() {
+            errors.push(SettingsValidationError::new(
+                "windowGeometry",
+                "expected an object; ignoring saved placement",
+            ));
+        }
+        return None;
+    };
+    let x = i32::try_from(optional_i64_field(&mut value, "x")?).ok()?;
+    let y = i32::try_from(optional_i64_field(&mut value, "y")?).ok()?;
+    let width = u32::try_from(optional_i64_field(&mut value, "width")?).ok()?;
+    let height = u32::try_from(optional_i64_field(&mut value, "height")?).ok()?;
+    let geometry = WindowGeometry {
+        x,
+        y,
+        width,
+        height,
+        dpi: optional_i64_field(&mut value, "dpi").unwrap_or(96).clamp(
+            MIN_SETTINGS_WINDOW_DPI as i64,
+            MAX_SETTINGS_WINDOW_DPI as i64,
+        ) as u32,
+    };
+    if geometry.width == 0 || geometry.height == 0 {
+        errors.push(SettingsValidationError::new(
+            "windowGeometry",
+            "expected positive dimensions; ignoring saved placement",
+        ));
+        return None;
+    }
+    Some(geometry.sanitized())
+}
 
 pub const MIN_CLIPBOARD_MAX_ITEMS: u32 = 20;
 pub const MAX_CLIPBOARD_MAX_ITEMS: u32 = 5000;
@@ -670,6 +764,7 @@ pub struct SettingsState {
     pub search: SearchSettings,
     pub capture: CaptureSettings,
     pub hotkeys: HotkeySettings,
+    pub window_geometry: Option<WindowGeometry>,
 }
 
 pub fn build_page_patch(
@@ -992,12 +1087,14 @@ impl SettingsState {
         let (hotkeys, mut section_errors) =
             HotkeySettings::from_json_validated(&section("hotkeys"))?;
         errors.append(&mut section_errors);
+        let window_geometry = window_geometry_field(&mut object, &mut errors);
         let settings = Self {
             general,
             clipboard,
             search,
             capture,
             hotkeys,
+            window_geometry,
         };
         Ok((settings, errors))
     }

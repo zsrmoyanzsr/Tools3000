@@ -63,6 +63,67 @@ fn defaults_match_the_host_contract() {
 }
 
 #[test]
+fn window_geometry_is_optional_and_uses_camel_case() {
+    let (legacy, errors) = SettingsState::from_json_validated("{}").unwrap();
+    assert_eq!(legacy.window_geometry, None);
+    assert!(errors.is_empty());
+    let geometry = WindowGeometry {
+        x: -120,
+        y: 40,
+        width: 900,
+        height: 700,
+        dpi: 144,
+    };
+    let (state, errors) =
+        SettingsState::from_json_validated(&json!({"windowGeometry": geometry}).to_string())
+            .unwrap();
+    assert_eq!(state.window_geometry, Some(geometry));
+    assert!(errors.is_empty());
+    assert_eq!(json!(geometry)["dpi"], 144);
+    let direct: WindowGeometry = serde_json::from_value(json!({
+        "x": 0, "y": 0, "width": 860, "height": 640
+    }))
+    .unwrap();
+    assert_eq!(direct.dpi, 96);
+}
+
+#[test]
+fn window_geometry_reads_clamp_but_never_crash_on_bad_values() {
+    let (state, errors) = SettingsState::from_json_validated(
+        r#"{"windowGeometry":{"x":-9999999,"y":9999999,"width":1,"height":999999,"dpi":1}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        state.window_geometry,
+        Some(WindowGeometry {
+            x: -MAX_SETTINGS_WINDOW_COORDINATE,
+            y: MAX_SETTINGS_WINDOW_COORDINATE,
+            width: MIN_SETTINGS_WINDOW_WIDTH,
+            height: MAX_SETTINGS_WINDOW_DIMENSION,
+            dpi: MIN_SETTINGS_WINDOW_DPI,
+        })
+    );
+    assert!(errors.is_empty());
+    for value in [
+        json!(null),
+        json!([]),
+        json!({"x": 0, "y": 0, "width": 0, "height": 640, "dpi": 96}),
+        json!({"x": 0.5, "y": 0, "width": 860, "height": 640, "dpi": 96}),
+        json!({"x": 0, "y": 0, "width": 860}),
+    ] {
+        let (state, _) =
+            SettingsState::from_json_validated(&json!({"windowGeometry": value}).to_string())
+                .unwrap();
+        assert_eq!(state.window_geometry, None);
+    }
+    let (state, _) = SettingsState::from_json_validated(
+        r#"{"windowGeometry":{"x":0,"y":0,"width":860,"height":640,"dpi":"96"}}"#,
+    )
+    .unwrap();
+    assert_eq!(state.window_geometry.unwrap().dpi, 96);
+}
+
+#[test]
 fn clipboard_ranges_are_clamped_with_diagnostics() {
     let mut settings = ClipboardSettings {
         max_items: 1,
