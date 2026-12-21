@@ -2057,6 +2057,10 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 低级鼠标钩子已安装",
             "[{}] Low-level mouse hook installed"
         }},
+        {"全局鼠标钩子已安装 (THREAD_PRIORITY_ABOVE_NORMAL)", {
+            "[{}] 全局鼠标钩子已安装 (THREAD_PRIORITY_ABOVE_NORMAL)",
+            "[{}] Global mouse hook installed (THREAD_PRIORITY_ABOVE_NORMAL)"
+        }},
         {"低级鼠标钩子已卸载", {
             "[{}] 低级鼠标钩子已卸载",
             "[{}] operation"
@@ -2384,6 +2388,10 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         {"设置窗口已创建并显示", {
             "[{}] 设置窗口已创建并显示",
             "[{}] Settings window created and shown"
+        }},
+        {"原生设置窗口已显示", {
+            "[{}] 原生设置窗口已显示",
+            "[{}] Native settings window shown"
         }},
         {"设置窗口已按需创建并显示", {
             "[{}] 设置窗口已按需创建并显示",

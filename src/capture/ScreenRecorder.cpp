@@ -868,7 +868,7 @@ bool ScreenRecorder::startRecording(const RecordOptions& options) {
         m_lastStudioConfig = options.studioConfig;
         m_lastStudioTimeline = {};
         m_livePreviewDeck.clear();
-        m_liveDeckStepFrames = 1; // 初始 1:1 逐帧留存，保障时间轴鼠标滑轨 30~60fps 零跳帧丝滑跟随
+        m_liveDeckStepFrames = 2;
         m_nextLiveDeckFrameIdx = 0;
     }
 
@@ -2661,15 +2661,22 @@ void ScreenRecorder::dispatchSnapshotSave(
         }
 
         auto deliverToClipboard = [watermarkedSnap, fullPathW, savedOk]() {
-            ClipboardUtils::copyImageToClipboard(watermarkedSnap, savedOk ? fullPathW : std::wstring{});
+            const bool copiedOk = ClipboardUtils::copyImageToClipboard(
+                watermarkedSnap, savedOk ? fullPathW : std::wstring{});
 
             const bool isZh = tools3000::core::isUiLanguageChinese();
-            if (savedOk) {
+            if (savedOk && copiedOk) {
                 tools3000::core::EventBus::instance().publish(
                     tools3000::core::ShowToastEvent{tools3000::core::trWCstrFor(isZh, L"已保存录屏截图并复制到剪贴板", L"Frame saved and copied to clipboard")});
-            } else {
+            } else if (savedOk && !copiedOk) {
+                tools3000::core::EventBus::instance().publish(
+                    tools3000::core::ShowToastEvent{tools3000::core::trWCstrFor(isZh, L"截图已保存，但复制到剪贴板失败", L"Frame saved, but clipboard copy failed")});
+            } else if (!savedOk && copiedOk) {
                 tools3000::core::EventBus::instance().publish(
                     tools3000::core::ShowToastEvent{tools3000::core::trWCstrFor(isZh, L"录屏截图已复制到剪贴板（保存文件失败）", L"Frame copied to clipboard (file save failed)")});
+            } else {
+                tools3000::core::EventBus::instance().publish(
+                    tools3000::core::ShowToastEvent{tools3000::core::trWCstrFor(isZh, L"录屏截图保存与复制均失败", L"Failed to save and copy recording frame")});
             }
         };
         auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
@@ -2720,10 +2727,14 @@ bool ScreenRecorder::captureAndEncodeFrame() {
             const auto capturedAt = clock::now();
             if (!m_hasEncodedVideoFrame) {
                 const std::size_t rowBytes = static_cast<std::size_t>(m_options.width) * 3ULL;
-                std::vector<uint8_t> blackBgr(rowBytes * static_cast<std::size_t>(m_options.height), 0);
+                const std::size_t needBytes = rowBytes * static_cast<std::size_t>(m_options.height);
+                if (m_blackFrameBgr.size() != needBytes) {
+                    m_blackFrameBgr.assign(needBytes, 0);
+                }
+                uint8_t* const blackBgr = m_blackFrameBgr.data();
                 if (useRemote) {
                     if (!m_remoteEncoder->stageVideoFrame(
-                            blackBgr.data(), m_options.width, m_options.height,
+                            blackBgr, m_options.width, m_options.height,
                             static_cast<int>(rowBytes), CapturePixelFormat::Bgr24)) {
                         return false;
                     }
@@ -2737,14 +2748,14 @@ bool ScreenRecorder::captureAndEncodeFrame() {
                     m_gifOptimizer->cornerRadius = m_options.cornerRadius;
                     if (av_frame_make_writable(frame) < 0) return false;
                     m_gifOptimizer->quantizeFrame(
-                        blackBgr.data(), m_options.width, m_options.height,
+                        blackBgr, m_options.width, m_options.height,
                         static_cast<int>(rowBytes), 3,
                         frame->data[0], frame->linesize[0],
                         reinterpret_cast<uint32_t*>(frame->data[1]));
                 } else {
                     if (!ensureScaler(CapturePixelFormat::Bgr24)) return false;
                     auto* swsCtx = static_cast<SwsContext*>(m_swsCtx);
-                    const uint8_t* srcSlice[] = { blackBgr.data() };
+                    const uint8_t* srcSlice[] = { blackBgr };
                     int srcStride[] = { static_cast<int>(rowBytes) };
                     if (av_frame_make_writable(frame) < 0 ||
                         sws_scale(swsCtx, srcSlice, srcStride, 0, m_options.height,
@@ -2891,17 +2902,19 @@ bool ScreenRecorder::captureAndEncodeFrame() {
             : 1.0;
         const int dstW = (std::max)(2, static_cast<int>(std::round(m_options.width * scale)) & ~1);
         const int dstH = (std::max)(2, static_cast<int>(std::round(m_options.height * scale)) & ~1);
-        cv::Mat scaled, previewBgr;
+        cv::Mat scaled;
         if (dstW != m_options.width || dstH != m_options.height) {
             cv::resize(rawWrap, scaled, cv::Size(dstW, dstH), 0.0, 0.0, cv::INTER_AREA);
         } else {
             scaled = rawWrap;
         }
         if (scaled.channels() == 4) {
-            cv::cvtColor(scaled, previewBgr, cv::COLOR_BGRA2BGR);
+            cv::cvtColor(scaled, m_previewScratch, cv::COLOR_BGRA2BGR);
         } else {
-            previewBgr = scaled.clone();
+            scaled.copyTo(m_previewScratch);
         }
+        cv::Mat previewBgr;
+        m_previewScratch.copyTo(previewBgr);
         if (!previewBgr.empty()) {
             std::lock_guard studioLock(m_studioDataMutex);
             while (m_nextLiveDeckFrameIdx <= m_frameIndex) {

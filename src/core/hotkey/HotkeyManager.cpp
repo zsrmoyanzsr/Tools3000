@@ -9,6 +9,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
+#include "core/stats/FeatureUsage.h"
 #include "core/utils/TraceId.h"
 
 #include <sstream>
@@ -1779,6 +1780,7 @@ void HotkeyManager::handleHotkeyMessage(WPARAM wParam) {
     }
 
     LOG_DEBUG("快捷键触发: name={}", name);
+    FeatureUsage::note(std::string("hotkey.") + name);
 
     if (callback) {
         TraceId::Scope scope;

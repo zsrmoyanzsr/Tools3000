@@ -1,10 +1,10 @@
 #include "core/hotkey/MouseHook.h"
 #include "core/mouse/MouseStreamCore.h"
 #include "core/events/EventBus.h"
+#include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
 #include "core/stats/StatsManager.h"
 #include "core/utils/UiThreadJoin.h"
-#include <cmath>
 
 namespace tools3000::core {
 
@@ -47,12 +47,12 @@ bool MouseHook::install() {
         return false;
     }
 
-    LOG_INFO("全局独立高优先级输入线程已启动，鼠标钩子安装成功 (THREAD_PRIORITY_HIGHEST)");
+    LOG_INFO("全局鼠标钩子已安装 (THREAD_PRIORITY_ABOVE_NORMAL)");
     return true;
 }
 
 void MouseHook::inputThreadWorker(HANDLE readyEvent) {
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     m_threadId.store(GetCurrentThreadId(), std::memory_order_release);
 
     HHOOK hook = SetWindowsHookExW(
@@ -235,16 +235,16 @@ void MouseHook::recordHookMessageStats(WPARAM wParam, POINT pt) noexcept {
     }
 
     // 单步物理位移合理上限（过滤 FPS 游戏 SetCursorPos 回中、RDP 切屏与锁屏唤醒产生的虚假跨屏瞬移）
-    constexpr double kMaxSingleStepMouseDeltaPx = 2000.0;
+    constexpr int kMaxSingleStepMouseDeltaPx = 2000;
     if (m_hasLastStatsPt.load(std::memory_order_acquire)) {
-        const double dx = static_cast<double>(pt.x) - static_cast<double>(m_lastStatsPt.x);
-        const double dy = static_cast<double>(pt.y) - static_cast<double>(m_lastStatsPt.y);
-        if (std::abs(dx) <= kMaxSingleStepMouseDeltaPx &&
-            std::abs(dy) <= kMaxSingleStepMouseDeltaPx) {
-            const double dist = std::sqrt(dx * dx + dy * dy);
-            if (dist > 0.0) {
-                stats.recordMouseDistance(dist);
-            }
+        const int dx = pt.x - m_lastStatsPt.x;
+        const int dy = pt.y - m_lastStatsPt.y;
+        const int ax = dx < 0 ? -dx : dx;
+        const int ay = dy < 0 ? -dy : dy;
+        if (ax <= kMaxSingleStepMouseDeltaPx && ay <= kMaxSingleStepMouseDeltaPx && (ax | ay) != 0) {
+            const int major = ax > ay ? ax : ay;
+            const int minor = ax > ay ? ay : ax;
+            stats.recordMouseDistance(static_cast<double>(major) + static_cast<double>(minor) * 0.5);
         }
     }
     m_lastStatsPt = pt;
@@ -285,7 +285,7 @@ LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM l
         struct ActiveHookCallGuard {
             std::atomic<uint32_t>& counter;
             explicit ActiveHookCallGuard(std::atomic<uint32_t>& c) noexcept : counter(c) {
-                counter.fetch_add(1, std::memory_order_seq_cst);
+                counter.fetch_add(1, std::memory_order_acq_rel);
             }
             ~ActiveHookCallGuard() noexcept {
                 counter.fetch_sub(1, std::memory_order_release);
@@ -293,7 +293,7 @@ LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM l
         } callGuard{self.m_activeHookCalls};
 
         // 0. 高优先级前置拦截器（如电影放大活跃期 Ctrl+滚轮 调倍，平时单次原子读短路）
-        if (self.m_hasPreInterceptor.load(std::memory_order_relaxed)) {
+        if (wParam != WM_MOUSEMOVE && self.m_hasPreInterceptor.load(std::memory_order_relaxed)) {
             auto* pre = self.m_preInterceptor.load(std::memory_order_acquire);
             if (pre && *pre) {
                 try {
@@ -357,7 +357,19 @@ LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM l
                     }
                 }
             }
-            EventBus::instance().publish(MouseActivityEvent{button, data->pt.x, data->pt.y});
+            if (EventBus::instance().mouseActivitySubscriberCount() == 0) {
+                return CallNextHookEx(h, nCode, wParam, lParam);
+            }
+            const int clickButton = button;
+            const int clickX = data->pt.x;
+            const int clickY = data->pt.y;
+            auto& dispatcher = MainThreadDispatcher::instance();
+            if (!dispatcher.isInitialized() ||
+                !dispatcher.postDeferred([clickButton, clickX, clickY]() {
+                    EventBus::instance().publish(MouseActivityEvent{clickButton, clickX, clickY});
+                })) {
+                EventBus::instance().publish(MouseActivityEvent{clickButton, clickX, clickY});
+            }
         }
     }
 

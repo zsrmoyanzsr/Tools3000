@@ -134,12 +134,7 @@ find_path(WEBP_INCLUDE_DIR webp/mux.h REQUIRED)
 find_library(WEBP_LIBRARY NAMES libwebp webp REQUIRED)
 find_library(WEBPMUX_LIBRARY NAMES libwebpmux webpmux REQUIRED)
 
-set(WEBVIEW2_VERSION "1.0.4022.49" CACHE STRING "Pinned Microsoft.Web.WebView2 SDK version")
-set(WEBVIEW2_DIR "${CMAKE_SOURCE_DIR}/packages/Microsoft.Web.WebView2.${WEBVIEW2_VERSION}")
-if(NOT EXISTS "${WEBVIEW2_DIR}/build/native/include/WebView2.h")
-    message(FATAL_ERROR
-        "Microsoft.Web.WebView2 ${WEBVIEW2_VERSION} is missing. Run deploy.ps1; CMake never downloads or executes build tools.")
-endif()
+# WebView2 已从产品移除，不再要求 SDK。
 
 # ── 文件收集 ──────────────────────────────────────────────────────────────────
 file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS "src/core/*.cpp" "src/core/*.h")
@@ -408,9 +403,6 @@ set(UI_OBJECT_SOURCES
 add_library(ui_objects OBJECT ${UI_OBJECT_SOURCES})
 add_dependencies(ui_objects tools3000_clipboard_rs_target tools3000_kbd_remap_rs_target)
 target_include_directories(ui_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
-if(EXISTS "${WEBVIEW2_DIR}")
-    target_include_directories(ui_objects PUBLIC "${WEBVIEW2_DIR}/build/native/include")
-endif()
 target_link_libraries(ui_objects PUBLIC "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}" Tools3000Core
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version ${TOOLS3000_RUST_STD_WIN_LIBS}
 )
@@ -436,12 +428,14 @@ target_link_libraries(ocr_objects PUBLIC Tools3000Core
     d2d1 dwrite d3d11 dxgi dwmapi windowscodecs shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 winhttp windowsapp Shcore
 )
 
-# 8. search_objects (4 个共享索引/属性源文件 — 供 Plugin_Search 与 Search 单测零重复编译共享)
+# 8. search_objects (共享索引/属性源文件 — 供 Plugin_Search 与 Search 单测零重复编译共享)
 set(SEARCH_OBJECT_SOURCES
     src/search/SearchPropertyExtractor.cpp
     src/search/BrowserBookmarkIndex.cpp
     src/search/SystemCommandCatalog.cpp
     src/search/InstalledAppIndex.cpp
+    src/search/GhostDownloadBridge.cpp
+    src/search/LinkOpenRules.cpp
 )
 add_library(search_objects OBJECT ${SEARCH_OBJECT_SOURCES})
 target_include_directories(search_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
@@ -583,6 +577,7 @@ set(HOST_OTHER_SOURCES
     src/ui/FileLocksmithWindow.cpp
     src/ui/KeyboardPipeline.cpp
     src/ui/QuickLookWindow.cpp
+    src/ui/NativeCommandWindow.cpp
     src/ui/SearchWindow.cpp
     src/ui/SettingsWindow.cpp
     src/ui/ToastOverlay.cpp
@@ -590,13 +585,13 @@ set(HOST_OTHER_SOURCES
     src/Tools3000.rc
     src/Tools3000.manifest
 )
-add_executable(Tools3000 WIN32 ${HOST_OTHER_SOURCES} $<TARGET_OBJECTS:ui_objects>)
+add_executable(Tools3000 WIN32 ${HOST_OTHER_SOURCES} $<TARGET_OBJECTS:ui_objects> $<TARGET_OBJECTS:search_objects>)
 add_dependencies(Tools3000 tools3000_clipboard_rs_target tools3000_kbd_remap_rs_target)
 set_target_properties(Tools3000 PROPERTIES OUTPUT_NAME "Tools3000")
 tools3000_add_version_resource(Tools3000 "Tools3000 Desktop Productivity Toolkit" "Tools3000.exe" VFT_APP)
 target_include_directories(Tools3000 PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(Tools3000 PRIVATE "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}" Tools3000Core
-    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version ${TOOLS3000_RUST_STD_WIN_LIBS}
+    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version bcrypt propsys ${TOOLS3000_RUST_STD_WIN_LIBS}
 )
 
 # A runnable host build must contain the same validated plugin bundle that the
@@ -632,14 +627,6 @@ add_custom_command(TARGET Tools3000 POST_BUILD
     COMMENT "Deploying validated plugin bundle and delayed DLL dependencies beside Tools3000..."
 )
 
-if(EXISTS "${WEBVIEW2_DIR}")
-    target_include_directories(Tools3000 PRIVATE "${WEBVIEW2_DIR}/build/native/include")
-    if("${CMAKE_GENERATOR_PLATFORM}" STREQUAL "ARM64" OR "${VCPKG_TARGET_TRIPLET}" MATCHES "^arm64" OR "${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(ARM64|aarch64|arm64)$")
-        target_link_libraries(Tools3000 PRIVATE "${WEBVIEW2_DIR}/build/native/arm64/WebView2LoaderStatic.lib")
-    else()
-        target_link_libraries(Tools3000 PRIVATE "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib")
-    endif()
-endif()
 
 # ── 5. Tools3000_Service (后台高权限服务) ─────────────────────────────────────────────
 add_executable(Tools3000_Service src/service/main.cpp $<TARGET_OBJECTS:service_objects>)
@@ -706,9 +693,6 @@ if(BUILD_TESTING)
         tests/unit/test_tray_window_stub.cpp
     )
     target_include_directories(Tools3000TestTrayStub PUBLIC ${CMAKE_SOURCE_DIR}/src)
-    if(EXISTS "${WEBVIEW2_DIR}")
-        target_include_directories(Tools3000TestTrayStub PUBLIC "${WEBVIEW2_DIR}/build/native/include")
-    endif()
     target_link_libraries(Tools3000TestTrayStub PUBLIC Tools3000Core)
 
     if(TOOLS3000_ENABLE_PCH)
@@ -777,14 +761,6 @@ if(BUILD_TESTING)
             GTest::gmock
             ${SUITE_LINK_LIBS}
         )
-        if(SUITE_NEEDS_WEBVIEW2 AND EXISTS "${WEBVIEW2_DIR}")
-            target_include_directories(${SUITE_TARGET} PRIVATE "${WEBVIEW2_DIR}/build/native/include")
-            if("${CMAKE_GENERATOR_PLATFORM}" STREQUAL "ARM64" OR "${VCPKG_TARGET_TRIPLET}" MATCHES "^arm64" OR "${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(ARM64|aarch64|arm64)$")
-                target_link_libraries(${SUITE_TARGET} PRIVATE "${WEBVIEW2_DIR}/build/native/arm64/WebView2LoaderStatic.lib")
-            else()
-                target_link_libraries(${SUITE_TARGET} PRIVATE "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib")
-            endif()
-        endif()
         if(SUITE_CMAKE_DEPS)
             add_dependencies(${SUITE_TARGET} ${SUITE_CMAKE_DEPS})
         endif()
@@ -1055,15 +1031,6 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/resources/locales")
     )
 endif()
 
-if(EXISTS "${CMAKE_SOURCE_DIR}/ui/dist" AND NOT TOOLS3000_SKIP_POSTBUILD_UI_SYNC)
-    add_custom_command(TARGET Tools3000 POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:Tools3000>/ui"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${CMAKE_SOURCE_DIR}/ui/dist"
-            "$<TARGET_FILE_DIR:Tools3000>/ui"
-        COMMENT "Syncing WebView2 UI assets..."
-    )
-endif()
 
 # ── 安装规则 ──────────────────────────────────────────────────────────────────
 install(TARGETS Tools3000 Tools3000_Service Tools3000Core RUNTIME DESTINATION bin)

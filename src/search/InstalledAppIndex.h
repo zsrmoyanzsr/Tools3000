@@ -39,11 +39,13 @@ struct InstalledAppEntry {
     std::string source;                      // "start_menu" | "apps_folder" | "app_paths" | "portable"
     std::string nameLower;
     std::string stemLower;
+    std::string stemCompact;                 // stemLower 的 compactAlphaNumLower，查询时不再每键分配
     std::string acronymLower;                // 英文词首字母 + 汉字拼音首字母
     std::string pathLower;
     std::string targetPathLower;             // 解析后的目标可执行文件规范路径（用于跨源去重归并）
     std::vector<std::string> nameWordsLower; // 主名称词边界词元列表（用于有序词边界前缀匹配）
     std::vector<std::string> aliasesLower;   // 多源附加搜索别名（目标 exe/目录/AUMID/Keywords/ProductName/跨语种简称）
+    std::vector<std::string> aliasesCompact; // 与 aliasesLower 一一对应的 compact 缓存
 };
 
 enum class RankingProfile {
@@ -59,11 +61,24 @@ class InstalledAppIndex final {
 public:
     static InstalledAppIndex& instance();
 
-    /// 解析显式 `app:` 前缀查询（大小写不敏感）
+    /// 解析显式 `app:` / `flow:` 前缀查询（大小写不敏感，flow: 与 app: 同一条离线启动路径）
     static AppQueryParseResult parseAppQuery(std::string_view rawQuery);
+
+    /// 没有路径、盘符和扩展名的短查询，按 Flow Launcher 的方式让应用排在文件前面
+    static bool looksLikeFlowLauncherQuery(std::string_view rawQuery) noexcept;
 
     /// 为 UTF-8 名称生成零外部依赖的轻量化拼音/英文词首字母索引（支持 GB2312 汉字与英文词首）
     static std::string buildInitialsAcronym(std::string_view utf8Name);
+
+    /// 索引期硬性噪音（vc_redist / crashpad 等），与查询无关
+    static bool isHardNoiseAppNameLower(std::string_view lowerName) noexcept;
+
+    /// 查询是否明确要求卸载项：去掉前导空白后以 卸载 / uninstall / uninst 开头
+    static bool queryRequestsUninstall(std::string_view queryLower) noexcept;
+
+    /// 启动器展示期过滤：默认隐藏卸载/帮助/文档/修复/更新包装等非启动项；
+    /// 仅当查询明确点名该类词时才露出来。词边界匹配，避免 helpndoc 被 help 误伤。
+    static bool shouldHideAppFromLauncher(std::string_view lowerName, std::string_view queryLower) noexcept;
 
     /// 构造标准应用索引项并自动派生词边界分词与高置信习惯别名（纯函数，便于离线单测）
     static InstalledAppEntry buildEntryForMatching(
@@ -78,7 +93,8 @@ public:
         const std::vector<InstalledAppEntry>& entries,
         std::string_view query,
         size_t limit = 30,
-        bool allowEmptyQuery = false);
+        bool allowEmptyQuery = false,
+        bool pinyinEnabled = true);
 
     /// 更新用户自定义的便携应用目录列表（不会触发后台线程，仅在下次检索时按需刷新）
     void setPortableAppDirs(std::vector<std::string> dirs);
@@ -90,7 +106,11 @@ public:
     nlohmann::json searchLocalApps(
         std::string_view query,
         size_t limit = 30,
-        bool allowEmptyQuery = false);
+        bool allowEmptyQuery = false,
+        bool pinyinEnabled = true);
+
+    /// 按已归一化的路径键，按给定顺序找回应用。找不到的键跳过。
+    nlohmann::json appsForNormalizedKeys(const std::vector<std::string>& keys);
 
     /// 异步预热或后台静默刷新应用索引（永不阻塞搜索主线程）
     void warmupAsync();
@@ -169,6 +189,9 @@ public:
     /// 将当前 Frecency 与 runCount 注入 JSON 结果数组（保留两端较高 runCount）
     void applyToResults(nlohmann::json& resultsArray, int64_t nowEpochMsOverride = 0);
 
+    /// 按最近使用和次数取出若干条路径键，给空搜索框用。
+    std::vector<std::string> topKeys(size_t limit);
+
     /// 立即刷盘保存脏数据
     void flush();
 
@@ -183,15 +206,22 @@ private:
     LauncherFrecencyStore() = default;
 
     void ensureLoadedLocked();
+    void maybeReloadFromDiskLocked();
     bool persistLocked() const;
+    bool persistMergedToDisk(const std::unordered_map<std::string, FrecencyRecord>& snapshot) const;
+    void schedulePersistLocked();
+    void waitForPersistWorker(std::unique_lock<std::mutex>& lock);
     std::filesystem::path resolveStoragePathLocked() const;
     void pruneLocked();
 
     mutable std::mutex m_mutex;
     std::unordered_map<std::string, FrecencyRecord> m_records;
     std::filesystem::path m_customStoragePath;
+    FILETIME m_sourceFileTime{};
+    bool m_haveSourceFileTime = false;
     bool m_loaded = false;
     bool m_dirty = false;
+    std::atomic<bool> m_persistInFlight{false};
 };
 
 struct FusionOptions {

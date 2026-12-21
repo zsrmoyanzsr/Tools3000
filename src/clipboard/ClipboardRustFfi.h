@@ -12,6 +12,7 @@ extern "C" {
 
 int32_t t3k_clip_init(const char* data_dir_utf8);
 void t3k_clip_shutdown();
+void t3k_clip_flush_pending();
 
 uint64_t t3k_clip_add_item(
     uint8_t kind,

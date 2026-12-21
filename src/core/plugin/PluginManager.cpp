@@ -87,9 +87,9 @@ bool configuredEnabled(const std::string& id) {
         return false;
     }
     if (id == "gesture") {
-        // 手势插件加载状态仅受 /plugins/gesture/enabled 控制，绝不受运行期临时暂停 (/gesture/paused) 影响
-        if (config.has("/plugins/gesture/enabled")) return config.get<bool>("/plugins/gesture/enabled", true);
-        return true;
+        // 用户不要手势：即使配置被改成 true 也不加载 Plugin_Gesture。
+        (void)config;
+        return false;
     }
     if (id == "search") {
         if (config.has("/plugins/search/enabled")) return config.get<bool>("/plugins/search/enabled", true);
@@ -188,21 +188,9 @@ void PluginManager::reconcilePluginConfigs() {
     //    - /plugins/gesture/enabled 控制插件模块生命周期（承载鼠标手势与屏幕触发角）；
     //    - /gesture/enabled 为鼠标手势持久化主开关（跨重启/更新 100% 严格保留，绝不覆写复活）；
     //    - /gesture/paused 仅为运行期快捷键临时暂停快照，冷启动固定复位为 false，绝不污染持久开关。
-    bool gesturePluginEnabled = true;
-    if (cfg.has("/plugins/gesture/enabled")) {
-        gesturePluginEnabled = cfg.get<bool>("/plugins/gesture/enabled", true);
-    }
-    patch["plugins"]["gesture"]["enabled"] = gesturePluginEnabled;
-    if (gesturePluginEnabled) {
-        const bool gestureFeatureEnabled = cfg.has("/gesture/enabled")
-            ? cfg.get<bool>("/gesture/enabled", true)
-            : true;
-        patch["gesture"]["enabled"] = gestureFeatureEnabled;
-        patch["gesture"]["paused"] = false;
-    } else {
-        patch["gesture"]["enabled"] = false;
-        patch["gesture"]["paused"] = false;
-    }
+    patch["plugins"]["gesture"]["enabled"] = false;
+    patch["gesture"]["enabled"] = false;
+    patch["gesture"]["paused"] = false;
 
     // 6. search: /search/enabled 与 /plugins/search/enabled
     bool searchEnabled = true;
@@ -664,6 +652,12 @@ bool PluginManager::setPluginEnabled(const std::string& id, bool enabled,
     }
     if (!it->error.empty() && enabled && (it->handle != nullptr || !std::filesystem::exists(it->path))) {
         error = it->error;
+        return false;
+    }
+    if ((it->id == "gesture" || normalizedId == "gesture") && enabled) {
+        error = "gesture plugin is disabled";
+        enabled = false;
+        restartRequired = false;
         return false;
     }
 

@@ -21,6 +21,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <new>
 
 namespace tools3000::capture {
 namespace {
@@ -88,6 +89,43 @@ void fillDarkMatteBgra(std::vector<std::uint8_t>& buf, int width, int height) no
     const std::uint32_t mattePixel = 0xFF0F1117u;
     auto* dst = reinterpret_cast<std::uint32_t*>(buf.data());
     std::fill_n(dst, pixelCount, mattePixel);
+}
+
+struct WgcTeardown {
+    ComPtr<WinCapture::IGraphicsCaptureSession> session;
+    ComPtr<WinCapture::IDirect3D11CaptureFramePool> framePool;
+    ComPtr<WinCapture::IGraphicsCaptureItem> item;
+    ComPtr<WinD3D::IDirect3DDevice> winrtDevice;
+    ComPtr<ID3D11Texture2D> stagingTex;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<ID3D11Device> device;
+    bool allowClose = false;
+};
+
+DWORD WINAPI teardownWgcWorker(LPVOID param) {
+    auto* pack = static_cast<WgcTeardown*>(param);
+    const HRESULT roHr = RoInitialize(RO_INIT_MULTITHREADED);
+    const bool uninit = SUCCEEDED(roHr);
+    auto drop = [&](auto& obj, bool allowClose) {
+        if (!obj) return;
+        if (allowClose) {
+            ComPtr<ABI::Windows::Foundation::IClosable> closable;
+            if (SUCCEEDED(obj.As(&closable)) && closable) {
+                (void)closable->Close();
+            }
+        }
+        obj.Reset();
+    };
+    drop(pack->session, pack->allowClose);
+    drop(pack->framePool, pack->allowClose);
+    drop(pack->item, false);
+    drop(pack->winrtDevice, false);
+    pack->stagingTex.Reset();
+    pack->context.Reset();
+    pack->device.Reset();
+    if (uninit) RoUninitialize();
+    delete pack;
+    return 0;
 }
 
 class WgcWindowCaptureBackend final : public ICaptureBackend {
@@ -352,24 +390,59 @@ public:
     void releaseFrame() noexcept override {}
 
     void shutdown() noexcept override {
+        // 在创建目标窗口的线程上 Close()/Release() 会卡在捕获服务的同步回调里：
+        // 服务要这条线程去派发窗口消息，这条线程却正在等服务返回。
+        // 把释放放到后台线程，当前线程继续抽消息，两边才能一起结束。
         if (m_framePool && m_frameArrivedRegistered) {
             (void)m_framePool->remove_FrameArrived(m_frameArrivedToken);
             m_frameArrivedRegistered = false;
         }
-        if (m_session) {
-            ComPtr<ABI::Windows::Foundation::IClosable> closable;
-            if (SUCCEEDED(m_session.As(&closable)) && closable) {
-                (void)closable->Close();
+
+        const bool hasCaptureObjects = m_session || m_framePool || m_item || m_winrtDevice || m_device;
+        bool teardownFinished = true;
+        if (hasCaptureObjects) {
+            auto* pack = new (std::nothrow) WgcTeardown();
+            if (pack) {
+                pack->allowClose = m_targetHwnd && IsWindow(m_targetHwnd);
+                pack->session = std::move(m_session);
+                pack->framePool = std::move(m_framePool);
+                pack->item = std::move(m_item);
+                pack->winrtDevice = std::move(m_winrtDevice);
+                pack->stagingTex = std::move(m_stagingTex);
+                pack->context = std::move(m_context);
+                pack->device = std::move(m_device);
+                HANDLE thread = CreateThread(nullptr, 0, teardownWgcWorker, pack, 0, nullptr);
+                if (!thread) {
+                    delete pack;
+                } else {
+                    const ULONGLONG deadline = GetTickCount64() + 3000;
+                    teardownFinished = false;
+                    for (;;) {
+                        const DWORD wait = MsgWaitForMultipleObjects(1, &thread, FALSE, 25, QS_ALLINPUT);
+                        MSG msg{};
+                        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                            if (msg.message == WM_QUIT) {
+                                PostQuitMessage(static_cast<int>(msg.wParam));
+                            } else {
+                                TranslateMessage(&msg);
+                                DispatchMessageW(&msg);
+                            }
+                        }
+                        DWORD code = STILL_ACTIVE;
+                        const bool exited = (wait == WAIT_OBJECT_0) ||
+                            (GetExitCodeThread(thread, &code) && code != STILL_ACTIVE);
+                        if (exited) {
+                            teardownFinished = true;
+                            break;
+                        }
+                        if (GetTickCount64() >= deadline) break;
+                    }
+                    CloseHandle(thread);
+                }
             }
-            m_session.Reset();
         }
-        if (m_framePool) {
-            ComPtr<ABI::Windows::Foundation::IClosable> closable;
-            if (SUCCEEDED(m_framePool.As(&closable)) && closable) {
-                (void)closable->Close();
-            }
-            m_framePool.Reset();
-        }
+        m_session.Reset();
+        m_framePool.Reset();
         m_item.Reset();
         m_stagingTex.Reset();
         m_winrtDevice.Reset();
@@ -386,8 +459,11 @@ public:
         m_outputStride = 0;
         m_hasValidFrame = false;
         m_outputBgra.clear();
-        if (m_roInitialized) {
+        if (m_roInitialized && teardownFinished) {
             RoUninitialize();
+            m_roInitialized = false;
+        } else if (!teardownFinished) {
+            // 后台释放还没结束，不能在这里拆掉创建捕获对象的套间。
             m_roInitialized = false;
         }
     }

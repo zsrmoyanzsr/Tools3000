@@ -382,14 +382,22 @@ public:
             }
         });
         m_sessionSubscription = bus.subscribe<tools3000::core::SystemSessionChangedEvent>([](const tools3000::core::SystemSessionChangedEvent&) {
-            tools3000::gesture::GestureEngine::instance().cancelActiveGesture();
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            if (!engine.isEnabled()) return;
+            const bool cancelled = engine.cancelActiveGesture();
             tools3000::gesture::MouseHook::instance().resetTriggerState();
-            tools3000::core::WinUtils::emergencyFlushInputState();
+            if (cancelled) {
+                tools3000::core::WinUtils::emergencyFlushInputState();
+            }
         });
         m_powerSubscription = bus.subscribe<tools3000::core::SystemPowerChangedEvent>([](const tools3000::core::SystemPowerChangedEvent&) {
-            tools3000::gesture::GestureEngine::instance().cancelActiveGesture();
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            if (!engine.isEnabled()) return;
+            const bool cancelled = engine.cancelActiveGesture();
             tools3000::gesture::MouseHook::instance().resetTriggerState();
-            tools3000::core::WinUtils::emergencyFlushInputState();
+            if (cancelled) {
+                tools3000::core::WinUtils::emergencyFlushInputState();
+            }
         });
         m_themeSubscription = bus.subscribe<tools3000::core::ThemeChangedEvent>([](const tools3000::core::ThemeChangedEvent&) {
             tools3000::gesture::GestureTrailOverlay::instance().reloadThemeColors();

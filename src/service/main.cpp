@@ -179,9 +179,9 @@ const char* serviceMemoryModeToString(ServiceMemoryMode mode) noexcept {
     }
 }
 
-std::atomic<int> g_MemoryMode{static_cast<int>(ServiceMemoryMode::IdleTrim)};
+std::atomic<int> g_MemoryMode{static_cast<int>(ServiceMemoryMode::IdleStop)};
 std::atomic<uint32_t> g_IdleTrimMinutes{2};
-std::atomic<uint32_t> g_IdleStopMinutes{30};
+std::atomic<uint32_t> g_IdleStopMinutes{5};
 std::atomic<uint64_t> g_LastUserActivityTick{0};
 std::atomic<uint64_t> g_LastTrimmedAtMs{0};
 std::atomic<uint64_t> g_LastTrimMonotonicTick{0};

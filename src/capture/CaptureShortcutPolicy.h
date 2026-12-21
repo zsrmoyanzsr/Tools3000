@@ -758,6 +758,12 @@ public:
             return out;
         }
 
+        // 框选完成后空格直接复制到剪贴板，不必再点保存或按 Enter
+        if (vk == VK_SPACE && !shift && isScreenshotMode && !ctx.editingText && !ctx.isMarking) {
+            out.action = CaptureShortcutAction::CopySelectionAndFinish;
+            return out;
+        }
+
         // 10. 区域录屏框选模式隔离守卫：屏蔽后续所有截图专属标注工具、画笔色与圆角快捷键
         if (!isScreenshotMode) {
             return out;

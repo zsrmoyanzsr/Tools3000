@@ -964,6 +964,44 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
             CaptureShortcutPolicy::updateShiftTapOnKeyDown(
                 m_state->shiftTapCandidate, wParam, isAutoRepeat, ctrl, alt);
 
+            const bool qrReady = !m_state->liveQrTexts.empty() &&
+                (m_state->state.load() == OverlayState::Selected ||
+                 m_state->state.load() == OverlayState::Marking);
+            if (qrReady && alt && !ctrl && !win && !isAutoRepeat &&
+                (wParam == 'C' || wParam == 'O' || wParam == VK_RIGHT)) {
+                if (wParam == VK_RIGHT) {
+                    m_state->liveQrIndex = (m_state->liveQrIndex + 1) % m_state->liveQrTexts.size();
+                }
+                const std::string& qr = m_state->liveQrTexts[m_state->liveQrIndex % m_state->liveQrTexts.size()];
+                const bool isUrl = qr.rfind("http://", 0) == 0 || qr.rfind("https://", 0) == 0;
+                if (wParam == 'O' && isUrl) {
+                    tools3000::core::WinUtils::openUrl(tools3000::core::WinUtils::utf8ToWstring(qr));
+                } else if (wParam == 'C') {
+                    if (OpenClipboard(hwnd)) {
+                        EmptyClipboard();
+                        const std::wstring wide = tools3000::core::WinUtils::utf8ToWstring(qr);
+                        const size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
+                        HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+                        if (mem) {
+                            if (auto* dst = static_cast<wchar_t*>(GlobalLock(mem))) {
+                                memcpy(dst, wide.c_str(), bytes);
+                                GlobalUnlock(mem);
+                                SetClipboardData(CF_UNICODETEXT, mem);
+                            } else {
+                                GlobalFree(mem);
+                            }
+                        }
+                        CloseClipboard();
+                    }
+                }
+                const bool zh = tools3000::core::isUiLanguageChinese();
+                m_state->loupeToastMessage = (zh ? L"二维码: " : L"QR: ") +
+                    tools3000::core::WinUtils::utf8ToWstring(qr);
+                m_state->loupeToastUntil = GetTickCount() + 2500;
+                m_renderer->invalidate();
+                return 0;
+            }
+
             const auto keyCtx = CaptureShortcutPolicy::snapshotFromState(*m_state);
             if (m_state->isDrawingMultiPointLine && !ctrl && !alt) {
                 if (wParam == VK_BACK || wParam == VK_DELETE) {

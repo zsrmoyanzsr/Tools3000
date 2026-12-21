@@ -43,8 +43,8 @@ struct SourceAppMetadata {
 
 struct ClipboardSettings {
     bool enabled = true;
-    std::string hotkey = "Alt+V";
-    int maxItems = 500;
+    std::string hotkey = "Win+V";
+    int maxItems = 100;
     int maxDays = 30;
     int maxImageMb = 16;
     bool autoPaste = true;
@@ -55,10 +55,10 @@ struct ClipboardSettings {
     bool hideOnBlur = true;
     bool hideOnPaste = true;
     bool keepOpenAfterDrag = true;
-    bool singleClickPaste = false;
+    bool singleClickPaste = true;
     /// 窗口位置模式: "follow_mouse" (跟随光标所在显示器居中) | "remember_last" (记住上次位置与大小) | "fixed" (固定位置与大小)
     std::string windowPositionMode = "follow_mouse";
-    int windowWidthDip = 760;
+    int windowWidthDip = 440;
     int windowHeightDip = 560;
     bool hasFixedAnchor = false;
     int fixedX = 0;
@@ -256,6 +256,7 @@ private:
     };
 
     static constexpr UINT_PTR IDT_CLIP_DEBOUNCE = 4101;
+    static constexpr UINT_PTR IDT_CLIP_PERSIST = 4102;
     static constexpr UINT kDebounceMs = 85;
     static constexpr size_t kMaxRichTextBytes = 512u * 1024u; // 单条富文本 HTML/RTF 上限 512 KB
 

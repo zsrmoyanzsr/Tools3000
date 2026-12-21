@@ -12,6 +12,7 @@ use crate::storage::{
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 pub struct ClipboardStore {
     data_dir: PathBuf,
@@ -21,6 +22,8 @@ pub struct ClipboardStore {
     entries: Vec<ClipboardEntry>,
     pending_durable_sync: bool,
     initial_blob_gc_done: bool,
+    dirty: bool,
+    last_persist: Instant,
 }
 
 impl ClipboardStore {
@@ -36,6 +39,8 @@ impl ClipboardStore {
             entries: loaded.entries,
             pending_durable_sync: false,
             initial_blob_gc_done: false,
+            dirty: false,
+            last_persist: Instant::now(),
         }
     }
 
@@ -203,7 +208,7 @@ impl ClipboardStore {
             .collect();
         let kind_filter = filter_kind.trim().to_ascii_lowercase();
         let group_filter = group_id.trim();
-        let cap = if limit == 0 { 100 } else { limit.min(500) };
+        let cap = if limit == 0 { 100 } else { limit.min(5000) };
         let should_exclude_pinned = exclude_pinned && kind_filter != "pinned";
 
         let mut total_matched = 0usize;
@@ -615,24 +620,46 @@ impl ClipboardStore {
         removed
     }
 
-    /// 日常写入走 OS 页缓存原子写（保留 FNV-1a 校验与 .tmp/.bak 原子替换，消除每次复制触发硬件 FlushFileBuffers 阻塞 SSD 队列）
-    fn persist(&mut self) -> Result<(), String> {
+    fn write_snapshot(&mut self, flush_to_disk: bool) -> Result<(), String> {
         let res = save_snapshot_with_sync(
             &self.data_dir,
             self.next_id,
             self.next_group_id,
             &self.groups,
             &self.entries,
-            false,
+            flush_to_disk,
         );
         if res.is_ok() {
             self.pending_durable_sync = true;
+            self.dirty = false;
+            self.last_persist = Instant::now();
         }
         res
     }
 
+    /// 日常写入走 OS 页缓存原子写。连续复制时合并 400ms 内的整库重写，退出或 Drop 再补一次。
+    fn persist(&mut self) -> Result<(), String> {
+        self.dirty = true;
+        if self.last_persist.elapsed() < Duration::from_millis(400) {
+            return Ok(());
+        }
+        self.write_snapshot(false)
+    }
+
+    /// 400ms 合并窗口结束后补写仍停在内存里的脏快照。
+    pub fn flush_pending(&mut self) {
+        if self.dirty {
+            let _ = self.write_snapshot(false);
+        }
+    }
+
     /// 进程优雅退出时执行一次物理落盘 FlushFileBuffers，兼顾日常 0 卡顿与退出持久化零丢失
     pub fn flush_durable(&mut self) {
+        if self.dirty {
+            let _ = self.write_snapshot(true);
+            self.pending_durable_sync = false;
+            return;
+        }
         if !self.pending_durable_sync {
             return;
         }
@@ -647,6 +674,14 @@ impl ClipboardStore {
         .is_ok()
         {
             self.pending_durable_sync = false;
+        }
+    }
+}
+
+impl Drop for ClipboardStore {
+    fn drop(&mut self) {
+        if self.dirty {
+            let _ = self.write_snapshot(false);
         }
     }
 }

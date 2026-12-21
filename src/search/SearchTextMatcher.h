@@ -59,17 +59,60 @@ inline bool isPureAscii(std::string_view text) noexcept {
     return true;
 }
 
+inline char asciiLowerByte(unsigned char ch) noexcept {
+    if (ch >= 'A' && ch <= 'Z') {
+        return static_cast<char>(ch - 'A' + 'a');
+    }
+    return static_cast<char>(ch);
+}
+
+/// compactAlphaNumLower 会保留的字符（调用前先做 ASCII 小写）。
+inline bool isCompactKeptLowerChar(unsigned char ch) noexcept {
+    return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch >= 0x80;
+}
+
 inline std::string compactAlphaNumLower(std::string_view text) {
     std::string out;
     out.reserve(text.size());
     for (unsigned char ch : text) {
-        if (ch >= 'A' && ch <= 'Z') {
-            out.push_back(static_cast<char>(ch - 'A' + 'a'));
-        } else if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch >= 0x80) {
-            out.push_back(static_cast<char>(ch));
+        const unsigned char lower = static_cast<unsigned char>(asciiLowerByte(ch));
+        if (isCompactKeptLowerChar(lower)) {
+            out.push_back(static_cast<char>(lower));
         }
     }
     return out;
+}
+
+/// 标点签名：ASCII 小写后，按出现顺序保留 compactAlphaNumLower 剥掉的字符。
+/// 字母数字紧凑串相同且这份签名相同，紧凑命中才算精确。
+inline bool sameStrippedNonAlphaNumSignature(std::string_view a, std::string_view b) noexcept {
+    size_t i = 0;
+    size_t j = 0;
+    while (true) {
+        unsigned char ca = 0;
+        unsigned char cb = 0;
+        bool haveA = false;
+        bool haveB = false;
+        while (i < a.size()) {
+            ca = static_cast<unsigned char>(asciiLowerByte(static_cast<unsigned char>(a[i])));
+            ++i;
+            if (!isCompactKeptLowerChar(ca)) {
+                haveA = true;
+                break;
+            }
+        }
+        while (j < b.size()) {
+            cb = static_cast<unsigned char>(asciiLowerByte(static_cast<unsigned char>(b[j])));
+            ++j;
+            if (!isCompactKeptLowerChar(cb)) {
+                haveB = true;
+                break;
+            }
+        }
+        if (haveA != haveB) return false;
+        if (!haveA) return true;
+        if (ca != cb) return false;
+    }
 }
 
 /// 判定字符串开头是否匹配 `<asciiPrefix>:` 或 `<asciiPrefix>：`（UTF-8 全角冒号），
@@ -97,6 +140,47 @@ inline size_t matchColonPrefixLength(std::string_view trimmed, std::string_view 
         return pos + 3;
     }
     return 0;
+}
+
+/// 盘符路径前缀：`c:\` / `c:/` / `d：\work`（字母 + ASCII 或全角冒号 + 斜杠）。
+inline bool isDriveLetterPathPrefix(std::string_view trimmed) noexcept {
+    if (trimmed.size() < 3) return false;
+    if (!std::isalpha(static_cast<unsigned char>(trimmed[0]))) return false;
+    size_t slashAt = std::string_view::npos;
+    if (trimmed[1] == ':') {
+        slashAt = 2;
+    } else if (trimmed.size() >= 5 &&
+        static_cast<unsigned char>(trimmed[1]) == 0xEF &&
+        static_cast<unsigned char>(trimmed[2]) == 0xBC &&
+        static_cast<unsigned char>(trimmed[3]) == 0x9A) {
+        slashAt = 4;
+    }
+    if (slashAt == std::string_view::npos || slashAt >= trimmed.size()) return false;
+    const char slash = trimmed[slashAt];
+    return slash == '\\' || slash == '/';
+}
+
+/// `c:` / `c：notes` 等内容短前缀，排除盘符路径形式。
+inline bool isSingleLetterContentColonPrefix(std::string_view trimmed) noexcept {
+    if (trimmed.size() < 2) return false;
+    if (!std::isalpha(static_cast<unsigned char>(trimmed[0]))) return false;
+    if (trimmed[1] == ':') {
+        return trimmed.size() < 3 || (trimmed[2] != '\\' && trimmed[2] != '/');
+    }
+    if (trimmed.size() >= 4 &&
+        static_cast<unsigned char>(trimmed[1]) == 0xEF &&
+        static_cast<unsigned char>(trimmed[2]) == 0xBC &&
+        static_cast<unsigned char>(trimmed[3]) == 0x9A) {
+        return trimmed.size() < 5 || (trimmed[4] != '\\' && trimmed[4] != '/');
+    }
+    return false;
+}
+
+/// 卸载注册表项仅在与启动器顶行标题完全一致时命中（大小写不敏感由调用方 lower 后比较）。
+inline bool uninstallDisplayNameMatchesLauncherTitle(
+    std::wstring_view registryNameLower,
+    std::wstring_view appTitleLower) noexcept {
+    return !registryNameLower.empty() && registryNameLower == appTitleLower;
 }
 
 /// 汉字拼音首字母解析：优先查常见二级字/高频软件字覆写表，随后走 GBK 一级汉字区位边界表。

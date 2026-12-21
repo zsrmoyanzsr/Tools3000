@@ -54,6 +54,7 @@ void populateBookmarkDerivedFields(BookmarkEntry& entry) {
     entry.titleWordsLower = text_match::extractBoundaryWordsLower(entry.title);
     entry.titleAcronymLower = text_match::buildInitialsAcronymFromWords(entry.titleWordsLower);
     entry.folderAcronymLower = text_match::buildInitialsAcronym(entry.folderPath);
+    entry.titleCompact = text_match::compactAlphaNumLower(entry.titleLower);
 }
 
 std::vector<std::string> splitTermsLower(std::string_view query) {
@@ -352,11 +353,11 @@ BookmarkQueryParseResult BrowserBookmarkIndex::parseBookmarkQuery(std::string_vi
         return {true, std::string(trimView(trimmed.substr(bmLen)))};
     }
     if (const size_t bLen = text_match::matchColonPrefixLength(trimmed, "b"); bLen > 0) {
-        // 严格放行 B 盘路径（b:\... / b:/...），避免抢占真实盘符文件搜索
-        if (bLen == 2 && trimmed.size() >= 3 && (trimmed[2] == '\\' || trimmed[2] == '/')) {
+        const std::string_view after = trimView(trimmed.substr(bLen));
+        if (!after.empty() && (after.front() == '\\' || after.front() == '/')) {
             return {false, std::string(trimmed)};
         }
-        return {true, std::string(trimView(trimmed.substr(bLen)))};
+        return {true, std::string(after)};
     }
     return {false, std::string(trimmed)};
 }
@@ -537,39 +538,46 @@ std::vector<BrowserBookmarkIndex::TrackedBookmarkSource> BrowserBookmarkIndex::d
     return sources;
 }
 
-void BrowserBookmarkIndex::refreshIfNeededLocked() {
-    const auto now = std::chrono::steady_clock::now();
-    if (m_loadedOnce &&
-        std::chrono::duration_cast<std::chrono::seconds>(now - m_lastCheckTime).count() < kStatThrottleSeconds) {
-        return;
+void BrowserBookmarkIndex::refreshIfNeeded() {
+    std::lock_guard<std::mutex> refreshLock(m_refreshMutex);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto now = std::chrono::steady_clock::now();
+        if (m_loadedOnce &&
+            std::chrono::duration_cast<std::chrono::seconds>(now - m_lastCheckTime).count() < kStatThrottleSeconds) {
+            return;
+        }
+        m_lastCheckTime = now;
     }
-    m_lastCheckTime = now;
 
     const auto sources = discoverLocalBookmarkFiles();
-    bool anyChanged = !m_loadedOnce || (sources.size() != m_fileMtimes.size());
+    bool anyChanged = false;
     std::unordered_map<std::wstring, std::filesystem::file_time_type> nextMtimes;
     nextMtimes.reserve(sources.size());
-
-    std::error_code ec;
-    for (const auto& src : sources) {
-        const auto mtime = std::filesystem::last_write_time(src.filePath, ec);
-        if (ec) {
-            ec.clear();
-            continue;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        anyChanged = !m_loadedOnce || (sources.size() != m_fileMtimes.size());
+        std::error_code ec;
+        for (const auto& src : sources) {
+            const auto mtime = std::filesystem::last_write_time(src.filePath, ec);
+            if (ec) {
+                ec.clear();
+                continue;
+            }
+            const std::wstring key = src.filePath.wstring();
+            nextMtimes.emplace(key, mtime);
+            const auto prev = m_fileMtimes.find(key);
+            if (prev == m_fileMtimes.end() || prev->second != mtime) {
+                anyChanged = true;
+            }
         }
-        const std::wstring key = src.filePath.wstring();
-        nextMtimes.emplace(key, mtime);
-        const auto prev = m_fileMtimes.find(key);
-        if (prev == m_fileMtimes.end() || prev->second != mtime) {
-            anyChanged = true;
-        }
+        if (!anyChanged) return;
     }
-
-    if (!anyChanged) return;
 
     std::vector<BookmarkEntry> fresh;
     fresh.reserve(512);
     std::unordered_set<std::string> seenFirefoxUrls;
+    std::error_code ec;
     for (const auto& src : sources) {
         if (fresh.size() >= kMaxTotalBookmarks) break;
         const auto sz = std::filesystem::file_size(src.filePath, ec);
@@ -601,6 +609,7 @@ void BrowserBookmarkIndex::refreshIfNeededLocked() {
         }
     }
 
+    std::lock_guard<std::mutex> lock(m_mutex);
     m_entries = std::move(fresh);
     m_fileMtimes = std::move(nextMtimes);
     m_loadedOnce = true;
@@ -649,6 +658,10 @@ nlohmann::json BrowserBookmarkIndex::searchEntriesToJson(
 
             if (termScore < 80 && item.titleLower.find(term) != std::string::npos) {
                 termScore = 80;
+            }
+            if (termScore < 78 && !termCompact.empty() && !item.titleCompact.empty() &&
+                item.titleCompact.find(termCompact) != std::string::npos) {
+                termScore = 78;
             }
             if (termScore < 74 && !item.titleAcronymLower.empty()) {
                 if (item.titleAcronymLower.starts_with(term)) {
@@ -714,8 +727,8 @@ nlohmann::json BrowserBookmarkIndex::searchEntriesToJson(
 }
 
 nlohmann::json BrowserBookmarkIndex::searchLocalBookmarks(std::string_view query, size_t limit, int minScore) {
+    refreshIfNeeded();
     std::lock_guard<std::mutex> lock(m_mutex);
-    refreshIfNeededLocked();
     return searchEntriesToJson(m_entries, query, limit, minScore);
 }
 

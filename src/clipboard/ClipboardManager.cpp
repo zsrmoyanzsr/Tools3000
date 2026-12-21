@@ -20,6 +20,7 @@ extern "C" char* t3k_clip_query_json_v2(
 #include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
+#include "core/stats/FeatureUsage.h"
 #include "core/utils/WinUtils.h"
 
 #include <objbase.h>
@@ -964,8 +965,8 @@ bool ClipboardManager::initialize(HINSTANCE hInstance, const std::filesystem::pa
     loaded.enabled = cfg.has("/plugins/clipboard/enabled")
         ? cfg.get<bool>("/plugins/clipboard/enabled", true)
         : cfg.get<bool>("/clipboard/enabled", true);
-    loaded.hotkey = cfg.get<std::string>("/hotkeys/Toggle Clipboard", "Alt+V");
-    loaded.maxItems = std::clamp(cfg.get<int>("/clipboard/maxItems", 500), 20, 5000);
+    loaded.hotkey = cfg.get<std::string>("/hotkeys/Toggle Clipboard", "Win+V");
+    loaded.maxItems = std::clamp(cfg.get<int>("/clipboard/maxItems", 100), 20, 5000);
     loaded.maxDays = std::clamp(cfg.get<int>("/clipboard/maxDays", 30), 0, 3650);
     loaded.maxImageMb = std::clamp(cfg.get<int>("/clipboard/maxImageMb", 16), 1, 64);
     loaded.autoPaste = cfg.get<bool>("/clipboard/autoPaste", true);
@@ -976,14 +977,14 @@ bool ClipboardManager::initialize(HINSTANCE hInstance, const std::filesystem::pa
     loaded.hideOnBlur = cfg.get<bool>("/clipboard/hideOnBlur", true);
     loaded.hideOnPaste = cfg.get<bool>("/clipboard/hideOnPaste", true);
     loaded.keepOpenAfterDrag = cfg.get<bool>("/clipboard/keepOpenAfterDrag", true);
-    loaded.singleClickPaste = cfg.get<bool>("/clipboard/singleClickPaste", false);
+    loaded.singleClickPaste = cfg.get<bool>("/clipboard/singleClickPaste", true);
     loaded.windowPositionMode = cfg.get<std::string>("/clipboard/windowPositionMode", "follow_mouse");
     if (loaded.windowPositionMode != "follow_mouse" &&
         loaded.windowPositionMode != "remember_last" &&
         loaded.windowPositionMode != "fixed") {
         loaded.windowPositionMode = "follow_mouse";
     }
-    loaded.windowWidthDip = std::clamp(cfg.get<int>("/clipboard/windowWidthDip", 760), 560, 2400);
+    loaded.windowWidthDip = std::clamp(cfg.get<int>("/clipboard/windowWidthDip", 440), 360, 480);
     loaded.windowHeightDip = std::clamp(cfg.get<int>("/clipboard/windowHeightDip", 560), 420, 1600);
     loaded.hasFixedAnchor = cfg.get<bool>("/clipboard/hasFixedAnchor", false);
     loaded.fixedX = cfg.get<int>("/clipboard/fixedX", 0);
@@ -1117,6 +1118,8 @@ void ClipboardManager::shutdown() {
 
     if (m_listenerHwnd) {
         KillTimer(m_listenerHwnd, IDT_CLIP_DEBOUNCE);
+        KillTimer(m_listenerHwnd, IDT_CLIP_PERSIST);
+        t3k_clip_flush_pending();
         DestroyWindow(m_listenerHwnd);
         m_listenerHwnd = nullptr;
     }
@@ -1179,7 +1182,7 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
         clamped.windowPositionMode != "fixed") {
         clamped.windowPositionMode = "follow_mouse";
     }
-    clamped.windowWidthDip = std::clamp(clamped.windowWidthDip, 560, 2400);
+    clamped.windowWidthDip = std::clamp(clamped.windowWidthDip, 360, 480);
     clamped.windowHeightDip = std::clamp(clamped.windowHeightDip, 420, 1600);
     clamped.fixedRelX = std::clamp(clamped.fixedRelX, 0.0, 1.0);
     clamped.fixedRelY = std::clamp(clamped.fixedRelY, 0.0, 1.0);
@@ -1300,6 +1303,11 @@ LRESULT CALLBACK ClipboardManager::listenerWndProc(HWND hwnd, UINT msg, WPARAM w
             self->handleClipboardUpdateDebounced();
             return 0;
         }
+        if (msg == WM_TIMER && wp == IDT_CLIP_PERSIST) {
+            KillTimer(hwnd, IDT_CLIP_PERSIST);
+            t3k_clip_flush_pending();
+            return 0;
+        }
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -1374,6 +1382,9 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
     }
     if (m_internalBypassDepth.load(std::memory_order_acquire) > 0) {
         m_openRetryCount = 0;
+        if (m_listenerHwnd && IsWindow(m_listenerHwnd)) {
+            SetTimer(m_listenerHwnd, IDT_CLIP_DEBOUNCE, 120, nullptr);
+        }
         return;
     }
 
@@ -1426,8 +1437,14 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
         return;
     }
 
-    m_lastProcessedSeq = seq;
-    m_openRetryCount = 0;
+    bool seqCommitted = false;
+    auto commitSeq = [&]() {
+        if (!seqCommitted) {
+            m_lastProcessedSeq = seq;
+            seqCommitted = true;
+            m_openRetryCount = 0;
+        }
+    };
 
     struct ClipboardGuard {
         ~ClipboardGuard() { CloseClipboard(); }
@@ -1437,6 +1454,7 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
     if ((m_fmtExcludeMonitor != 0 && IsClipboardFormatAvailable(m_fmtExcludeMonitor)) ||
         (m_fmtViewerIgnore != 0 && IsClipboardFormatAvailable(m_fmtViewerIgnore)) ||
         (m_fmtTextExpanderNonce != 0 && IsClipboardFormatAvailable(m_fmtTextExpanderNonce))) {
+        commitSeq();
         return;
     }
     if (m_fmtCanIncludeHistory != 0 && IsClipboardFormatAvailable(m_fmtCanIncludeHistory)) {
@@ -1445,7 +1463,10 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
             const auto* pVal = static_cast<const DWORD*>(GlobalLock(hFlag));
             const bool forbidden = (pVal != nullptr && *pVal == 0);
             GlobalUnlock(hFlag);
-            if (forbidden) return;
+            if (forbidden) {
+                commitSeq();
+                return;
+            }
         }
     }
 
@@ -1456,7 +1477,24 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
     for (UINT fmt = EnumClipboardFormats(0); fmt != 0 && formatOrder.size() < 64; fmt = EnumClipboardFormats(fmt)) {
         formatOrder.push_back(fmt);
     }
-    const bool preferTextOverDib = shouldPreferTextOverDelayedDib(formatOrder, m_fmtPng, m_fmtPinMeta);
+    bool preferTextOverDib = shouldPreferTextOverDelayedDib(formatOrder, m_fmtPng, m_fmtPinMeta);
+    bool spreadsheetHasText = false;
+    for (const UINT fmt : formatOrder) {
+        if (fmt == CF_UNICODETEXT || fmt == CF_TEXT || fmt == CF_OEMTEXT) {
+            spreadsheetHasText = true;
+            break;
+        }
+    }
+    if (spreadsheetHasText) {
+        std::string exe = sourceProc.exeName;
+        for (char& ch : exe) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        if (exe == "excel.exe" || exe == "et.exe" || exe == "ket.exe") {
+            // 表格软件复制单元格时，延迟渲染的位图常排在文本前面。按文本采集。
+            preferTextOverDib = true;
+        }
+    }
 
     PendingCaptureTask task{};
     task.sourceApp = std::move(sourceProc.exeName);
@@ -1479,6 +1517,7 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
                         GlobalUnlock(hPng);
                         task.kind = 1; // Image
                         enqueueTask(std::move(task));
+                        commitSeq();
                         return;
                     }
                 }
@@ -1500,6 +1539,7 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
                         GlobalUnlock(hDib);
                         task.kind = 1; // Image
                         enqueueTask(std::move(task));
+                        commitSeq();
                         return;
                     }
                 }
@@ -1525,6 +1565,7 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
                 if (!task.textUtf8.empty()) {
                     task.kind = 2; // Files
                     enqueueTask(std::move(task));
+                    commitSeq();
                     return;
                 }
             }
@@ -1559,12 +1600,34 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
                     };
                     grabNullTermBytes(m_fmtHtml, task.rawHtmlBytes);
                     grabNullTermBytes(m_fmtRtf, task.rawRtfBytes);
+                    if (!task.rawHtmlBytes.empty()) {
+                        const std::string html(task.rawHtmlBytes.begin(), task.rawHtmlBytes.end());
+                        const bool hasTag = html.find('<') != std::string::npos && html.find('>') != std::string::npos;
+                        const bool looksLikeBrokenTable = html.find("table border") != std::string::npos &&
+                            html.find("<table") == std::string::npos && html.find("<TABLE") == std::string::npos;
+                        if (!hasTag || looksLikeBrokenTable) {
+                            task.rawHtmlBytes.clear();
+                        }
+                    }
 
                     task.kind = 0; // Text (Rust 内核会自动升级识别 #HEX/rgb() 为 Color)
                     enqueueTask(std::move(task));
+                    commitSeq();
                     return;
                 }
             }
+        }
+    }
+
+    if (!seqCommitted) {
+        if (formatOrder.empty()) {
+            commitSeq();
+        } else if (m_listenerHwnd && IsWindow(m_listenerHwnd) && m_openRetryCount < kMaxOpenRetries) {
+            SetTimer(m_listenerHwnd, IDT_CLIP_DEBOUNCE, 120, nullptr);
+            ++m_openRetryCount;
+        } else {
+            commitSeq();
+            m_openRetryCount = 0;
         }
     }
 }
@@ -2057,6 +2120,9 @@ bool ClipboardManager::isTargetForegroundActive(HWND targetHwnd) noexcept {
 }
 
 void ClipboardManager::notifyChanged(const nlohmann::json& payload) {
+    if (m_listenerHwnd && IsWindow(m_listenerHwnd)) {
+        SetTimer(m_listenerHwnd, IDT_CLIP_PERSIST, 450, nullptr);
+    }
     tools3000::core::MessageBridge::instance().pushEvent("clipboard:updated", payload);
     std::function<void(const std::string&)> cb;
     {
@@ -2475,14 +2541,6 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
         }
     }
 
-    if (!resolvedTarget) {
-        resolvedTarget = findFallbackTargetWindowBelow(GetForegroundWindow());
-        if (resolvedTarget) {
-            LOG_INFO("ClipboardManager: resolved fallback paste target below clipboard: exe={}",
-                     queryProcessExeNameFromHwnd(resolvedTarget));
-        }
-    }
-
     DWORD targetPid = 0;
     if (resolvedTarget) {
         GetWindowThreadProcessId(resolvedTarget, &targetPid);
@@ -2529,7 +2587,8 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
         if (resolvedTarget && dispatcher.isInitialized()) {
             // 使用 postDeferred 确保严格排在 ClipboardWindow::hide() 之后在拥有前台权的 UI 主线程执行
             if (!dispatcher.postDeferred(activateTarget)) {
-                activationDone->store(true, std::memory_order_release);
+                LOG_WARN("ClipboardManager: deferred activate failed; skip auto Ctrl+V");
+                return;
             }
         } else {
             activateTarget();
@@ -2593,6 +2652,13 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
             return;
         }
 
+        if (!resolvedTarget || !IsWindow(resolvedTarget) ||
+            !isTargetForegroundActive(resolvedTarget)) {
+            LOG_WARN("ClipboardManager: aborted auto Ctrl+V because paste target is not foreground (targetExe={})",
+                     targetExe);
+            return;
+        }
+
         // 4. 仅释放当前实际处于按下态的残留修饰键（避免无故发送孤立 Alt KEYUP 误激活目标菜单栏），
         //    随后附带真实硬件扫描码发送 Ctrl+V，通吃原生 Edit 重命名框与现代 Web/WinUI/IME 应用。
         std::vector<INPUT> inputs;
@@ -2623,6 +2689,7 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
 }
 
 bool ClipboardManager::activateItem(uint64_t id, bool plainTextOnly, bool autoPaste, HWND targetHwnd) {
+    tools3000::core::FeatureUsage::note("clipboard.paste");
     const auto item = getItem(id);
     if (!item.is_object()) return false;
 
@@ -2943,6 +3010,7 @@ void ClipboardManager::queueDeliveryLoop(std::stop_token st) {
         if (task.kind == QueueDeliveryTask::Kind::SinglePaste) {
             if (!writeQueueItemToSystemClipboard(task.item, task.plainTextOnly)) {
                 LOG_WARN("PasteQueue: failed to write queued item to clipboard (historyId={})", task.item.historyId);
+                (void)m_pasteQueue.stepBack();
                 continue;
             }
             // 短暂让位等待剪贴板状态落定，随后同步发键并保留 60ms 目标软件消费窗口，杜绝连按覆盖竞态
@@ -2965,6 +3033,7 @@ void ClipboardManager::queueDeliveryLoop(std::stop_token st) {
                 }
                 if (!writeQueueItemToSystemClipboard(*nextItem, task.plainTextOnly)) {
                     LOG_WARN("PasteQueue AutoFill: skipped item due to clipboard write failure");
+                    (void)m_pasteQueue.stepBack();
                     break;
                 }
                 Sleep(15);

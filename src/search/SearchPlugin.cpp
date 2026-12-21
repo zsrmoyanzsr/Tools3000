@@ -9,7 +9,9 @@
 #include "core/utils/WinUtils.h"
 #include "search/ServiceStartupPolicy.h"
 #include "search/BrowserBookmarkIndex.h"
+#include "search/GhostDownloadBridge.h"
 #include "search/InstalledAppIndex.h"
+#include "search/LinkOpenRules.h"
 #include "search/SearchInteractionHandlers.h"
 #include "search/SearchPropertyExtractor.h"
 #include "search/SearchQueryConfigUtils.h"
@@ -917,16 +919,16 @@ std::optional<std::string> querySearchService(const std::string& query, DWORD& e
 }
 
 struct SearchMemoryPolicyConfig {
-    std::string memoryMode = "idle_trim";
+    std::string memoryMode = "idle_stop";
     int idleTrimMinutes = 2;
-    int idleStopMinutes = 30;
+    int idleStopMinutes = 5;
 };
 
 std::string normalizeMemoryModeString(const std::string& raw) {
     if (raw == "full_resident" || raw == "idle_trim" || raw == "idle_stop") {
         return raw;
     }
-    return "idle_trim";
+    return "idle_stop";
 }
 
 int clampIdleTrimMinutesValue(int minutes) noexcept {
@@ -940,9 +942,9 @@ int clampIdleStopMinutesValue(int minutes) noexcept {
 SearchMemoryPolicyConfig readMemoryPolicyFromConfig() {
     auto& cfg = tools3000::core::ConfigManager::instance();
     SearchMemoryPolicyConfig out;
-    out.memoryMode = normalizeMemoryModeString(cfg.get<std::string>("/search/memoryMode", "idle_trim"));
+    out.memoryMode = normalizeMemoryModeString(cfg.get<std::string>("/search/memoryMode", "idle_stop"));
     out.idleTrimMinutes = clampIdleTrimMinutesValue(cfg.get<int>("/search/idleTrimMinutes", 2));
-    out.idleStopMinutes = clampIdleStopMinutesValue(cfg.get<int>("/search/idleStopMinutes", 30));
+    out.idleStopMinutes = clampIdleStopMinutesValue(cfg.get<int>("/search/idleStopMinutes", 5));
     return out;
 }
 
@@ -1209,7 +1211,8 @@ static nlohmann::json buildLocalFusedResultsShared(
     auto& cfg = tools3000::core::ConfigManager::instance();
     const bool includeBookmarks = cfg.get<bool>("/search/includeBookmarks", true);
     const bool enableAppsAndCommands = cfg.get<bool>("/search/enableAppsAndCommands", true);
-    const auto rankingProfile = launcherFirstFallback
+    const bool flowLauncherQuery = tools3000::search::InstalledAppIndex::looksLikeFlowLauncherQuery(query);
+    const auto rankingProfile = (launcherFirstFallback || flowLauncherQuery)
         ? tools3000::search::RankingProfile::LauncherFirst
         : tools3000::search::parseRankingProfile(
               cfg.get<std::string>("/search/rankingProfile", "balanced_frecency"));
@@ -1291,6 +1294,11 @@ static nlohmann::json buildLocalFusedResultsShared(
         mixedBookmarks,
         fusionOpts);
 
+    nlohmann::json shortcut;
+    if (tools3000::search::tryBuildShortcutResults(query, isPreferChineseLanguageFromConfig(), shortcut)) {
+        return shortcut;
+    }
+
     if (!pinnedOnly) {
         return fused;
     }
@@ -1323,6 +1331,7 @@ public:
         if (!initializePipeEndpoint()) return false;
         g_searchWindowExplicitlyShown.store(false);
         tools3000::search::InstalledAppIndex::instance().setPortableAppDirs(readPortableAppDirsFromConfig());
+        // Alt+Space 走主进程原生启动器自己的索引。插件这份单例等旧搜索窗真正打开再预热，避免双份常驻。
         syncSearchPreviewShortcutToHook(
             tools3000::core::ConfigManager::instance().get<std::string>(
                 "/search/previewShortcut", tools3000::core::kDefaultSearchPreviewShortcut));
@@ -1421,6 +1430,14 @@ public:
                 auto sorted = tools3000::search::fuseSearchResults(
                     nlohmann::json::array(), appResults, cmdResults, nlohmann::json::array(), opts);
                 return makeOfflineResponse(std::move(sorted), t0);
+            }
+
+            // ── 3b. 显式前缀、整段链接和算式走置顶规则，不唤醒全盘索引 ──
+            nlohmann::json shortcut;
+            if (tools3000::search::tryBuildShortcutResults(
+                    query, isPreferChineseLanguageFromConfig(), shortcut)) {
+                const auto t0 = std::chrono::steady_clock::now();
+                return makeOfflineResponse(std::move(shortcut), t0);
             }
 
             // Expand desktop user environment variables (`%APPDATA%`, `%LOCALAPPDATA%`,
@@ -2476,6 +2493,34 @@ public:
 
         mb.registerHandler("search.batchGetProperties", [](const nlohmann::json& params) -> nlohmann::json {
             return SearchPropertyExtractor::instance().handleBatchRequestJson(params);
+        });
+
+        mb.registerHandler("search.openLinkRule", [](const nlohmann::json& params) -> nlohmann::json {
+            const std::string url = params.is_object() ? params.value("url", params.value("path", "")) : "";
+            const std::string action = params.is_object() ? params.value("action", "browser") : "browser";
+            const std::string ruleId = params.is_object() ? params.value("ruleId", "") : "";
+            const auto outcome = tools3000::search::openLinkRule(url, action, ruleId);
+            return {
+                {"success", outcome.ok},
+                {"error", outcome.ok ? "" : outcome.message},
+                {"message", outcome.message}
+            };
+        });
+
+        mb.registerHandler("search.addGhostDownload", [](const nlohmann::json& params) -> nlohmann::json {
+            const std::string raw = params.is_object()
+                ? params.value("url", params.value("path", ""))
+                : "";
+            const auto parsed = tools3000::search::parseGhostDownloadQuery(raw);
+            const std::string url = !parsed.url.empty() ? parsed.url : raw;
+            const auto outcome = tools3000::search::addGhostDownload(url);
+            return {
+                {"success", outcome.ok},
+                {"found", outcome.found},
+                {"taskId", outcome.taskId},
+                {"error", outcome.ok ? "" : outcome.message},
+                {"message", outcome.message}
+            };
         });
 
         mb.registerHandler("search.recordRun", [](const nlohmann::json& params) -> nlohmann::json {

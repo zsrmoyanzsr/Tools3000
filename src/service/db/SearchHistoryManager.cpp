@@ -292,7 +292,7 @@ void SearchHistoryManager::recordSearch(const std::wstring& search) {
 
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     std::wstring key = getNormalizedKey(trimmed);
-    uint64_t nowFt = RunHistoryManager::getCurrentFileTime();
+    uint64_t nowFt = nextSearchFileTimeUnlocked();
 
     auto it = m_records.find(key);
     if (it != m_records.end()) {
@@ -439,7 +439,23 @@ bool SearchHistoryManager::load() {
     }
 
     m_isDirty = false;
+    for (const auto& [_, rec] : m_records) {
+        if (rec.lastSearchDate > m_lastAssignedFileTime) {
+            m_lastAssignedFileTime = rec.lastSearchDate;
+        }
+    }
     return true;
+}
+
+uint64_t SearchHistoryManager::nextSearchFileTimeUnlocked() {
+    // GetSystemTimeAsFileTime 的分辨率往往到不了一次调用一次跳变。
+    // 同一刻度里插入的词如果只按时间戳排序，满额裁剪会随机丢掉最新一条。
+    uint64_t nowFt = RunHistoryManager::getCurrentFileTime();
+    if (nowFt <= m_lastAssignedFileTime) {
+        nowFt = m_lastAssignedFileTime + 1;
+    }
+    m_lastAssignedFileTime = nowFt;
+    return nowFt;
 }
 
 bool SearchHistoryManager::save() {

@@ -18,6 +18,7 @@
 #include "capture/CaptureOverlay.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "core/logger/Logger.h"
+#include "core/stats/FeatureUsage.h"
 #include "core/stats/PerformanceMonitor.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/OutOfProcessFileDialog.h"
@@ -147,7 +148,9 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
             copiedOk = copyToClipboard(deliverableImage, widePath, &region, padX, padY, preEncoded);
             if (!isQuickSave) {
                 tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                    tools3000::core::trWCstrFor(isZh, L"截图已复制到剪贴板", L"Screenshot copied to clipboard")});
+                    copiedOk
+                        ? tools3000::core::trWCstrFor(isZh, L"截图已复制到剪贴板", L"Screenshot copied to clipboard")
+                        : tools3000::core::trWCstrFor(isZh, L"截图复制到剪贴板失败", L"Failed to copy screenshot to clipboard")});
             }
         }
 
@@ -610,6 +613,9 @@ void ScreenCapture::startCapture(const CaptureOptions& options) {
     if (!m_capturing.compare_exchange_strong(expected, true)) {
         LOG_WARN("截图已在进行中");
         return;
+    }
+    if (options.recordHistory || options.copyToClipboard || options.saveToFile) {
+        tools3000::core::FeatureUsage::note("screenshot.run");
     }
 
     tools3000::core::TraceId::Scope scope;

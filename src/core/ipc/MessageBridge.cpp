@@ -694,7 +694,6 @@ bool isAutoStartEnabled() {
                     return true;
                 }
             }
-            return false;
         }
         LOG_WARN("AutoStart task points to a different executable path; reporting disabled for current binary.");
     }
@@ -2698,24 +2697,24 @@ void MessageBridge::registerBuiltinHandlers() {
         }
 
         if (id == "gesture") {
-            ConfigManager::instance().set<bool>("/gesture/enabled", enabled);
+            ConfigManager::instance().set<bool>("/gesture/enabled", false);
             ConfigManager::instance().set<bool>("/gesture/paused", false);
-            ConfigManager::instance().set<bool>("/plugins/gesture/enabled", enabled);
+            ConfigManager::instance().set<bool>("/plugins/gesture/enabled", false);
             if (MessageBridge::instance().hasHandler("gesture.updateSettings")) {
-                MessageBridge::instance().invokeHandler("gesture.updateSettings", {{"enabled", enabled}});
+                MessageBridge::instance().invokeHandler("gesture.updateSettings", {{"enabled", false}});
             }
             // 主功能开关关闭时同步物理卸下并从快捷键一览表隐藏「暂停鼠标手势」；
             // 仅绑定主开关，绝不与「临时暂停手势」挂钩，防止用户按暂停热键后无法再按一次恢复。
-            HotkeyManager::instance().setHotkeyFeatureEnabled("Pause Gestures", enabled);
+            HotkeyManager::instance().setHotkeyFeatureEnabled("Pause Gestures", false);
             bool restartRequired = false;
             std::string error;
             const bool success = PluginManager::instance().setPluginEnabled(
-                id, enabled, restartRequired, error);
+                id, false, restartRequired, error);
             if (success) {
-                MessageBridge::instance().pushEvent("gesture.stateChanged", {{"enabled", enabled}, {"paused", false}, {"active", enabled}});
-                MessageBridge::instance().pushEvent("gesture:stateChanged", {{"enabled", enabled}, {"paused", false}, {"active", enabled}});
-                MessageBridge::instance().pushEvent("hotkeys:changed", {{"source", "gesture"}, {"enabled", enabled}});
-                MessageBridge::instance().pushEvent("plugins:changed", {{"id", "gesture"}, {"enabled", enabled}});
+                MessageBridge::instance().pushEvent("gesture.stateChanged", {{"enabled", false}, {"paused", false}, {"active", false}});
+                MessageBridge::instance().pushEvent("gesture:stateChanged", {{"enabled", false}, {"paused", false}, {"active", false}});
+                MessageBridge::instance().pushEvent("hotkeys:changed", {{"source", "gesture"}, {"enabled", false}});
+                MessageBridge::instance().pushEvent("plugins:changed", {{"id", "gesture"}, {"enabled", false}});
                 releasePluginResourcesAndTrim();
             }
             return {
@@ -3347,6 +3346,7 @@ void MessageBridge::registerBuiltinHandlers() {
             {"accentColor", config.get<std::string>("/general/accentColor", "blue")},
             {"trayIconTheme", config.get<std::string>("/general/trayIconTheme", "system")},
             {"trayLeftClickAction", config.get<std::string>("/general/trayLeftClickAction", "double_click")},
+            {"hideTrayIcon", config.get<bool>("/general/hideTrayIcon", false)},
         };
     });
     registerHandler("general.getFileManagerConfig", [](const json& params) -> json {
@@ -3405,11 +3405,11 @@ void MessageBridge::registerBuiltinHandlers() {
     });
     registerHandler("general.updateSettings", [](const json& params) -> json {
         static const std::unordered_set<std::string> boolKeys = {
-            "autoStart", "runAsAdmin", "minimizeToTray", "checkUpdates", "autoDownloadUpdates", "anonymousUpdatePing", "showChangelogOnUpdate", "autoReleaseSettingsMemory", "keycastEnabled", "showOnboarding"
+            "autoStart", "runAsAdmin", "minimizeToTray", "checkUpdates", "autoDownloadUpdates", "anonymousUpdatePing", "showChangelogOnUpdate", "autoReleaseSettingsMemory", "keycastEnabled", "showOnboarding", "hideTrayIcon"
         };
         static const std::unordered_set<std::string> themes = {"system", "light", "dark"};
         static const std::unordered_set<std::string> trayIconThemes = {"system", "auto", "light", "dark", "color"};
-        static const std::unordered_set<std::string> trayLeftClickActions = {"double_click", "open_settings", "open_menu"};
+        static const std::unordered_set<std::string> trayLeftClickActions = {"screenshot", "double_click", "open_settings", "open_menu"};
         static const std::unordered_set<std::string> logLevels = {"trace", "debug", "info", "warn", "error"};
         static const std::unordered_set<std::string> fontFamilies = {
             "auto", "noto-sans-sc", "harmony-sans", "yahei", "pingfang", "system"

@@ -300,10 +300,10 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
             b.idleTrimCooldownMs           = 45'000ULL;
             b.idlePrivateWsWatermarkBytes  = 10ULL * kMiB;
             b.idleTotalWsWatermarkBytes    = 18ULL * kMiB;
-            b.searchIdleDestroyMs          = 300'000u;   // 5 分钟
-            b.trayIdleDestroyMs            = 120'000u;   // 2 分钟
-            b.clipboardIdleDestroyMs       = 180'000u;   // 3 分钟
-            b.webViewEnvZeroRefReleaseMs   = 45'000u;    // 45 秒后释放共享浏览器进程群
+            b.searchIdleDestroyMs          = 60'000u;    // 搜索热键已走原生窗，网页搜索闲置 1 分钟即拆
+            b.trayIdleDestroyMs            = 60'000u;
+            b.clipboardIdleDestroyMs       = 45'000u;    // Win+V 已走原生窗
+            b.webViewEnvZeroRefReleaseMs   = 30'000u;
             b.overlayCompositorIdleReleaseMs = 15'000u;  // 15 秒释放手势/聚光灯 D3D11/DComp 设备
             break;
 
@@ -319,10 +319,10 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
             b.idleTrimCooldownMs           = 90'000ULL;
             b.idlePrivateWsWatermarkBytes  = 18ULL * kMiB;
             b.idleTotalWsWatermarkBytes    = 30ULL * kMiB;
-            b.searchIdleDestroyMs          = 1'200'000u; // 20 分钟
-            b.trayIdleDestroyMs            = 300'000u;   // 5 分钟
-            b.clipboardIdleDestroyMs       = 600'000u;   // 10 分钟
-            b.webViewEnvZeroRefReleaseMs   = 90'000u;    // 90 秒后释放共享浏览器进程群
+            b.searchIdleDestroyMs          = 60'000u;
+            b.trayIdleDestroyMs            = 60'000u;
+            b.clipboardIdleDestroyMs       = 45'000u;
+            b.webViewEnvZeroRefReleaseMs   = 45'000u;
             b.overlayCompositorIdleReleaseMs = 45'000u;  // 45 秒释放手势/聚光灯 D3D11/DComp 设备
             break;
 
@@ -339,10 +339,10 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
             b.idleTrimCooldownMs           = 60'000ULL;
             b.idlePrivateWsWatermarkBytes  = 14ULL * kMiB;
             b.idleTotalWsWatermarkBytes    = 24ULL * kMiB;
-            b.searchIdleDestroyMs          = 600'000u;   // 10 分钟
-            b.trayIdleDestroyMs            = 180'000u;   // 3 分钟
-            b.clipboardIdleDestroyMs       = 300'000u;   // 5 分钟
-            b.webViewEnvZeroRefReleaseMs   = 60'000u;    // 60 秒后释放共享浏览器进程群
+            b.searchIdleDestroyMs          = 60'000u;
+            b.trayIdleDestroyMs            = 60'000u;
+            b.clipboardIdleDestroyMs       = 45'000u;
+            b.webViewEnvZeroRefReleaseMs   = 45'000u;
             b.overlayCompositorIdleReleaseMs = 25'000u;  // 25 秒释放手势/聚光灯 D3D11/DComp 设备
             break;
     }
@@ -355,10 +355,7 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
         }
         b.idlePrivateWsWatermarkBytes += 4ULL * kMiB;
         b.idleTotalWsWatermarkBytes += 6ULL * kMiB;
-        b.searchIdleDestroyMs += 600'000u;
-        b.trayIdleDestroyMs += 180'000u;
-        b.clipboardIdleDestroyMs += 300'000u;
-        b.webViewEnvZeroRefReleaseMs = (std::max)(b.webViewEnvZeroRefReleaseMs, 180'000u);
+        b.webViewEnvZeroRefReleaseMs = (std::max)(b.webViewEnvZeroRefReleaseMs, 90'000u);
         b.statsSaveIntervalMs = 300'000u;
     } else {
         b.statsSaveIntervalMs = 180'000u;

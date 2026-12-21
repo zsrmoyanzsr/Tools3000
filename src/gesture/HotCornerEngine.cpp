@@ -203,8 +203,9 @@ void HotCornerEngine::workerThread(std::stop_token stop) {
         }
 
         {
+            const int waitMs = (currentCorner != HotCorner::None) ? 50 : 160;
             std::unique_lock<std::mutex> waitLock(m_waitMutex);
-            m_cv.wait_for(waitLock, std::chrono::milliseconds(50), [&]() {
+            m_cv.wait_for(waitLock, std::chrono::milliseconds(waitMs), [&]() {
                 return stop.stop_requested() || !m_running.load() || !m_enabled.load();
             });
         }

@@ -923,8 +923,12 @@ if (-not $RedistVsPath) {
     if (-not $pf86) { $pf86 = $env:ProgramFiles }
     $vswhere = Join-Path $pf86 "Microsoft Visual Studio\Installer\vswhere.exe"
     if (Test-Path $vswhere) {
+        # 本机可能只登记了 VC 工具组件，没有 Workload.VCTools 这条工作负载记录。
         $RedistVsPath = & $vswhere -latest -products * `
-            -requires Microsoft.VisualStudio.Workload.VCTools -property installationPath
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (-not $RedistVsPath) {
+            $RedistVsPath = & $vswhere -latest -products * -property installationPath
+        }
     }
 }
 if ($RedistVsPath) {
@@ -1389,10 +1393,14 @@ if ((Test-Path -LiteralPath $MpCmdRun) -and $env:CI -ne 'true' -and $env:GITHUB_
         }
         $AvScanOut = & $MpCmdRun -Scan -ScanType 3 -File $AvGateDir -DisableRemediation 2>&1
         $AvScanCode = $LASTEXITCODE
-        if ($AvScanCode -ne 0) {
-            throw "Microsoft Defender 防误报扫描门禁未通过 (退出码 $AvScanCode): $($AvScanOut -join ' ')"
+        $AvText = $AvScanOut -join ' '
+        if ($AvScanCode -ne 0 -and $AvText -match '0x800106ba') {
+            Write-Log "[WARN] Microsoft Defender 服务不可用 (0x800106ba)，开发构建跳过防误报扫描。" "WARN"
+        } elseif ($AvScanCode -ne 0) {
+            throw "Microsoft Defender 防误报扫描门禁未通过 (退出码 $AvScanCode): $AvText"
+        } else {
+            Write-Log "[OK] Microsoft Defender 静态防误报扫描门禁全部通过 (0 威胁误报)。" "SUCCESS"
         }
-        Write-Log "[OK] Microsoft Defender 静态防误报扫描门禁全部通过 (0 威胁误报)。" "SUCCESS"
     } finally {
         Remove-Item -LiteralPath $AvGateDir -Recurse -Force -ErrorAction SilentlyContinue
     }

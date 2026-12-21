@@ -1,4 +1,5 @@
 #include "core/stats/StatsManager.h"
+#include "core/stats/FeatureUsage.h"
 #include "core/logger/Logger.h"
 #include "core/utils/SystemResourceProfile.h"
 #include "core/utils/WinUtils.h"
@@ -74,6 +75,7 @@ void StatsManager::initialize() {
         m_lastSaveTick = GetTickCount64();
         m_initialized.store(true, std::memory_order_release);
     }
+    FeatureUsage::flush(true);
     if (m_flushThread.joinable()) {
         m_flushRunning.store(false, std::memory_order_release);
         m_flushCv.notify_all();
@@ -97,6 +99,7 @@ void StatsManager::shutdown() {
     if (m_flushThread.joinable()) m_flushThread.join();
     if (m_initialized.load(std::memory_order_acquire)) {
         flushPending(true);
+        FeatureUsage::flush(true);
         std::lock_guard lock(m_mutex);
         m_initialized.store(false, std::memory_order_release);
     }
@@ -319,6 +322,7 @@ void StatsManager::flushLoop() {
         if (!m_flushRunning.load(std::memory_order_acquire)) break;
         waitLock.unlock();
         flushPending(false);
+        FeatureUsage::flush(false);
         waitLock.lock();
     }
 }

@@ -62,6 +62,7 @@ private:
     void closeImpersonationTokenUnlocked() noexcept;
     void pruneExcessUnlocked();
     bool saveInternal(bool flushToDisk);
+    uint64_t nextSearchFileTimeUnlocked();
 
     mutable std::recursive_mutex m_mutex;
     std::wstring m_csvPath;
@@ -71,6 +72,7 @@ private:
     std::unordered_map<std::wstring, SearchHistoryItem> m_records;
     bool m_isDirty = false;
     bool m_pendingDurableSync = false;
+    uint64_t m_lastAssignedFileTime = 0;
 };
 
 } // namespace tools3000::service::db

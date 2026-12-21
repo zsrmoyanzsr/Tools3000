@@ -645,10 +645,10 @@ bool SystemCommandCatalog::shouldMixLauncherInGeneralQuery(std::string_view rawQ
         return false;
     }
 
-    static constexpr std::array<std::string_view, 21> kDisqualifyingOps = {
+    static constexpr std::array<std::string_view, 25> kDisqualifyingOps = {
         "content:", "c:", "ext:", "path:", "parent:", "p:", "file:", "folder:", "dir:",
         "size:", "dm:", "date:", "modified:", "regex:", "r:", "case:", "cs:", "exact:",
-        "bm:", "app:", "cmd:"
+        "bm:", "app:", "flow:", "cmd:", "dl:", "ghd:", "download:"
     };
     const std::string low = toLowerAscii(trimmed);
     if (low.find("\xE5\x86\x85\xE5\xAE\xB9:") != std::string::npos) return false;

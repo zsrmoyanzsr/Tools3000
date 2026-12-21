@@ -9,6 +9,7 @@
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/HotkeyPolicy.h"
 #include "core/events/EventBus.h"
+#include "core/stats/FeatureUsage.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/translate/TranslationService.h"
 #include "core/utils/UiThreadJoin.h"
@@ -1088,6 +1089,7 @@ public:
         // 订阅 EventBus 上的托盘/快捷键触发事件
         m_screenshotSubscription = bus.subscribe<tools3000::core::ActionTriggerScreenshotEvent>([runOnUiThread](const tools3000::core::ActionTriggerScreenshotEvent&) {
             runOnUiThread([]() {
+                tools3000::core::FeatureUsage::note("screenshot.run");
                 g_ocrPending.store(false);
                 tools3000::capture::ScreenCapture::instance().startCapture(configuredCaptureOptions());
             });
@@ -1095,6 +1097,7 @@ public:
 
         m_recordingSubscription = bus.subscribe<tools3000::core::ActionToggleRecordingEvent>([runOnUiThread](const tools3000::core::ActionToggleRecordingEvent&) {
             runOnUiThread([]() {
+                tools3000::core::FeatureUsage::note("recording.toggle");
                 toggleRecording();
             });
         });

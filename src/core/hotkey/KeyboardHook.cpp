@@ -1408,6 +1408,22 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                 if ((keycastKeyInfoCallback && *keycastKeyInfoCallback) ||
                     (keycastCallback && *keycastCallback)) {
                     uint8_t mode = self.m_filterMode.load(std::memory_order_relaxed);
+                    DWORD vk = data->vkCode;
+                    bool isMod = KeyTranslator::isModifierKey(vk);
+                    const bool plainKeyDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) && !isMod;
+                    const bool hidesPlainTyping = mode == 0 || mode == 2;
+                    const bool plainChar =
+                        (vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z') || vk == VK_SPACE ||
+                        vk == VK_OEM_102 ||
+                        (vk >= VK_OEM_1 && vk <= VK_OEM_3) ||
+                        (vk >= VK_OEM_4 && vk <= VK_OEM_8);
+                    const bool skipPlainKeycast =
+                        plainKeyDown && hidesPlainTyping && plainChar &&
+                        self.m_physicalModBits.load(std::memory_order_relaxed) == 0 &&
+                        self.m_testModifierMask.load(std::memory_order_relaxed) == 0;
+                    if (skipPlainKeycast) {
+                        // smart_shortcuts / shortcuts_only 下，没有修饰键的普通字符不会显示，跳过解析。
+                    } else {
                     // 录屏模式严格尊重用户按键过滤策略（默认 smart_shortcuts 智能静默拼音/密码打字，杜绝全屏刷屏；
                     // 仅在用户显式配置 all_keys 时才回显普通打字）
                     std::string filterMode = (mode == 1)
@@ -1415,9 +1431,6 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                         : (mode == 2 ? "shortcuts_only"
                                      : (mode == 3 ? "with_single_modifiers" : "smart_shortcuts"));
                     const bool includeFunctionKeys = isRecording ? true : self.m_includeFunctionKeys.load(std::memory_order_relaxed);
-
-                    DWORD vk = data->vkCode;
-                    bool isMod = KeyTranslator::isModifierKey(vk);
 
                     const uint8_t testMods = s_allowInjectedKeyboard
                         ? self.m_testModifierMask.load(std::memory_order_relaxed)
@@ -1514,6 +1527,7 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

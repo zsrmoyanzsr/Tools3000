@@ -5469,6 +5469,8 @@ TEST(GestureTrailOverlayTest, LocalHysteresisSwapChainLowVramAndZeroRedirection)
     EXPECT_NE(actualEx & WS_EX_TRANSPARENT, 0);
 
     const auto tStart = std::chrono::steady_clock::now();
+    // 渲染会把真实光标补进笔画包围盒。光标若在屏幕另一端，局部表面会被拉到整屏。
+    SetCursorPos(360, 330);
     overlay.beginTrail();
     overlay.addPoint(300.0f, 300.0f);
     overlay.addPoint(420.0f, 360.0f);

@@ -189,3 +189,13 @@ __pycache__/
 docs/design/
 tests/benchmark/feature_matrix/
 tests/benchmark/memory_bench/
+
+# ==============================================================================
+# 11. Local GPUI migration artifacts
+# ==============================================================================
+src/ui_gpui/vendor/
+design-ref/
+ui-review/
+test-output/
+verify-clipboard/
+launcher-hide-verify/

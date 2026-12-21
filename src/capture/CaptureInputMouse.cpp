@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include <algorithm>
+#include <thread>
 #include "core/i18n/UiI18n.h"
 #include <windowsx.h>
 #include "capture/CaptureInputInternal.h"
@@ -40,6 +41,7 @@
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/WinUtils.h"
+#include "core/utils/ThemeUtils.h"
 #include "core/events/EventBus.h"
 #include <windows.h>
 #include <dwmapi.h>
@@ -2294,6 +2296,42 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 m_state->toolbarLayoutValid = false;
             };
 
+            auto queueQrScan = [&]() {
+                if (!m_state || m_state->mode != OverlayMode::Screenshot || m_state->frozenScreen.empty()) return;
+                const int x1 = static_cast<int>((std::min)(m_state->dragStart.x, m_state->dragEnd.x));
+                const int y1 = static_cast<int>((std::min)(m_state->dragStart.y, m_state->dragEnd.y));
+                const int x2 = static_cast<int>((std::max)(m_state->dragStart.x, m_state->dragEnd.x));
+                const int y2 = static_cast<int>((std::max)(m_state->dragStart.y, m_state->dragEnd.y));
+                cv::Rect roi(x1, y1, x2 - x1, y2 - y1);
+                roi &= cv::Rect(0, 0, m_state->frozenScreen.cols, m_state->frozenScreen.rows);
+                if (roi.width < 16 || roi.height < 16) return;
+                m_state->liveQrTexts.clear();
+                m_state->liveQrIndex = 0;
+                const uint64_t generation = ++m_state->liveQrGeneration;
+                cv::Mat crop = m_state->frozenScreen(roi).clone();
+                auto slot = m_qrScanSlot;
+                HWND target = m_hwnd;
+                std::thread([crop = std::move(crop), generation, slot, target]() mutable {
+                    const auto found = tools3000::ocr::OcrEngine::detectQrCodes(crop);
+                    std::vector<std::string> texts;
+                    texts.reserve(found.size());
+                    for (const auto& qr : found) {
+                        if (!qr.text.empty()) texts.push_back(qr.text);
+                    }
+                    if (!slot) return;
+                    {
+                        std::lock_guard<std::mutex> lock(slot->mu);
+                        if (generation < slot->generation) return;
+                        slot->generation = generation;
+                        slot->texts = std::move(texts);
+                        slot->pending = true;
+                    }
+                    if (target && IsWindow(target)) {
+                        PostMessageW(target, WM_CAPTURE_SELECTION_QR, 0, 0);
+                    }
+                }).detach();
+            };
+
             if (w > 3 && h > 3) {
                 m_state->recordSetup.scopeMode = RecordScopeMode::Region;
                 m_state->recordSetup.lockTargetWindow = false;
@@ -2305,6 +2343,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 prepareMarkupBase();
                 showSelectedShortcutHints();
                 m_renderer->invalidate();
+                queueQrScan();
             } else {
                 // 拖拽太小，视为点击——吸附到检测的窗口
                 if (m_state->detectedWindow.right > m_state->detectedWindow.left &&
@@ -2348,6 +2387,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     prepareMarkupBase();
                     showSelectedShortcutHints();
                     m_renderer->invalidate();
+                    queueQrScan();
                 } else {
                     if (m_cancelCb) m_cancelCb();
                 }

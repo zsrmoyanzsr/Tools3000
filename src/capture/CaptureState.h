@@ -644,6 +644,9 @@ public:
 
     DWORD loupeToastUntil = 0;
     std::wstring loupeToastMessage;
+    std::vector<std::string> liveQrTexts;
+    size_t liveQrIndex = 0;
+    uint64_t liveQrGeneration = 0;
     bool isFadingOut = false;
     float dpiScale = 1.0f;
     ColorFormatType colorFormat = ColorFormatType::HEX;

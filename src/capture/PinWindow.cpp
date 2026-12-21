@@ -407,7 +407,8 @@ void PinWindow::releaseGraphicsResources() noexcept {
     m_bitmap.Reset();
     m_uploadedBitmapWidth = 0;
     m_uploadedBitmapHeight = 0;
-    tools3000::core::gpu::trimD2DRenderTargetResources(m_renderTarget.Get());
+    // HWND 渲染目标还绑在正在销毁的窗口上时调用 DXGI Trim，会让 DWM/显卡驱动
+    // 等这条窗口线程回消息，形成死锁。先丢掉目标，进程退出时设备会一起释放。
     m_renderTarget.Reset();
     m_uiLeadTextFormat.Reset();
     m_uiCenterTextFormat.Reset();

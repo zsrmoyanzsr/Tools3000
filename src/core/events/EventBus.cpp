@@ -23,6 +23,10 @@ std::shared_ptr<EventBus::Subscription> EventBus::detach(SubscriptionId id) {
             }),
         subscribers.end()
     );
+    if (removed && typeIt->second == std::type_index(typeid(MouseActivityEvent))) {
+        const uint32_t prev = m_mouseActivitySubs.load(std::memory_order_relaxed);
+        if (prev > 0) m_mouseActivitySubs.store(prev - 1, std::memory_order_release);
+    }
     if (subscribers.empty()) m_subscribers.erase(typeIt->second);
     m_idToType.erase(typeIt);
     return removed;
@@ -102,6 +106,7 @@ bool EventBus::clearAll() {
         }
         m_subscribers.clear();
         idToType.swap(m_idToType);
+        m_mouseActivitySubs.store(0, std::memory_order_release);
     }
     bool allDrained = true;
     for (const auto& subscription : subscribers) {

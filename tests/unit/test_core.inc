@@ -6054,41 +6054,41 @@ TEST(TranslationServiceTest, ProtocolParsersLanguageRoutingAndDpapiRoundTrip) {
     EXPECT_EQ(mergedGoogle, "你好\n世界");
     EXPECT_EQ(detected, "en");
 
-    ASSERT_TRUE(TranslationService::parseOpenAiBatchResponse(
-        R"({"choices":[{"message":{"content":"```json\n{\"translations\":[{\"id\":0,\"text\":\"保存\"},{\"id\":1,\"text\":\"取消\"}]}\n```"}}]})",
-        2, out));
+    const char* openaiWrapped =
+        R"({"choices":[{"message":{"content":"```json\n{\"translations\":[{\"id\":0,\"text\":\"保存\"},{\"id\":1,\"text\":\"取消\"}]}\n```"}}]})";
+    ASSERT_TRUE(TranslationService::parseOpenAiBatchResponse(openaiWrapped, 2, out));
     ASSERT_EQ(out.size(), 2u);
     EXPECT_EQ(out[0], "保存");
     EXPECT_EQ(out[1], "取消");
 
     // 3a. 思考链 <think>...</think> 内含干扰 JSON 花括号时，必须剥离思考块并提取最终译文 JSON
-    ASSERT_TRUE(TranslationService::parseOpenAiBatchResponse(
-        R"({"choices":[{"message":{"content":"<think>Input schema is {\"id\":0,\"text\":\"Settings\"} so keep JSON valid.</think>\n```json\n{\"translations\":[{\"id\":0,\"text\":\"设置\"},{\"id\":1,\"text\":\"导出\"}]}\n```"}}]})",
-        2, out));
+    const char* openaiThink =
+        R"({"choices":[{"message":{"content":"<think>Input schema is {\"id\":0,\"text\":\"Settings\"} so keep JSON valid.</think>\n```json\n{\"translations\":[{\"id\":0,\"text\":\"设置\"},{\"id\":1,\"text\":\"导出\"}]}\n```"}}]})";
+    ASSERT_TRUE(TranslationService::parseOpenAiBatchResponse(openaiThink, 2, out));
     ASSERT_EQ(out.size(), 2u);
     EXPECT_EQ(out[0], "设置");
     EXPECT_EQ(out[1], "导出");
 
     // 3a-2. 字符串数字 id ("0"/"1")、别名字段 ("translation"/"translated")、防截断全量门禁与单条纯文本降级
-    ASSERT_TRUE(TranslationService::parseOpenAiBatchResponse(
-        R"({"choices":[{"message":{"content":"{\"translations\":[{\"id\":\"0\",\"translation\":\"保存\"},{\"id\":\"1\",\"translated\":\"取消\"}]}"}}]})",
-        2, out));
+    const char* openaiAliases =
+        R"({"choices":[{"message":{"content":"{\"translations\":[{\"id\":\"0\",\"translation\":\"保存\"},{\"id\":\"1\",\"translated\":\"取消\"}]}"}}]})";
+    ASSERT_TRUE(TranslationService::parseOpenAiBatchResponse(openaiAliases, 2, out));
     ASSERT_EQ(out.size(), 2u);
     EXPECT_EQ(out[0], "保存");
     EXPECT_EQ(out[1], "取消");
 
     // 多条批处理若模型仅返回部分条目或含 null/空文本，必须判失败以触发二分补译，严禁静默留白
-    EXPECT_FALSE(TranslationService::parseOpenAiBatchResponse(
-        R"({"choices":[{"message":{"content":"{\"translations\":[{\"id\":0,\"text\":\"仅有一条\"}]}"}}]})",
-        2, out));
-    EXPECT_FALSE(TranslationService::parseOpenAiBatchResponse(
-        R"({"choices":[{"message":{"content":"{\"translations\":[{\"id\":0,\"text\":\"正常\"},{\"id\":1,\"text\":null}]}"}}]})",
-        2, out));
+    const char* openaiPartial =
+        R"({"choices":[{"message":{"content":"{\"translations\":[{\"id\":0,\"text\":\"仅有一条\"}]}"}}]})";
+    EXPECT_FALSE(TranslationService::parseOpenAiBatchResponse(openaiPartial, 2, out));
+    const char* openaiNullText =
+        R"({"choices":[{"message":{"content":"{\"translations\":[{\"id\":0,\"text\":\"正常\"},{\"id\":1,\"text\":null}]}"}}]})";
+    EXPECT_FALSE(TranslationService::parseOpenAiBatchResponse(openaiNullText, 2, out));
 
     // 单条请求兼容直接对象与纯文本回复，但必须拦截未闭合思考链或截断的 JSON 残片
-    ASSERT_TRUE(TranslationService::parseOpenAiBatchResponse(
-        R"({"choices":[{"message":{"content":"{\"id\":0,\"text\":\"你好，世界\"}"}}]})",
-        1, out));
+    const char* openaiSingleObject =
+        R"({"choices":[{"message":{"content":"{\"id\":0,\"text\":\"你好，世界\"}"}}]})";
+    ASSERT_TRUE(TranslationService::parseOpenAiBatchResponse(openaiSingleObject, 1, out));
     ASSERT_EQ(out.size(), 1u);
     EXPECT_EQ(out[0], "你好，世界");
 
@@ -6101,9 +6101,9 @@ TEST(TranslationServiceTest, ProtocolParsersLanguageRoutingAndDpapiRoundTrip) {
     EXPECT_FALSE(TranslationService::parseOpenAiBatchResponse(
         R"({"choices":[{"message":{"content":"<think>thinking truncated without close tag"}}]})",
         1, out));
-    EXPECT_FALSE(TranslationService::parseOpenAiBatchResponse(
-        R"({"choices":[{"message":{"content":"{\"translations\":[{\"id\":0"}}]})",
-        1, out));
+    const char* openaiTruncated =
+        R"({"choices":[{"message":{"content":"{\"translations\":[{\"id\":0"}}]})";
+    EXPECT_FALSE(TranslationService::parseOpenAiBatchResponse(openaiTruncated, 1, out));
 
     // 3a-3. 模型自适应分批、超时下限与安全并发策略校验（Index-Translate 2B/9B/35B、本机 Ollama、通用 BYOK）
     const auto p35b = TranslationService::resolveOpenAiBatchPolicy(
@@ -9852,7 +9852,7 @@ TEST(CrossEnvResourceProfileTest, AdaptiveBudgetsCoverRamStorageOsAndRemoteMatri
 
     constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
 
-    // 1. <=8GB 内存 + 纯 SSD + Win11：严禁开机双预热，紧凑闲置回收，不降级 GPU 效果
+    // 1. <=8GB 内存 + 纯 SSD + Win11：严禁开机双预热。搜索/托盘/剪贴板热键已走原生窗，网页壳闲置回收统一收短。
     HostHardwareSnapshot p8{};
     p8.totalPhysMemoryBytes = 8ULL * kGiB;
     p8.osBuildNumber = 22631;
@@ -9863,15 +9863,15 @@ TEST(CrossEnvResourceProfileTest, AdaptiveBudgetsCoverRamStorageOsAndRemoteMatri
     EXPECT_EQ(b8.memoryTier, MemoryTier::Constrained);
     EXPECT_FALSE(b8.preloadTrayWebViewOnStartup);
     EXPECT_FALSE(b8.preloadSearchWebViewOnStartup);
-    EXPECT_EQ(b8.searchIdleDestroyMs, 300'000u);
-    EXPECT_EQ(b8.trayIdleDestroyMs, 120'000u);
-    EXPECT_EQ(b8.clipboardIdleDestroyMs, 180'000u);
-    EXPECT_EQ(b8.webViewEnvZeroRefReleaseMs, 45'000u);
+    EXPECT_EQ(b8.searchIdleDestroyMs, 60'000u);
+    EXPECT_EQ(b8.trayIdleDestroyMs, 60'000u);
+    EXPECT_EQ(b8.clipboardIdleDestroyMs, 45'000u);
+    EXPECT_EQ(b8.webViewEnvZeroRefReleaseMs, 30'000u);
     EXPECT_EQ(b8.overlayCompositorIdleReleaseMs, 15'000u);
     EXPECT_EQ(b8.statsSaveIntervalMs, 180'000u);
     EXPECT_FALSE(b8.reducedWebViewGpuEffects);
 
-    // 2. 16GB 内存 + 机械盘 (HDD) + Win10：机械盘加宽回收与落盘窗口，Win10 自动降级重度 backdrop-filter
+    // 2. 16GB 内存 + 机械盘 (HDD) + Win10：热窗回收不再被机械盘拉长，只放宽环境释放与落盘；Win10 降级重度 backdrop-filter
     HostHardwareSnapshot p16Hdd{};
     p16Hdd.totalPhysMemoryBytes = 16ULL * kGiB;
     p16Hdd.osBuildNumber = 19045;
@@ -9882,14 +9882,15 @@ TEST(CrossEnvResourceProfileTest, AdaptiveBudgetsCoverRamStorageOsAndRemoteMatri
     EXPECT_EQ(b16Hdd.memoryTier, MemoryTier::Balanced);
     EXPECT_FALSE(b16Hdd.preloadTrayWebViewOnStartup);
     EXPECT_FALSE(b16Hdd.preloadSearchWebViewOnStartup);
-    EXPECT_GT(b16Hdd.searchIdleDestroyMs, 600'000u);
-    EXPECT_GT(b16Hdd.trayIdleDestroyMs, 180'000u);
-    EXPECT_GE(b16Hdd.webViewEnvZeroRefReleaseMs, 180'000u);
+    EXPECT_EQ(b16Hdd.searchIdleDestroyMs, 60'000u);
+    EXPECT_EQ(b16Hdd.trayIdleDestroyMs, 60'000u);
+    EXPECT_EQ(b16Hdd.clipboardIdleDestroyMs, 45'000u);
+    EXPECT_EQ(b16Hdd.webViewEnvZeroRefReleaseMs, 90'000u);
     EXPECT_EQ(b16Hdd.overlayCompositorIdleReleaseMs, 25'000u);
     EXPECT_EQ(b16Hdd.statsSaveIntervalMs, 300'000u);
     EXPECT_TRUE(b16Hdd.reducedWebViewGpuEffects);
 
-    // 3. 32GB+ 内存 + 纯 SSD + Win11 RDP/虚拟机软件显卡：宽裕内存回收窗口 + 强制开启低开销 WebView GPU 降级
+    // 3. 32GB+ 内存 + 纯 SSD + Win11 RDP/虚拟机软件显卡：热窗同样短回收，并强制开启低开销 WebView GPU 降级
     HostHardwareSnapshot p32Vm{};
     p32Vm.totalPhysMemoryBytes = 32ULL * kGiB;
     p32Vm.osBuildNumber = 26100;
@@ -9898,7 +9899,9 @@ TEST(CrossEnvResourceProfileTest, AdaptiveBudgetsCoverRamStorageOsAndRemoteMatri
     p32Vm.gpuClass = GpuAdapterClass::NoneOrSoftware;
     const auto b32Vm = computeAdaptiveResourceBudgets(p32Vm);
     EXPECT_EQ(b32Vm.memoryTier, MemoryTier::HighCapacity);
-    EXPECT_EQ(b32Vm.searchIdleDestroyMs, 1'200'000u);
+    EXPECT_EQ(b32Vm.searchIdleDestroyMs, 60'000u);
+    EXPECT_EQ(b32Vm.trayIdleDestroyMs, 60'000u);
+    EXPECT_EQ(b32Vm.clipboardIdleDestroyMs, 45'000u);
     EXPECT_EQ(b32Vm.overlayCompositorIdleReleaseMs, 45'000u);
     EXPECT_TRUE(b32Vm.reducedWebViewGpuEffects);
 }

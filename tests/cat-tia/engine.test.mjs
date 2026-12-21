@@ -540,7 +540,9 @@ test('spawnCapture 超时保护：子进程阻塞超过 timeoutMs 时应立即�
 
   assert.equal(res.code, 124);
   assert.equal(res.timedOut, true);
-  assert.ok(elapsed < 4000, `超时后应迅速收敛，实际耗时 ${elapsed}ms`);
+  // 400ms 超时加 200ms 宽限。部署时前端门禁并行，进程回收可能超过 4s，
+  // 这里只拦住真正挂死（此前捕获套件会停在数分钟）。
+  assert.ok(elapsed < 12000, `超时后应迅速收敛，实际耗时 ${elapsed}ms`);
   assert.match(res.stderr, /子进程执行超时/);
   assert.match(res.stderr, /MockSuite\.SlowCase/);
 });

@@ -145,16 +145,9 @@ inline bool registerTaskCOM(const std::wstring& exePath) {
         return true;
     }
 
-    // 2. 生产路径守卫：若试图注册测试二进制或临时构建产物，自动回退探测已安装的正式版
-    std::wstring targetExe = exePath;
-    if (isNonProductionBinary(std::filesystem::path(exePath))) {
-        if (const auto prodExe = getInstalledProductionExecutable()) {
-            targetExe = prodExe->wstring();
-        } else {
-            // 在未安装正式版的测试机器/纯开发环境，绝不将测试可执行文件物理写入任务计划
-            return false;
-        }
-    }
+    // 用户显式打开自启时，就注册当前正在运行的程序。
+    // 单元测试由 isTestMode() 提前返回，不会写到系统里。
+    const std::wstring targetExe = exePath;
 
     ScopedTaskComGuard comGuard;
     if (!comGuard.ready) {
@@ -235,7 +228,8 @@ inline bool registerTaskCOM(const std::wstring& exePath) {
                 pPrincipal->put_Id(_bstr_t(L"Principal1"));
                 pPrincipal->put_UserId(_bstr_t(currentUser.c_str()));
                 pPrincipal->put_LogonType(TASK_LOGON_INTERACTIVE_TOKEN);
-                pPrincipal->put_RunLevel(TASK_RUNLEVEL_HIGHEST);
+                // 当前用户登录任务用普通权限即可，避免没有管理员时注册被拒绝
+                pPrincipal->put_RunLevel(TASK_RUNLEVEL_LUA);
             } catch (const _com_error&) {}
             pPrincipal->Release();
         }

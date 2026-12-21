@@ -9,6 +9,19 @@
 #include "core/utils/WindowImeGuard.h"
 #include <windows.h>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+constexpr UINT WM_CAPTURE_SELECTION_QR = WM_APP + 77;
+
+struct SelectionQrScanSlot {
+    std::mutex mu;
+    uint64_t generation = 0;
+    std::vector<std::string> texts;
+    bool pending = false;
+};
 
 namespace tools3000::capture {
 
@@ -102,6 +115,7 @@ private:
     HWND m_hwnd = nullptr;
     CaptureState* m_state = nullptr;
     CaptureRenderer* m_renderer = nullptr;
+    std::shared_ptr<SelectionQrScanSlot> m_qrScanSlot;
     std::function<void()> m_cancelCb;
     std::function<void(CaptureCompletion)> m_confirmCb;
     WindowElementDetector m_elementDetector;

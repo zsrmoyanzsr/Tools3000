@@ -1,950 +1,382 @@
-// ─────────────────────────────────────────────────────────────────────────────
-// SettingsWindow.cpp — WebView2 设置窗口实现
-//
-// 核心流程:
-//   1. 创建 Win32 顶层窗口（可调整大小、有标题栏）
-//   2. CreateCoreWebView2EnvironmentWithOptions → 初始化 WebView2 环境
-//   3. 环境就绪后 CreateCoreWebView2Controller → 创建 WebView2 控件
-//   4. 控件就绪后加载前端 UI + 注册 JS↔C++ 消息桥
-//   5. 窗口大小变化时自动调整 WebView2 控件尺寸
-// ─────────────────────────────────────────────────────────────────────────────
+// SettingsWindow.cpp — 原生 Win32 设置窗口。不创建 WebView2。
 
 #include "ui/SettingsWindow.h"
-#include "ui/WebViewWindowStyle.h"
-#include "clipboard/ClipboardManager.h"
+#include "ui/UiGlass.h"
+#include "ui/UiTextDraw.h"
 #include "../resource.h"
-#include "core/logger/Logger.h"
-#include "core/utils/DpiUtils.h"
-#include "core/utils/DragCursorUtils.h"
-#include "core/utils/ThemeUtils.h"
-#include "core/utils/TraceId.h"
-#include "core/utils/WinUtils.h"
-#include "core/ipc/MessageBridge.h"
-#include "core/events/MainThreadDispatcher.h"
+#include "clipboard/ClipboardManager.h"
 #include "core/config/ConfigManager.h"
-#include "core/stats/PerformanceMonitor.h"
-#include "ui/WebViewEnvironmentManager.h"
-#include "ui/WebViewDpi.h"
-#include "ui/WebViewSecurity.h"
-#include "ui/WebViewSuspend.h"
-#include "ui/KeyboardPipeline.h"
+#include "core/ipc/MessageBridge.h"
+#include "core/logger/Logger.h"
+#include "core/stats/FeatureUsage.h"
+#include "core/utils/DpiUtils.h"
+#include "core/utils/ThemeUtils.h"
+#include "core/utils/WinUtils.h"
+#include "tray/TrayIcon.h"
 
-// WebView2 SDK 头文件
 #include <windowsx.h>
 #include <dwmapi.h>
-#include <WebView2.h>
-#include <wrl/event.h>
-
-#include <filesystem>
-#include <commctrl.h>
-#include <fstream>
-#include <dwmapi.h>
-#include <algorithm>
-#include <cmath>
-#include <utility>
+#include <uxtheme.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <string>
+#include <vector>
+
 #pragma comment(lib, "dwmapi.lib")
-#pragma comment(lib, "comctl32.lib")
-
-#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
-#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
-#endif
-#ifndef DWMWA_SYSTEMBACKDROP_TYPE
-#define DWMWA_SYSTEMBACKDROP_TYPE 38
-#define DWMSBT_MAINWINDOW 2 // Mica
-#define DWMSBT_TRANSIENTWINDOW 3 // Acrylic
-#endif
-
-using namespace Microsoft::WRL;
+#pragma comment(lib, "uxtheme.lib")
 
 namespace tools3000::ui {
-
 namespace {
 
-bool isSettingsDarkTheme() {
-    const std::string theme = tools3000::core::ConfigManager::instance().get<std::string>("/general/theme", "dark");
-    if (theme == "light") return false;
-    if (theme == "dark") return true;
-    return tools3000::core::WinUtils::isSystemDarkMode();
+constexpr const wchar_t* kSettingsClass = L"Tools3000_SettingsWindow";
+constexpr int IDC_LANG = 1001;
+constexpr int IDC_AUTOSTART = 1002;
+constexpr int IDC_HIDETRAY = 1003;
+constexpr int IDC_LOGLEVEL = 1004;
+constexpr int IDC_QUIT = 1005;
+constexpr int IDC_TRAYLEFT = 1006;
+constexpr int IDC_NAV_GENERAL = 1010;
+constexpr int IDC_NAV_CLIPBOARD = 1011;
+constexpr int IDC_NAV_SEARCH = 1012;
+constexpr int IDC_NAV_CAPTURE = 1013;
+constexpr int IDC_CLIP_ENABLED = 1101;
+constexpr int IDC_CLIP_IMAGES = 1102;
+constexpr int IDC_CLIP_FILES = 1103;
+constexpr int IDC_CLIP_AUTOPASTE = 1104;
+constexpr int IDC_CLIP_SINGLE = 1105;
+constexpr int IDC_CLIP_HIDEPASTE = 1106;
+constexpr int IDC_CLIP_HIDEBLUR = 1107;
+constexpr int IDC_CLIP_MAXITEMS = 1108;
+constexpr int IDC_CLIP_MAXDAYS = 1109;
+constexpr int IDC_CLIP_HOTKEY = 1110;
+constexpr int IDC_SEARCH_CATEGORY = 1201;
+constexpr int IDC_SEARCH_HOTKEY = 1202;
+constexpr int IDC_SEARCH_PINYIN = 1203;
+constexpr int IDC_SEARCH_HIDEBLUR = 1204;
+constexpr int IDC_SHOT_HOTKEY = 1301;
+constexpr int IDC_SHOT_COPY = 1302;
+constexpr int IDC_SHOT_SAVE = 1303;
+constexpr int IDC_SHOT_CURSOR = 1304;
+constexpr int IDC_SHOT_DETECT = 1305;
+
+constexpr COLORREF kBg = UiGlassTokens::Bg;
+constexpr COLORREF kSidebar = UiGlassTokens::Sidebar;
+constexpr COLORREF kCard = UiGlassTokens::Tile;
+constexpr COLORREF kText = UiGlassTokens::Text;
+constexpr COLORREF kMuted = UiGlassTokens::Muted;
+constexpr COLORREF kEditBg = UiGlassTokens::Field;
+constexpr COLORREF kAccent = UiGlassTokens::Accent;
+
+int scale(int value, int dpi) {
+    return MulDiv(value, dpi, 96);
 }
 
-LRESULT CALLBACK WebViewResizeSubclassProc(
-    HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam,
-    UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
-    (void)uIdSubclass;
-    if (uMsg == WM_NCHITTEST) {
-        HWND parentHwnd = reinterpret_cast<HWND>(dwRefData);
-        if (parentHwnd && IsWindow(parentHwnd) && !IsZoomed(parentHwnd)) {
-            POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-            RECT rc;
-            GetWindowRect(parentHwnd, &rc);
-            const float scale = tools3000::core::dpi::scaleForWindow(parentHwnd);
-            const int border = tools3000::core::dpi::scaleMetric(8, scale);
-            // 当鼠标位于父窗口缩放后边缘范围内时，子窗口声明透明，让宿主窗口响应拉伸
-            if (pt.x < rc.left + border || pt.x >= rc.right - border ||
-                pt.y < rc.top + border || pt.y >= rc.bottom - border) {
-                return HTTRANSPARENT;
-            }
+HFONT createUiFont(int px, int weight) {
+    HFONT font = CreateFontW(-px, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                             OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                             DEFAULT_PITCH, L"HarmonyOS Sans SC");
+    if (!font) return nullptr;
+    HDC dc = GetDC(nullptr);
+    HGDIOBJ old = SelectObject(dc, font);
+    wchar_t face[LF_FACESIZE]{};
+    GetTextFaceW(dc, LF_FACESIZE, face);
+    SelectObject(dc, old);
+    ReleaseDC(nullptr, dc);
+    if (_wcsicmp(face, L"HarmonyOS Sans SC") != 0) {
+        DeleteObject(font);
+        font = CreateFontW(-px, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                           DEFAULT_PITCH, L"Microsoft YaHei UI");
+    }
+    return font;
+}
+
+std::wstring windowText(HWND hwnd) {
+    if (!hwnd) return {};
+    const int len = GetWindowTextLengthW(hwnd);
+    if (len <= 0) return {};
+    std::wstring text(static_cast<size_t>(len) + 1, L'\0');
+    GetWindowTextW(hwnd, text.data(), len + 1);
+    text.resize(static_cast<size_t>(len));
+    return text;
+}
+
+int parseIntEdit(HWND hwnd, int fallback) {
+    const std::wstring text = windowText(hwnd);
+    if (text.empty()) return fallback;
+    try {
+        return std::stoi(text);
+    } catch (...) {
+        return fallback;
+    }
+}
+
+void setCheck(HWND hwnd, bool on) {
+    if (hwnd) SendMessageW(hwnd, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0);
+}
+
+bool isChecked(HWND hwnd) {
+    return hwnd && SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED;
+}
+
+void showGroup(const std::vector<HWND>& group, bool show) {
+    for (HWND hwnd : group) {
+        if (hwnd) ShowWindow(hwnd, show ? SW_SHOW : SW_HIDE);
+    }
+}
+
+void drawSettingsText(HDC dc, const RECT& bounds, const wchar_t* text, HFONT font, COLORREF color, bool center) {
+    if (!dc || !text) return;
+    int px = 15;
+    if (font) {
+        LOGFONTW lf{};
+        if (GetObjectW(font, sizeof(lf), &lf) && lf.lfHeight != 0) {
+            px = lf.lfHeight < 0 ? -lf.lfHeight : lf.lfHeight;
         }
     }
-    return DefSubclassProc(hwnd, uMsg, wParam, lParam);
+    uiText().draw(dc, bounds, text, px, color, false, true, center);
 }
 
-void hookWebViewChildWindows(HWND parentHwnd) {
-    if (!parentHwnd || !IsWindow(parentHwnd)) return;
-    EnumChildWindows(parentHwnd, [](HWND child, LPARAM lParam) -> BOOL {
-        SetWindowSubclass(child, WebViewResizeSubclassProc, 1001, static_cast<DWORD_PTR>(lParam));
-        return TRUE;
-    }, reinterpret_cast<LPARAM>(parentHwnd));
+LRESULT CALLBACK settingsStaticProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    WNDPROC prev = reinterpret_cast<WNDPROC>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        RECT wr{};
+        GetWindowRect(hwnd, &wr);
+        POINT pt{wr.left, wr.top};
+        HWND parent = GetParent(hwnd);
+        if (parent) ScreenToClient(parent, &pt);
+        const int dpi = parent ? static_cast<int>(GetDpiForWindow(parent)) : 96;
+        const int side = MulDiv(164, dpi > 0 ? dpi : 96, 96);
+        RECT parentRc{};
+        if (parent) GetClientRect(parent, &parentRc);
+        COLORREF surface = kCard;
+        if (pt.x < side) surface = kSidebar;
+        else if (parent && pt.y > parentRc.bottom - MulDiv(88, dpi > 0 ? dpi : 96, 96)) surface = kBg;
+        HBRUSH bg = CreateSolidBrush(surface);
+        FillRect(dc, &rc, bg);
+        DeleteObject(bg);
+        wchar_t text[512]{};
+        GetWindowTextW(hwnd, text, 512);
+        HFONT font = reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0));
+        const bool muted = rc.bottom - rc.top > 40;
+        if (muted && pt.x >= side) {
+            HBRUSH hintBg = CreateSolidBrush(kBg);
+            FillRect(dc, &rc, hintBg);
+            DeleteObject(hintBg);
+        }
+        if (muted) {
+            int px = 15;
+            if (font) {
+                LOGFONTW lf{};
+                if (GetObjectW(font, sizeof(lf), &lf) && lf.lfHeight != 0) {
+                    px = lf.lfHeight < 0 ? -lf.lfHeight : lf.lfHeight;
+                }
+            }
+            uiText().drawWrapped(dc, rc, text, px, kMuted);
+        } else {
+            drawSettingsText(dc, rc, text, font, kText, false);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_ERASEBKGND) return 1;
+    if (prev) return CallWindowProcW(prev, hwnd, msg, wParam, lParam);
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-} // namespace
+void subclassStatic(HWND hwnd) {
+    if (!hwnd) return;
+    WNDPROC prev = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
+        hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&settingsStaticProc)));
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(prev));
+}
 
-static constexpr const wchar_t* SETTINGS_WINDOW_CLASS = L"Tools3000_SettingsWindow";
+LRESULT CALLBACK settingsCheckProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    WNDPROC prev = reinterpret_cast<WNDPROC>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        HBRUSH bg = CreateSolidBrush(kCard);
+        FillRect(dc, &rc, bg);
+        DeleteObject(bg);
+        const bool on = SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        const int dpi = static_cast<int>(GetDpiForWindow(hwnd));
+        const int trackW = MulDiv(38, dpi > 0 ? dpi : 96, 96);
+        const int trackH = MulDiv(22, dpi > 0 ? dpi : 96, 96);
+        const int top = rc.top + ((rc.bottom - rc.top) - trackH) / 2;
+        RECT track{rc.left + 1, top, rc.left + 1 + trackW, top + trackH};
+        uiGlass().begin(dc, rc);
+        uiGlass().glass(track, static_cast<float>(trackH) * 0.5f,
+                        on ? kAccent : RGB(68, 68, 74), on);
+        const int knob = trackH - 4;
+        const int knobX = on ? track.right - knob - 2 : track.left + 2;
+        const int knobY = track.top + 2;
+        RECT knobRc{knobX, knobY, knobX + knob, knobY + knob};
+        uiGlass().glass(knobRc, static_cast<float>(knob) * 0.5f, RGB(255, 255, 255), true);
+        uiGlass().end();
+        wchar_t text[256]{};
+        GetWindowTextW(hwnd, text, 256);
+        HFONT font = reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0));
+        RECT label{rc.left + trackW + 12, rc.top, rc.right, rc.bottom};
+        drawSettingsText(dc, label, text, font, kText, false);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_ERASEBKGND) return 1;
+    const LRESULT result = prev ? CallWindowProcW(prev, hwnd, msg, wParam, lParam)
+                                : DefWindowProcW(hwnd, msg, wParam, lParam);
+    if (msg == BM_SETCHECK || msg == WM_LBUTTONUP || msg == WM_KEYUP) {
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+    return result;
+}
+
+void subclassCheck(HWND hwnd) {
+    if (!hwnd) return;
+    WNDPROC prev = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
+        hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&settingsCheckProc)));
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(prev));
+}
+
+LRESULT CALLBACK settingsEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    WNDPROC prev = reinterpret_cast<WNDPROC>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    const LRESULT result = prev ? CallWindowProcW(prev, hwnd, msg, wParam, lParam)
+                                : DefWindowProcW(hwnd, msg, wParam, lParam);
+    if (msg == WM_NCPAINT || msg == WM_PAINT || msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+        HDC dc = GetWindowDC(hwnd);
+        if (dc) {
+            RECT rc{};
+            GetWindowRect(hwnd, &rc);
+            OffsetRect(&rc, -rc.left, -rc.top);
+            const bool focus = GetFocus() == hwnd;
+            uiGlass().begin(dc, rc);
+            uiGlass().strokeRound(rc, 7.0f, focus ? kAccent : RGB(255, 255, 255),
+                                  focus ? 1.25f : 1.0f, focus ? 0.90f : 0.14f);
+            uiGlass().end();
+            ReleaseDC(hwnd, dc);
+        }
+    }
+    return result;
+}
+
+LRESULT CALLBACK settingsComboProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    WNDPROC prev = reinterpret_cast<WNDPROC>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        uiGlass().begin(dc, rc);
+        uiGlass().fill(rc, kCard);
+        uiGlass().field(rc, 7.0f);
+        uiGlass().chevronDown(rc.right - 14, (rc.top + rc.bottom) / 2, kMuted);
+        uiGlass().end();
+        wchar_t text[128]{};
+        const LRESULT sel = SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+        if (sel >= 0) SendMessageW(hwnd, CB_GETLBTEXT, static_cast<WPARAM>(sel), reinterpret_cast<LPARAM>(text));
+        HFONT font = reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0));
+        RECT textRc{rc.left + 10, rc.top, rc.right - 26, rc.bottom};
+        drawSettingsText(dc, textRc, text, font, kText, false);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_ERASEBKGND) return 1;
+    return prev ? CallWindowProcW(prev, hwnd, msg, wParam, lParam)
+                : DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void subclassCombo(HWND hwnd) {
+    if (!hwnd) return;
+    WNDPROC prev = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
+        hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&settingsComboProc)));
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(prev));
+}
+
+void subclassEdit(HWND hwnd) {
+    if (!hwnd) return;
+    WNDPROC prev = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
+        hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&settingsEditProc)));
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(prev));
+    SendMessageW(hwnd, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(10, 8));
+}
+
+}  // namespace
 
 SettingsWindow& SettingsWindow::instance() {
     static SettingsWindow inst;
     return inst;
 }
 
+bool SettingsWindow::preferChinese() const {
+    return tools3000::core::isUiLanguageChinese();
+}
+
+int SettingsWindow::dpi() const {
+    if (m_hwnd) {
+        const UINT value = GetDpiForWindow(m_hwnd);
+        if (value != 0) return static_cast<int>(value);
+    }
+    return 96;
+}
+
 void SettingsWindow::show(HINSTANCE hInstance) {
-    tools3000::core::TraceId::Scope scope;
-    m_showRequestedAt = std::chrono::steady_clock::now();
+    tools3000::core::FeatureUsage::note("settings.open");
     if (hInstance) m_hInstance = hInstance;
     else if (!m_hInstance) m_hInstance = GetModuleHandleW(nullptr);
 
-    if (m_hwnd && IsWindow(m_hwnd)) {
-        // 用户重新激活设置窗口，立即取消 1 分钟闲置销毁倒计时并复用窗口
-        KillTimer(m_hwnd, IDT_IDLE_DESTROY);
-
-        const std::wstring windowTitle = tools3000::core::WinUtils::isCurrentProcessElevated()
-            ? L"Tools3000 设置 (管理员)"
-            : L"Tools3000 设置";
-        SetWindowTextW(m_hwnd, windowTitle.c_str());
-
-        if (m_webViewReady && m_webView && m_controller) {
-            smoothPresent();
-        } else {
-            m_showWhenReady = true;
-            SetTimer(m_hwnd, IDT_COLD_SHOW_FALLBACK, COLD_SHOW_FALLBACK_MS, nullptr);
-            if (m_webView) {
-                (void)tryResumeWebViewOrRecover("settings_show_resume");
-            } else if (!m_webViewInitializing) {
-                m_autoRebuildCount = 0;
-                m_autoRebuildWindowStartTick = 0;
-                initializeWebView2();
-            }
-        }
-        
-        LOG_INFO("设置窗口已激活（复用已有窗口，已取消闲置销毁定时器）");
-        return;
-    }
-
-    m_showWhenReady = true;
-    if (!createWindow(m_hInstance)) {
-        LOG_ERROR("创建设置窗口失败");
-        return;
-    }
-
-    SetTimer(m_hwnd, IDT_COLD_SHOW_FALLBACK, COLD_SHOW_FALLBACK_MS, nullptr);
-    initializeWebView2();
-    LOG_INFO("设置窗口已按需创建，正等待 WebView2 首帧就绪后丝滑呈现");
-}
-
-void SettingsWindow::smoothPresent() {
-    if (!m_hwnd || !IsWindow(m_hwnd)) return;
-    KillTimer(m_hwnd, IDT_COLD_SHOW_FALLBACK);
-
-    if (IsIconic(m_hwnd)) {
-        ShowWindow(m_hwnd, SW_RESTORE);
-    } else {
-        ShowWindow(m_hwnd, SW_SHOW);
-    }
-    (void)tools3000::core::WinUtils::activateWindowForeground(m_hwnd);
-    SetActiveWindow(m_hwnd);
-    SetFocus(m_hwnd);
-    m_visible = true;
-    m_minimized = false;
-
-    if (m_webView && !tryResumeWebViewOrRecover("settings_present_resume")) {
-        return;
-    }
-    if (m_controller) {
-        const HRESULT visHr = m_controller->put_IsVisible(TRUE);
-        if (WebViewEnvironmentManager::isInvalidStateHresult(visHr)) {
-            m_showWhenReady = true;
-            resetZombieWebView(true, true, "settings_present_invalid_state");
+    if (!m_hwnd || !IsWindow(m_hwnd)) {
+        if (!createWindow(m_hInstance)) {
+            LOG_ERROR("创建设置窗口失败");
             return;
         }
-        syncWebViewDpi(m_controller.Get(), m_hwnd);
-        m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     }
-    flushPendingEvents();
 
-    if (m_showRequestedAt != std::chrono::steady_clock::time_point{}) {
-        tools3000::core::PerformanceMonitor::instance().recordLatency(
-            "settings.open",
-            std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - m_showRequestedAt).count());
-        m_showRequestedAt = {};
-    }
+    refreshLabels();
+    loadFromConfig();
+    showTab(m_tab);
+    if (IsIconic(m_hwnd)) ShowWindow(m_hwnd, SW_RESTORE);
+    else ShowWindow(m_hwnd, SW_SHOW);
+    (void)tools3000::core::WinUtils::activateWindowForeground(m_hwnd);
+    SetForegroundWindow(m_hwnd);
+    m_visible = true;
+    LOG_INFO("原生设置窗口已显示");
 }
 
 void SettingsWindow::preload(HINSTANCE hInstance) {
-    tools3000::core::TraceId::Scope scope;
     if (hInstance) m_hInstance = hInstance;
     else if (!m_hInstance) m_hInstance = GetModuleHandleW(nullptr);
-
-    if (m_hwnd && IsWindow(m_hwnd)) {
-        return; // 已创建
-    }
-
-    if (createWindow(m_hInstance)) {
-        m_initializationStartedAt = std::chrono::steady_clock::now();
-        initializeWebView2(); // 初始化 WebView2，但不调用 ShowWindow，实现静默预热
-        LOG_INFO("设置窗口后台静默预热完成");
-    } else {
-        LOG_ERROR("设置窗口后台静默预热失败");
-    }
-}
-
-UINT SettingsWindow::resolveIdleDestroyTimeoutMs() const noexcept {
-    try {
-        const auto appDataDir = tools3000::core::WinUtils::getAppDataDirectory();
-        if (tools3000::core::WinUtils::isPathOnRotationalDisk(appDataDir)) {
-            return IDLE_DESTROY_TIMEOUT_HDD_MS;
-        }
-    } catch (...) {
-    }
-    return IDLE_DESTROY_TIMEOUT_SSD_MS;
 }
 
 void SettingsWindow::hide() {
-    if (m_hwnd && IsWindow(m_hwnd)) {
-        // 幂等防重入守卫：防止窗口关闭时 IPC 与 WM_CLOSE 在毫秒内连触两次隐藏与重复日志
-        if (!m_visible.load() && !IsWindowVisible(m_hwnd)) {
-            return;
-        }
-        persistGeometry();
-        KillTimer(m_hwnd, IDT_COLD_SHOW_FALLBACK);
-        m_showWhenReady = false;
-        ShowWindow(m_hwnd, SW_HIDE);
-        m_visible = false;
-        
-        if (m_controller) {
-            m_controller->put_IsVisible(FALSE);
-        }
-
-        // 挂起 Chromium 渲染管线以释放 GPU/DOM 显存与工作集
-        if (m_webView) requestSuspendWebViewOrRecover("settings_hide_suspend");
-        tools3000::core::WinUtils::scheduleQuietIdleTrim(3000);
-
-        const bool autoRelease = tools3000::core::ConfigManager::instance().get<bool>(
-            "/general/autoReleaseSettingsMemory", true);
-        if (autoRelease) {
-            // 隐藏瞬间已挂起渲染器并修剪工作集；按磁盘介质自适应延时彻底销毁 WebView2（SSD 5 分钟 / HDD 15 分钟），
-            // 避免机械硬盘上频繁冷启动 Edge WebView2 造成高磁盘占用与界面卡顿
-            const UINT timeoutMs = resolveIdleDestroyTimeoutMs();
-            const UINT timeoutMin = timeoutMs / 60000u;
-            SetTimer(m_hwnd, IDT_IDLE_DESTROY, timeoutMs, nullptr);
-            LOG_INFO("设置窗口已隐藏，已启动 {} 分钟闲置自动销毁倒计时", timeoutMin);
-        } else {
-            KillTimer(m_hwnd, IDT_IDLE_DESTROY);
-            LOG_INFO("设置窗口已隐藏（自动释放内存开关已关闭，保持后台常驻）");
-        }
-    }
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    if (!m_visible && !IsWindowVisible(m_hwnd)) return;
+    persistGeometry();
+    ShowWindow(m_hwnd, SW_HIDE);
+    m_visible = false;
 }
 
 bool SettingsWindow::isVisible() const {
-    return m_visible.load() && m_hwnd && IsWindowVisible(m_hwnd);
+    return m_visible && m_hwnd && IsWindowVisible(m_hwnd);
 }
 
 void SettingsWindow::destroy() {
-    unregisterEnvironmentLostListener();
-    m_suspendController.abandon();
-    ++m_generation;
-    m_resettingWebView = false;
-    m_autoRebuildCount = 0;
-    m_autoRebuildWindowStartTick = 0;
-    tools3000::core::MessageBridge::instance().unregisterEventPusher("settings");
     if (m_hwnd && IsWindow(m_hwnd)) {
-        KillTimer(m_hwnd, IDT_IDLE_DESTROY);
-        KillTimer(m_hwnd, IDT_COLD_SHOW_FALLBACK);
+        DestroyWindow(m_hwnd);
     }
-    if (m_controller) {
-        m_controller->Close();
-        m_controller = nullptr;
-    }
-    m_webView = nullptr;
-    m_environment = nullptr;
-    m_envLease.reset();
-
-    const HWND hwnd = std::exchange(m_hwnd, nullptr);
-    if (hwnd && IsWindow(hwnd)) {
-        DestroyWindow(hwnd);
-    }
+    m_hwnd = nullptr;
     m_visible = false;
-    m_minimized = false;
-    m_webViewReady = false;
-    m_webViewInitializing = false;
-    m_pendingEvents.clear();
-    tools3000::core::WinUtils::trimWorkingSet();
-    LOG_INFO("设置窗口已彻底销毁并释放 WebView2 渲染器");
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Win32 窗口创建
-// ─────────────────────────────────────────────────────────────────────────────
-
-bool SettingsWindow::createWindow(HINSTANCE hInstance) {
-    m_suspendController.reset();
-
-    if (!m_config.hasCustomPlacement) {
-        applyPersistedPlacementIfAny();
-    }
-
-    const POINT placementOrigin{m_config.hasCustomPlacement ? m_config.posX : 0,
-                                m_config.hasCustomPlacement ? m_config.posY : 0};
-    const HMONITOR monitor = m_config.hasCustomPlacement
-        ? MonitorFromPoint(placementOrigin, MONITOR_DEFAULTTONEAREST)
-        : tools3000::core::dpi::activeMonitor();
-    const RECT work = tools3000::core::dpi::workArea(monitor);
-    const unsigned dpi = tools3000::core::dpi::effectiveDpiForMonitor(monitor);
-    const float scale = tools3000::core::dpi::scaleForDpi(dpi);
-
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.style = CS_HREDRAW | CS_VREDRAW;
-    wc.lpfnWndProc = windowProc;
-    wc.hInstance = hInstance;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = nullptr;
-    wc.lpszClassName = SETTINGS_WINDOW_CLASS;
-    wc.hIcon = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
-        GetSystemMetricsForDpi(SM_CXICON, dpi), GetSystemMetricsForDpi(SM_CYICON, dpi), LR_DEFAULTCOLOR | LR_SHARED);
-    if (!wc.hIcon) wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON));
-    wc.hIconSm = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
-        GetSystemMetricsForDpi(SM_CXSMICON, dpi), GetSystemMetricsForDpi(SM_CYSMICON, dpi), LR_DEFAULTCOLOR | LR_SHARED);
-    RegisterClassExW(&wc);
-
-    SIZE targetSize = (m_config.width == SettingsWindowStyle::BaseWidth &&
-                       m_config.height == SettingsWindowStyle::BaseHeight)
-        ? SettingsWindowStyle::windowSizeForDpi(dpi)
-        : SIZE{tools3000::core::dpi::scaleMetric(m_config.width, scale),
-               tools3000::core::dpi::scaleMetric(m_config.height, scale)};
-
-    int x = CW_USEDEFAULT;
-    int y = CW_USEDEFAULT;
-    const int margin = tools3000::core::dpi::scaleMetric(SettingsWindowStyle::BaseScreenMargin, scale);
-    if (m_config.hasCustomPlacement) {
-        targetSize.cx = (std::max)(400, m_config.width);
-        targetSize.cy = (std::max)(300, m_config.height);
-        const RECT proposed{
-            m_config.posX,
-            m_config.posY,
-            m_config.posX + targetSize.cx,
-            m_config.posY + targetSize.cy};
-        const RECT clamped = tools3000::core::dpi::clampWindowToWorkArea(proposed, work);
-        x = clamped.left;
-        y = clamped.top;
-        targetSize.cx = clamped.right - clamped.left;
-        targetSize.cy = clamped.bottom - clamped.top;
-    } else {
-        targetSize = tools3000::core::dpi::fitSizeToWorkArea(targetSize, work, margin);
-        x = m_config.startCentered
-            ? work.left + (work.right - work.left - targetSize.cx) / 2
-            : CW_USEDEFAULT;
-        y = m_config.startCentered
-            ? work.top + (work.bottom - work.top - targetSize.cy) / 2
-            : CW_USEDEFAULT;
-    }
-
-    const bool zh = tools3000::core::isUiLanguageChinese();
-    const bool elevated = tools3000::core::WinUtils::isCurrentProcessElevated();
-    const std::wstring windowTitle = zh
-        ? (elevated ? L"Tools3000 设置 (管理员)" : L"Tools3000 设置")
-        : (elevated ? L"Tools3000 Settings (Administrator)" : L"Tools3000 Settings");
-
-    m_hwnd = CreateWindowExW(
-        WS_EX_APPWINDOW,
-        SETTINGS_WINDOW_CLASS,
-        windowTitle.c_str(),
-        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-        x, y, targetSize.cx, targetSize.cy,
-        nullptr, nullptr, hInstance, this  // 传递 this 指针
-    );
-
-    if (!m_hwnd) {
-        LOG_ERROR("CreateWindowExW 失败, error={}", GetLastError());
-        return false;
-    }
-
-    // 启用 DWM 全客户区扩展与跨平台通用圆角裁剪，全兼容 Win11、Win10、Server 2022/2025
-    MARGINS margins = {1, 1, 1, 1};
-    DwmExtendFrameIntoClientArea(m_hwnd, &margins);
-
-    // 强制通知系统 Frame 已变更，立即移除系统黑色标题栏
-    SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
-
-    const int radius = static_cast<int>(12 * scale);
-    tools3000::core::WinUtils::applyUniversalRoundedCorners(m_hwnd, targetSize.cx, targetSize.cy, radius);
-    tools3000::core::WinUtils::setWindowAppUserModelId(m_hwnd, L"Yy1.Tools3000");
-
-    SetWindowLongPtrW(m_hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-
-    if (wc.hIcon) {
-        SendMessageW(m_hwnd, WM_SETICON, ICON_BIG, (LPARAM)wc.hIcon);
-    }
-    if (wc.hIconSm) {
-        SendMessageW(m_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)wc.hIconSm);
-    }
-
-    LOG_DEBUG("Win32 设置窗口已创建, size={}x{} on DPI {}", targetSize.cx, targetSize.cy, dpi);
-    return true;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// WebView2 初始化
-// ─────────────────────────────────────────────────────────────────────────────
-
-void SettingsWindow::ensureEnvironmentLostListener() {
-    if (m_envLostListenerId != 0) return;
-    m_envLostListenerId = WebViewEnvironmentManager::instance().registerEnvironmentLostListener(
-        [this](uint64_t /*lostGen*/) {
-            if (!m_hwnd || !IsWindow(m_hwnd)) return;
-            if (!m_controller && !m_webView && !m_webViewInitializing) {
-                return;
-            }
-            const bool wantVisible = isVisible() || m_showWhenReady;
-            resetZombieWebView(false, wantVisible, "shared_env_lost");
-        });
-}
-
-void SettingsWindow::unregisterEnvironmentLostListener() {
-    if (m_envLostListenerId != 0) {
-        WebViewEnvironmentManager::instance().unregisterEnvironmentLostListener(m_envLostListenerId);
-        m_envLostListenerId = 0;
-    }
-}
-
-void SettingsWindow::resetZombieWebView(
-    bool invalidateSharedEnv, bool reinitIfWanted, const char* reason) {
-    if (m_resettingWebView) return;
-    m_resettingWebView = true;
-    struct ResetGuard {
-        bool& flag;
-        ~ResetGuard() { flag = false; }
-    } resetGuard{m_resettingWebView};
-
-    LOG_WARN("SettingsWindow: resetting dead/zombie WebView2 surface (reason={}, invalidateSharedEnv={}, reinitIfWanted={})",
-             reason ? reason : "unknown", invalidateSharedEnv, reinitIfWanted);
-
-    ++m_generation;
-    m_webViewReady = false;
-    m_webViewInitializing = false;
-    m_suspendController.abandon();
-    m_suspendController.reset();
-    tools3000::core::MessageBridge::instance().unregisterEventPusher("settings");
-
-    if (m_controller) {
-        m_controller->put_IsVisible(FALSE);
-        m_controller->Close();
-        m_controller = nullptr;
-    }
-    m_webView = nullptr;
-    m_environment = nullptr;
-    m_envLease.reset();
-
-    if (invalidateSharedEnv) {
-        (void)WebViewEnvironmentManager::instance().invalidateEnvironment(
-            0, reason ? reason : "settings_zombie_reset");
-    }
-
-    if (reinitIfWanted && m_hwnd && IsWindow(m_hwnd)) {
-        const uint64_t now = GetTickCount64();
-        if (m_autoRebuildWindowStartTick == 0 || now < m_autoRebuildWindowStartTick ||
-            (now - m_autoRebuildWindowStartTick) > AutoRebuildWindowMs) {
-            m_autoRebuildWindowStartTick = now;
-            m_autoRebuildCount = 0;
-        }
-        if (m_autoRebuildCount < MaxAutoRebuildsPerWindow) {
-            ++m_autoRebuildCount;
-            if (isVisible()) {
-                m_showWhenReady = true;
-            }
-            LOG_INFO("SettingsWindow: auto-rebuilding WebView2 surface after recovery reset (attempt={}/{})",
-                     m_autoRebuildCount, MaxAutoRebuildsPerWindow);
-            initializeWebView2();
-        } else {
-            LOG_ERROR("SettingsWindow: auto-rebuild budget exhausted ({} attempts in {}ms)",
-                      m_autoRebuildCount, AutoRebuildWindowMs);
-        }
-    }
-}
-
-bool SettingsWindow::tryResumeWebViewOrRecover(const char* trigger) {
-    if (!m_webView) return false;
-    const HRESULT hr = m_suspendController.resume(m_webView.Get(), "settings");
-    if (WebViewEnvironmentManager::isInvalidStateHresult(hr)) {
-        const bool wantVisible = isVisible() || m_showWhenReady;
-        if (wantVisible) m_showWhenReady = true;
-        resetZombieWebView(true, wantVisible, trigger ? trigger : "settings_resume_invalid_state");
-        return false;
-    }
-    return true;
-}
-
-void SettingsWindow::requestSuspendWebViewOrRecover(const char* trigger) {
-    if (!m_webView) return;
-    const HRESULT hr = m_suspendController.requestSuspend(m_webView.Get(), "settings");
-    if (WebViewEnvironmentManager::isInvalidStateHresult(hr)) {
-        resetZombieWebView(true, false, trigger ? trigger : "settings_suspend_invalid_state");
-    }
-}
-
-void SettingsWindow::initializeWebView2() {
-    ensureEnvironmentLostListener();
-    if (m_initializationStartedAt == std::chrono::steady_clock::time_point{}) {
-        m_initializationStartedAt = std::chrono::steady_clock::now();
-    }
-    const uint64_t generation = ++m_generation;
-    m_webViewInitializing = true;
-    m_envLease = WebViewEnvironmentManager::instance().acquireSurfaceLease();
-    WebViewEnvironmentManager::instance().acquire(
-        [this, generation](HRESULT result, ICoreWebView2Environment* environment) {
-            // destroy() invalidates the generation before closing WebView2.
-            // An E_ABORT callback after that is expected cancellation, not a
-            // startup failure worth alarming the user or polluting telemetry.
-            if (generation != m_generation.load() || !m_hwnd || !IsWindow(m_hwnd)) {
-                return;
-            }
-            if (FAILED(result) || !environment) {
-                m_webViewInitializing = false;
-                m_envLease.reset();
-                LOG_ERROR("WebView2 环境获取失败, hr=0x{:08X}", static_cast<unsigned>(result));
-                return;
-            }
-
-            m_environment = environment;
-            const HRESULT controllerResult = environment->CreateCoreWebView2Controller(
-                m_hwnd,
-                Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                    [this, generation](HRESULT readyResult,
-                                       ICoreWebView2Controller* controller) -> HRESULT {
-                        if (generation != m_generation.load() || !m_hwnd || !IsWindow(m_hwnd)) {
-                            if (controller) controller->Close();
-                            LOG_DEBUG("WebView2 控件创建已因窗口销毁而取消");
-                            return S_OK;
-                        }
-                        if (FAILED(readyResult) || !controller) {
-                            LOG_ERROR("WebView2 控件创建失败, hr=0x{:08X}",
-                                      static_cast<unsigned>(readyResult));
-                            if (WebViewEnvironmentManager::isInvalidStateHresult(readyResult)) {
-                                resetZombieWebView(true, isVisible() || m_showWhenReady,
-                                                   "settings_controller_async_invalid_state");
-                            } else {
-                                m_webViewInitializing = false;
-                                m_envLease.reset();
-                            }
-                            return readyResult;
-                        }
-                        m_controller = controller;
-                        const HRESULT hrGetWeb = controller->get_CoreWebView2(&m_webView);
-                        if (FAILED(hrGetWeb) || !m_webView) {
-                            m_webViewInitializing = false;
-                            LOG_WARN("SettingsWindow: get_CoreWebView2 失败, hr=0x{:08X}", static_cast<unsigned>(hrGetWeb));
-                            return hrGetWeb;
-                        }
-                        onWebView2Ready();
-                        return S_OK;
-                    }).Get());
-            if (FAILED(controllerResult)) {
-                LOG_ERROR("WebView2 控件创建请求失败, hr=0x{:08X}",
-                          static_cast<unsigned>(controllerResult));
-                if (generation == m_generation.load()) {
-                    if (WebViewEnvironmentManager::isInvalidStateHresult(controllerResult)) {
-                        resetZombieWebView(true, isVisible() || m_showWhenReady,
-                                           "settings_controller_sync_invalid_state");
-                    } else {
-                        m_webViewInitializing = false;
-                        m_envLease.reset();
-                    }
-                }
-            }
-        });
-}
-
-void SettingsWindow::onWebView2Ready() {
-    if (!m_webView || !m_controller) return;
-
-    const uint64_t generation = m_generation.load();
-    tools3000::core::TraceId::Scope scope;
-    LOG_INFO("WebView2 控件就绪");
-    WebViewEnvironmentManager::applyReducedGpuFlagIfNeeded(m_webView.Get());
-
-    // ── 调整控件尺寸以填满窗口并确保可见 ─────────────────────────────────
-    ComPtr<ICoreWebView2Controller2> controller2;
-    if (SUCCEEDED(m_controller.As(&controller2))) {
-        const COLORREF bg = isSettingsDarkTheme() ? RGB(15, 23, 42) : RGB(248, 250, 252);
-        COREWEBVIEW2_COLOR solidBg = {255, GetRValue(bg), GetGValue(bg), GetBValue(bg)};
-        controller2->put_DefaultBackgroundColor(solidBg);
-    }
-    if (m_visible.load() && m_webViewReady) {
-        m_controller->put_IsVisible(TRUE);
-    } else {
-        m_controller->put_IsVisible(FALSE);
-    }
-    
-    RECT bounds;
-    GetClientRect(m_hwnd, &bounds);
-    m_controller->put_Bounds(bounds);
-    syncWebViewDpi(m_controller.Get(), m_hwnd);
-
-    // ── 配置 WebView2 设置 ──────────────────────────────────────────────
-    ComPtr<ICoreWebView2Settings> settings;
-    const HRESULT hrGetSettings = m_webView->get_Settings(&settings);
-
-    if (SUCCEEDED(hrGetSettings) && settings) {
-        settings->put_IsScriptEnabled(TRUE);
-        settings->put_AreDefaultScriptDialogsEnabled(TRUE);
-        settings->put_IsWebMessageEnabled(TRUE);
-        settings->put_IsStatusBarEnabled(FALSE);
-        settings->put_AreDefaultContextMenusEnabled(FALSE);
-
-        ComPtr<ICoreWebView2Settings3> settings3;
-        if (SUCCEEDED(settings.As(&settings3)) && settings3) {
-            settings3->put_AreBrowserAcceleratorKeysEnabled(FALSE);
-        }
-
-#ifdef _DEBUG
-        settings->put_AreDevToolsEnabled(m_config.devToolsEnabled ? TRUE : FALSE);
-#else
-        settings->put_AreDevToolsEnabled(FALSE);
-#endif
-    } else if (FAILED(hrGetSettings)) {
-        LOG_WARN("SettingsWindow: get_Settings 失败, hr=0x{:08X}", static_cast<unsigned>(hrGetSettings));
-    }
-
-    // Serve packaged UI from a constrained virtual HTTPS origin instead of
-    // granting broad file:// access to the browser process.
-    const auto uiFolder = (tools3000::core::WinUtils::getExeDirectory() / L"ui").wstring();
-    std::error_code mappingError;
-    if (std::filesystem::exists(uiFolder, mappingError)) {
-        ComPtr<ICoreWebView2_3> webView3;
-        if (SUCCEEDED(m_webView.As(&webView3)) && webView3) {
-            webView3->SetVirtualHostNameToFolderMapping(
-                L"tools3000.local", uiFolder.c_str(),
-                COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS);
-        }
-    }
-
-    web_security::applyNavigationPolicy(m_webView.Get());
-    KeyboardPipeline::applyWebKeyboardPolicy(m_controller.Get(), m_config.devToolsEnabled);
-
-    // 监听 WebView2 进程崩溃或外部强杀：自动清理僵尸控制器并按需无缝重建
-    m_webView->add_ProcessFailed(
-        Callback<ICoreWebView2ProcessFailedEventHandler>(
-            [this, generation](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
-                if (generation != m_generation.load()) return S_OK;
-                COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
-                if (args) args->get_ProcessFailedKind(&kind);
-                const auto action = WebViewEnvironmentManager::classifyProcessFailure(kind);
-                if (action == WebViewProcessFailureAction::IgnoreNonFatal) {
-                    LOG_WARN("SettingsWindow: non-fatal WebView2 auxiliary process failed, kind={}",
-                             static_cast<int>(kind));
-                    return S_OK;
-                }
-                LOG_ERROR("SettingsWindow: WebView2 process failed, kind={}, action={}",
-                          static_cast<int>(kind), static_cast<int>(action));
-                const bool wantVisible = isVisible() || m_showWhenReady;
-                if (action == WebViewProcessFailureAction::RebuildEnvironmentAndSurface) {
-                    resetZombieWebView(true, wantVisible, "settings_browser_process_exited");
-                    return S_OK;
-                }
-                if (m_webView && wantVisible) {
-                    const HRESULT reloadHr = m_webView->Reload();
-                    if (SUCCEEDED(reloadHr)) {
-                        return S_OK;
-                    }
-                    resetZombieWebView(WebViewEnvironmentManager::isInvalidStateHresult(reloadHr),
-                                       true, "settings_reload_failed");
-                } else {
-                    resetZombieWebView(false, wantVisible, "settings_render_process_failed");
-                }
-                return S_OK;
-            }).Get(), nullptr);
-
-    // 注入轻量输入框焦点守护脚本：设置页失焦至剪贴板悬浮面板再切回时，自动把 DOM 焦点与选区恢复到原输入框
-    static constexpr const wchar_t* kFocusRestoreGuardScript = LR"JS(
-(() => {
-  if (window.__t3kFocusGuardInstalled) return;
-  window.__t3kFocusGuardInstalled = true;
-  let lastEditableRef = null;
-  let lastSelStart = null;
-  let lastSelEnd = null;
-  const nonTextInputTypes = new Set(['button','submit','reset','checkbox','radio','range','color','file','image','hidden']);
-  const isEditable = (el) => {
-    if (!el || !(el instanceof HTMLElement)) return false;
-    if (el.isContentEditable) return true;
-    const tag = el.tagName;
-    if (tag === 'TEXTAREA') return !el.disabled && !el.readOnly;
-    if (tag === 'INPUT') {
-      const tp = (el.type || 'text').toLowerCase();
-      return !nonTextInputTypes.has(tp) && !el.disabled && !el.readOnly;
-    }
-    return false;
-  };
-  const snapshotSelection = (el) => {
-    try {
-      if (typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
-        lastSelStart = el.selectionStart;
-        lastSelEnd = el.selectionEnd;
-      } else {
-        lastSelStart = null;
-        lastSelEnd = null;
-      }
-    } catch {
-      lastSelStart = null;
-      lastSelEnd = null;
-    }
-  };
-  document.addEventListener('focusin', (ev) => {
-    const target = ev.target;
-    if (isEditable(target)) {
-      lastEditableRef = typeof WeakRef === 'function' ? new WeakRef(target) : { deref: () => target };
-      snapshotSelection(target);
-    }
-  }, true);
-  document.addEventListener('pointerdown', (ev) => {
-    const target = ev.target;
-    if (!isEditable(target)) {
-      lastEditableRef = null;
-      lastSelStart = null;
-      lastSelEnd = null;
-    }
-  }, true);
-  for (const evtName of ['keyup', 'mouseup', 'select', 'input']) {
-    document.addEventListener(evtName, () => {
-      const active = document.activeElement;
-      if (isEditable(active)) {
-        lastEditableRef = typeof WeakRef === 'function' ? new WeakRef(active) : { deref: () => active };
-        snapshotSelection(active);
-      }
-    }, true);
-  }
-  window.__t3kRestoreLastInputFocus = () => {
-    const active = document.activeElement;
-    if (isEditable(active) && active.isConnected) {
-      return true;
-    }
-    const el = lastEditableRef && typeof lastEditableRef.deref === 'function' ? lastEditableRef.deref() : null;
-    if (!el || !el.isConnected || !isEditable(el)) return false;
-    const rects = el.getClientRects ? el.getClientRects() : null;
-    if (rects && rects.length === 0) return false;
-    try {
-      el.focus({ preventScroll: true });
-      if (lastSelStart !== null && lastSelEnd !== null && typeof el.setSelectionRange === 'function') {
-        el.setSelectionRange(lastSelStart, lastSelEnd);
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  };
-})();
-)JS";
-    m_webView->AddScriptToExecuteOnDocumentCreated(kFocusRestoreGuardScript, nullptr);
-
-    // 注册同进程剪贴板自动粘贴焦点恢复器，避免 ClipboardManager 反向依赖 SettingsWindow
-    tools3000::clipboard::ClipboardManager::instance().setTargetFocusRestorer(
-        [this](HWND targetHwnd) {
-            if (targetHwnd && targetHwnd == m_hwnd && IsWindow(m_hwnd) && !IsIconic(m_hwnd)) {
-                restoreFocusToWebView();
-            }
-        });
-
-    // ── 注册 JS → C++ 消息监听 ─────────────────────────────────────────
-    m_webView->add_WebMessageReceived(
-        Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-            [this, generation](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
-                if (!web_security::isTrustedMessageSource(args)) return S_OK;
-                if (generation != m_generation.load()) return S_OK;
-                // 关键: C++ 异常绝不能逃逸回 WebView2 的 native 调用栈, 否则进程崩溃。
-                try {
-                    LPWSTR messageRaw = nullptr;
-                    args->TryGetWebMessageAsString(&messageRaw);
-
-                    if (messageRaw) {
-                        std::string message = tools3000::core::WinUtils::wstringToUtf8(messageRaw);
-                        CoTaskMemFree(messageRaw);
-
-                        if (!web_security::isBridgeMethodAllowed(
-                                message, web_security::Surface::Settings)) {
-                            LOG_WARN("SettingsWindow: dropped disallowed or oversized bridge message ({} bytes)", message.size());
-                            return S_OK;
-                        }
-
-                        tools3000::core::MessageBridge::instance().handleMessageAsync(
-                            message,
-                            [this, generation](std::string response) {
-                                tools3000::core::MainThreadDispatcher::instance().post(
-                                    [this, generation, response = std::move(response)]() {
-                                        if (generation != m_generation.load() || !m_webView) return;
-                                        std::wstring wResponse = tools3000::core::WinUtils::utf8ToWstring(response);
-                                        m_webView->PostWebMessageAsString(wResponse.c_str());
-                                    });
-                            });
-                    }
-                } catch (const std::exception& e) {
-                    LOG_ERROR("WebMessageReceived 处理异常: {}", e.what());
-                } catch (...) {
-                    LOG_ERROR("WebMessageReceived 处理未知异常");
-                }
-                return S_OK;
-            }
-        ).Get(),
-        nullptr
-    );
-
-    // ── 设置事件推送器（C++ → JS）───────────────────────────────────────
-    tools3000::core::MessageBridge::instance().registerEventPusher(
-        "settings",
-        [this](const std::string& eventName, const nlohmann::json& data) {
-            tools3000::core::MainThreadDispatcher::instance().post([this, eventName, data]() {
-                if (!m_webView || !m_webViewReady) return;
-                const nlohmann::json envelope = {
-                    {"type", "event"}, {"event", eventName}, {"data", data}
-                };
-                const std::string payload = envelope.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
-                // 隐藏或最小化期间合批暂存最新事件，严禁调用 PostWebMessage 唤醒已挂起 renderer；
-                // 窗口重新呈现或还原时由 flushPendingEvents() 一次性送达前端，确保零状态丢失。
-                if (!isVisible() || m_minimized.load()) {
-                    m_pendingEvents[eventName] = payload;
-                    return;
-                }
-                const auto msg = tools3000::core::WinUtils::utf8ToWstring(payload);
-                m_webView->PostWebMessageAsString(msg.c_str());
-            });
-        }
-    );
-
-    // ── 加载前端 UI ─────────────────────────────────────────────────────
-    std::string entryUrl = getUIEntryUrl();
-    std::wstring wUrl = tools3000::core::WinUtils::utf8ToWstring(entryUrl);
-    
-    // 监听导航失败事件，记录详细错误，方便诊断白屏
-    EventRegistrationToken token;
-    m_webView->add_NavigationCompleted(
-        Callback<ICoreWebView2NavigationCompletedEventHandler>(
-            [this, generation, entryUrl](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
-                if (generation != m_generation.load()) return S_OK;
-                m_webViewInitializing = false;
-                BOOL success = FALSE;
-                if (args) args->get_IsSuccess(&success);
-                if (success) {
-                    m_webViewReady = true;
-                    m_autoRebuildCount = 0;
-                    m_autoRebuildWindowStartTick = 0;
-                    if (!m_pendingNavigatePath.empty()) {
-                        const std::string queuedPath = std::move(m_pendingNavigatePath);
-                        m_pendingNavigatePath.clear();
-                        navigateTo(queuedPath);
-                    }
-                    if (m_showWhenReady) {
-                        m_showWhenReady = false;
-                        smoothPresent();
-                    } else if (!isVisible() || m_minimized.load()) {
-                        if (m_controller) m_controller->put_IsVisible(FALSE);
-                        if (m_webView) requestSuspendWebViewOrRecover("settings_nav_hidden_suspend");
-                    } else {
-                        flushPendingEvents();
-                    }
-                    const auto now = std::chrono::steady_clock::now();
-                    if (m_initializationStartedAt != std::chrono::steady_clock::time_point{}) {
-                        tools3000::core::PerformanceMonitor::instance().recordLatency(
-                            "settings.navigation",
-                            std::chrono::duration<double, std::milli>(
-                                now - m_initializationStartedAt).count());
-                        m_initializationStartedAt = {};
-                    }
-                    if (m_showRequestedAt != std::chrono::steady_clock::time_point{}) {
-                        tools3000::core::PerformanceMonitor::instance().recordLatency(
-                            "settings.open",
-                            std::chrono::duration<double, std::milli>(
-                                now - m_showRequestedAt).count());
-                        m_showRequestedAt = {};
-                    }
-                    LOG_INFO("WebView2 导航成功: {}", entryUrl);
-                } else {
-                    COREWEBVIEW2_WEB_ERROR_STATUS status;
-                    args->get_WebErrorStatus(&status);
-                    LOG_ERROR("WebView2 导航失败, status={}", static_cast<int>(status));
-                    m_webViewReady = true;
-                    if (!m_pendingNavigatePath.empty()) {
-                        const std::string queuedPath = std::move(m_pendingNavigatePath);
-                        m_pendingNavigatePath.clear();
-                        navigateTo(queuedPath);
-                    }
-                    if (m_showWhenReady) {
-                        m_showWhenReady = false;
-                        smoothPresent();
-                    }
-                }
-                return S_OK;
-            }
-        ).Get(), &token);
-
-    m_webView->Navigate(wUrl.c_str());
-    hookWebViewChildWindows(m_hwnd);
-
-    LOG_INFO("WebView2 正在加载前端 UI: {}", entryUrl);
-}
-
-std::string SettingsWindow::getUIEntryUrl() const {
-    auto exeDir = tools3000::core::WinUtils::getExeDirectory();
-    auto indexPath = exeDir / L"ui" / L"index.html";
-
-    // 1. 优先使用本地单文件包，通过受限虚拟 HTTPS 源离线加载。
-    std::error_code ec;
-    if (std::filesystem::exists(indexPath, ec)) {
-        return "https://tools3000.local/index.html";
-    }
-
-#ifndef _DEBUG
-    // Release 构建必须失败关闭。绝不能因为安装文件损坏而连接可能被其他本机进程
-    // 占用的开发端口，同时向该页面暴露原生消息桥。
-    LOG_ERROR("打包 UI 缺失: {}", tools3000::core::WinUtils::wstringToUtf8(indexPath.wstring()));
-    return "https://tools3000.local/index.html";
-#else
-
-    // 2. 如果本地不存在，说明是在 C++ 开发模式下运行。尝试读取 Vite 动态端口文件
-    auto devUrlPath = exeDir.parent_path().parent_path().parent_path() / L"ui" / L".dev-server-url";
-    if (std::filesystem::exists(devUrlPath, ec)) {
-        try {
-            std::ifstream file(devUrlPath);
-            std::string url;
-            if (std::getline(file, url) && !url.empty()) {
-                LOG_INFO("成功读取到动态开发服务器地址: {}", url);
-                return url;
-            }
-        } catch (const std::exception& ex) {
-            LOG_WARN("读取开发服务器动态端口文件异常: {}", ex.what());
-        } catch (...) {
-            LOG_WARN("读取开发服务器动态端口文件发生未知异常");
-        }
-    }
-
-    // 3. 配置中的备用开发地址 (如果有的话，主要防呆)
-    if (!m_config.devServerUrl.empty() && m_config.devServerUrl != "http://localhost:5173") {
-        return m_config.devServerUrl;
-    }
-
-    // 4. 终极降级: 使用开发服务器默认地址
-    LOG_WARN("未找到本地 UI 文件及动态端口文件, 尝试连接默认开发服务器 http://localhost:5173");
-    return "http://localhost:5173";
-#endif
+    if (m_font) { DeleteObject(m_font); m_font = nullptr; }
+    if (m_titleFont) { DeleteObject(m_titleFont); m_titleFont = nullptr; }
+    if (m_bgBrush) { DeleteObject(m_bgBrush); m_bgBrush = nullptr; }
+    if (m_editBrush) { DeleteObject(m_editBrush); m_editBrush = nullptr; }
+    m_fontDpi = 0;
 }
 
 void SettingsWindow::applyPersistedPlacementIfAny() {
@@ -952,116 +384,628 @@ void SettingsWindow::applyPersistedPlacementIfAny() {
     if (!cfg.has("/ui/settingsWindow/width") || !cfg.has("/ui/settingsWindow/height")) {
         return;
     }
-
     const int savedX = cfg.get<int>("/ui/settingsWindow/x", 0);
     const int savedY = cfg.get<int>("/ui/settingsWindow/y", 0);
-    const int savedW = cfg.get<int>("/ui/settingsWindow/width", SettingsWindowStyle::BaseWidth);
-    const int savedH = cfg.get<int>("/ui/settingsWindow/height", SettingsWindowStyle::BaseHeight);
-    const int savedDpi = cfg.get<int>("/ui/settingsWindow/dpi", static_cast<int>(tools3000::core::dpi::DefaultDpi));
-
-    const POINT origin{savedX, savedY};
-    const unsigned targetDpi = tools3000::core::dpi::effectiveDpiForMonitor(
-        MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST));
-    const float ratio = tools3000::core::dpi::scaleForDpi(targetDpi) /
-                        tools3000::core::dpi::scaleForDpi(static_cast<unsigned>(
-                            (std::max)(1, savedDpi)));
-
-    // 若历史记录保存的尺寸超过或接近全屏，平滑回退为标准适中尺寸
-    const int scaledW = static_cast<int>(std::lround(savedW * ratio));
-    const int scaledH = static_cast<int>(std::lround(savedH * ratio));
-    const RECT workArea = tools3000::core::dpi::workArea(MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST));
-    const int maxAcceptableW = static_cast<int>((workArea.right - workArea.left) * 0.88f);
-    const int maxAcceptableH = static_cast<int>((workArea.bottom - workArea.top) * 0.88f);
-
-    if (scaledW > maxAcceptableW || scaledH > maxAcceptableH) {
-        m_config.width = SettingsWindowStyle::BaseWidth;
-        m_config.height = SettingsWindowStyle::BaseHeight;
-        m_config.hasCustomPlacement = false;
-        m_config.startCentered = true;
-        return;
-    }
-
+    const int savedW = cfg.get<int>("/ui/settingsWindow/width", 860);
+    const int savedH = cfg.get<int>("/ui/settingsWindow/height", 640);
     m_config.posX = savedX;
     m_config.posY = savedY;
-    m_config.width = (std::max)(400, scaledW);
-    m_config.height = (std::max)(300, scaledH);
+    m_config.width = (std::max)(720, savedW);
+    m_config.height = (std::max)(520, savedH);
     m_config.hasCustomPlacement = true;
     m_config.startCentered = false;
 }
 
 void SettingsWindow::persistGeometry() {
     if (!m_hwnd || !IsWindow(m_hwnd) || IsIconic(m_hwnd)) return;
-
     RECT rc{};
     if (!GetWindowRect(m_hwnd, &rc)) return;
     const int width = rc.right - rc.left;
     const int height = rc.bottom - rc.top;
     if (width <= 0 || height <= 0) return;
-
     m_config.posX = rc.left;
     m_config.posY = rc.top;
-    m_config.width = (std::max)(400, width);
-    m_config.height = (std::max)(300, height);
+    m_config.width = width;
+    m_config.height = height;
     m_config.hasCustomPlacement = true;
-    m_config.startCentered = false;
-
     tools3000::core::ConfigManager::instance().mergePatch({
-        {"ui", {
-            {"settingsWindow", {
-                {"x", rc.left},
-                {"y", rc.top},
-                {"width", width},
-                {"height", height},
-                {"dpi", static_cast<int>(tools3000::core::dpi::effectiveDpiForWindow(m_hwnd))}
-            }}
-        }}
+        {"ui", {{"settingsWindow", {
+            {"x", rc.left}, {"y", rc.top}, {"width", width}, {"height", height},
+            {"dpi", static_cast<int>(tools3000::core::dpi::effectiveDpiForWindow(m_hwnd))}
+        }}}}
     }, "/ui/settingsWindow");
 }
 
+bool SettingsWindow::createWindow(HINSTANCE hInstance) {
+    if (!m_config.hasCustomPlacement) applyPersistedPlacementIfAny();
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = windowProc;
+    wc.hInstance = hInstance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = nullptr;
+    wc.lpszClassName = kSettingsClass;
+    wc.hIcon = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+        0, 0, LR_DEFAULTSIZE | LR_SHARED));
+    RegisterClassExW(&wc);
+
+    const HMONITOR monitor = tools3000::core::dpi::activeMonitor();
+    const RECT work = tools3000::core::dpi::workArea(monitor);
+    const unsigned dpi = tools3000::core::dpi::effectiveDpiForMonitor(monitor);
+    int width = scale(m_config.width > 0 ? m_config.width : 860, static_cast<int>(dpi));
+    int height = scale(m_config.height > 0 ? m_config.height : 640, static_cast<int>(dpi));
+    if (m_config.hasCustomPlacement && m_config.width >= 720) {
+        width = m_config.width;
+        height = m_config.height;
+    }
+    int x = work.left + ((work.right - work.left) - width) / 2;
+    int y = work.top + ((work.bottom - work.top) - height) / 2;
+    if (m_config.hasCustomPlacement) {
+        x = m_config.posX;
+        y = m_config.posY;
+    }
+
+    const bool zh = preferChinese();
+    const bool elevated = tools3000::core::WinUtils::isCurrentProcessElevated();
+    const wchar_t* title = zh
+        ? (elevated ? L"Tools3000 设置 (管理员)" : L"Tools3000 设置")
+        : (elevated ? L"Tools3000 Settings (Administrator)" : L"Tools3000 Settings");
+
+    m_hwnd = CreateWindowExW(
+        WS_EX_APPWINDOW,
+        kSettingsClass,
+        title,
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+        x, y, width, height,
+        nullptr, nullptr, hInstance, this);
+    if (!m_hwnd) return false;
+
+    applyLiquidGlassChrome(m_hwnd);
+    createControls();
+    layoutControls();
+    refreshLabels();
+    loadFromConfig();
+    showTab(0);
+    return true;
+}
+
+void SettingsWindow::createControls() {
+    const HINSTANCE inst = m_hInstance ? m_hInstance : GetModuleHandleW(nullptr);
+    auto makeStatic = [&](HWND& slot) {
+        slot = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, m_hwnd, nullptr, inst, nullptr);
+    };
+    auto makeCheck = [&](HWND& slot, int id) {
+        slot = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                               0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), inst, nullptr);
+    };
+    auto makeBtn = [&](HWND& slot, int id) {
+        slot = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                               0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), inst, nullptr);
+    };
+    auto makeCombo = [&](HWND& slot, int id) {
+        slot = CreateWindowExW(0, L"COMBOBOX", L"",
+                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED |
+                                   CBS_HASSTRINGS | WS_VSCROLL,
+                               0, 0, 0, 220, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), inst, nullptr);
+        if (slot) {
+            SetWindowTheme(slot, L"", L"");
+            SendMessageW(slot, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), 26);
+            SendMessageW(slot, CB_SETITEMHEIGHT, 0, 24);
+            subclassCombo(slot);
+        }
+    };
+    auto makeEdit = [&](HWND& slot, int id) {
+        slot = CreateWindowExW(0, L"EDIT", L"",
+                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                               0, 0, 0, 0, m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), inst, nullptr);
+        if (slot) {
+            SetWindowTheme(slot, L"DarkMode_Explorer", nullptr);
+            subclassEdit(slot);
+        }
+    };
+
+    makeStatic(m_title);
+    makeBtn(m_navGeneral, IDC_NAV_GENERAL);
+    makeBtn(m_navClipboard, IDC_NAV_CLIPBOARD);
+    makeBtn(m_navSearch, IDC_NAV_SEARCH);
+    makeBtn(m_navCapture, IDC_NAV_CAPTURE);
+
+    makeStatic(m_langLabel);
+    makeCombo(m_langCombo, IDC_LANG);
+    makeCheck(m_autoStart, IDC_AUTOSTART);
+    makeCheck(m_hideTray, IDC_HIDETRAY);
+    makeStatic(m_trayLeftLabel);
+    makeCombo(m_trayLeftCombo, IDC_TRAYLEFT);
+    makeStatic(m_logLabel);
+    makeCombo(m_logCombo, IDC_LOGLEVEL);
+    makeBtn(m_quit, IDC_QUIT);
+    makeStatic(m_hint);
+
+    makeCheck(m_clipEnabled, IDC_CLIP_ENABLED);
+    makeCheck(m_clipImages, IDC_CLIP_IMAGES);
+    makeCheck(m_clipFiles, IDC_CLIP_FILES);
+    makeCheck(m_clipAutoPaste, IDC_CLIP_AUTOPASTE);
+    makeCheck(m_clipSingleClick, IDC_CLIP_SINGLE);
+    makeCheck(m_clipHidePaste, IDC_CLIP_HIDEPASTE);
+    makeCheck(m_clipHideBlur, IDC_CLIP_HIDEBLUR);
+    makeStatic(m_clipMaxItemsLabel);
+    makeEdit(m_clipMaxItems, IDC_CLIP_MAXITEMS);
+    makeStatic(m_clipMaxDaysLabel);
+    makeEdit(m_clipMaxDays, IDC_CLIP_MAXDAYS);
+    makeStatic(m_clipHotkeyLabel);
+    makeEdit(m_clipHotkey, IDC_CLIP_HOTKEY);
+
+    makeStatic(m_searchCategoryLabel);
+    makeCombo(m_searchCategory, IDC_SEARCH_CATEGORY);
+    makeStatic(m_searchHotkeyLabel);
+    makeEdit(m_searchHotkey, IDC_SEARCH_HOTKEY);
+    makeCheck(m_searchPinyin, IDC_SEARCH_PINYIN);
+    makeCheck(m_searchHideBlur, IDC_SEARCH_HIDEBLUR);
+    makeStatic(m_searchHint);
+
+    makeStatic(m_shotHotkeyLabel);
+    makeEdit(m_shotHotkey, IDC_SHOT_HOTKEY);
+    makeCheck(m_shotCopy, IDC_SHOT_COPY);
+    makeCheck(m_shotSave, IDC_SHOT_SAVE);
+    makeCheck(m_shotCursor, IDC_SHOT_CURSOR);
+    makeCheck(m_shotDetect, IDC_SHOT_DETECT);
+    makeStatic(m_shotHint);
+    makeStatic(m_missing);
+
+    for (HWND label : {m_title, m_langLabel, m_trayLeftLabel, m_logLabel, m_hint, m_clipMaxItemsLabel, m_clipMaxDaysLabel,
+                       m_clipHotkeyLabel, m_searchCategoryLabel, m_searchHotkeyLabel, m_searchHint,
+                       m_shotHotkeyLabel, m_shotHint, m_missing}) {
+        subclassStatic(label);
+    }
+    for (HWND check : {m_autoStart, m_hideTray, m_clipEnabled, m_clipImages, m_clipFiles, m_clipAutoPaste,
+                       m_clipSingleClick, m_clipHidePaste, m_clipHideBlur, m_searchPinyin, m_searchHideBlur,
+                       m_shotCopy, m_shotSave, m_shotCursor, m_shotDetect}) {
+        subclassCheck(check);
+    }
+
+    m_generalCtrls = {m_langLabel, m_langCombo, m_autoStart, m_hideTray, m_trayLeftLabel, m_trayLeftCombo,
+                      m_logLabel, m_logCombo, m_quit, m_hint};
+    m_clipboardCtrls = {m_clipEnabled, m_clipImages, m_clipFiles, m_clipAutoPaste, m_clipSingleClick,
+                        m_clipHidePaste, m_clipHideBlur, m_clipMaxItemsLabel, m_clipMaxItems,
+                        m_clipMaxDaysLabel, m_clipMaxDays, m_clipHotkeyLabel, m_clipHotkey};
+    m_searchCtrls = {m_searchCategoryLabel, m_searchCategory, m_searchHotkeyLabel, m_searchHotkey,
+                     m_searchPinyin, m_searchHideBlur, m_searchHint};
+    m_captureCtrls = {m_shotHotkeyLabel, m_shotHotkey, m_shotCopy, m_shotSave, m_shotCursor, m_shotDetect, m_shotHint};
+}
+
+void SettingsWindow::layoutControls() {
+    if (!m_hwnd) return;
+    const int d = dpi();
+    RECT rc{};
+    GetClientRect(m_hwnd, &rc);
+    const int side = scale(164, d);
+    const int pad = scale(20, d);
+    const int row = scale(26, d);
+    const int fieldH = scale(28, d);
+    const int contentX = side + pad;
+    const int contentW = (std::max)(scale(280, d), static_cast<int>(rc.right) - contentX - pad);
+    const int fieldW = (std::min)(scale(268, d), (std::max)(scale(160, d), contentW - scale(168, d)));
+    const int fieldX = contentX + contentW - fieldW;
+
+    if (!m_font || m_fontDpi != d) {
+        if (m_font) DeleteObject(m_font);
+        if (m_titleFont) DeleteObject(m_titleFont);
+        m_font = createUiFont(scale(15, d), FW_NORMAL);
+        m_titleFont = createUiFont(scale(20, d), FW_SEMIBOLD);
+        m_fontDpi = d;
+    }
+
+    MoveWindow(m_title, scale(16, d), scale(16, d), side - scale(24, d), scale(30, d), TRUE);
+    int navY = scale(58, d);
+    for (HWND nav : {m_navGeneral, m_navClipboard, m_navSearch, m_navCapture}) {
+        MoveWindow(nav, scale(10, d), navY, side - scale(20, d), scale(32, d), TRUE);
+        navY += scale(36, d);
+    }
+
+    int y = pad;
+    MoveWindow(m_langLabel, contentX, y + scale(1, d), scale(120, d), row, TRUE);
+    MoveWindow(m_langCombo, fieldX, y, fieldW, fieldH, TRUE);
+    y += scale(36, d);
+    MoveWindow(m_autoStart, contentX, y, contentW, row, TRUE);
+    y += scale(30, d);
+    MoveWindow(m_hideTray, contentX, y, contentW, row, TRUE);
+    y += scale(36, d);
+    MoveWindow(m_trayLeftLabel, contentX, y + scale(1, d), scale(140, d), row, TRUE);
+    MoveWindow(m_trayLeftCombo, fieldX, y, fieldW, fieldH, TRUE);
+    y += scale(36, d);
+    MoveWindow(m_logLabel, contentX, y + scale(1, d), scale(120, d), row, TRUE);
+    MoveWindow(m_logCombo, fieldX, y, fieldW, fieldH, TRUE);
+    y += scale(44, d);
+    MoveWindow(m_quit, contentX, y, contentW, scale(32, d), TRUE);
+    y += scale(44, d);
+    MoveWindow(m_hint, contentX, y, contentW, scale(56, d), TRUE);
+
+    y = pad;
+    for (HWND check : {m_clipEnabled, m_clipImages, m_clipFiles, m_clipAutoPaste, m_clipSingleClick,
+                       m_clipHidePaste, m_clipHideBlur}) {
+        MoveWindow(check, contentX, y, contentW, row, TRUE);
+        y += scale(30, d);
+    }
+    y += scale(10, d);
+    MoveWindow(m_clipMaxItemsLabel, contentX, y + scale(1, d), scale(140, d), row, TRUE);
+    MoveWindow(m_clipMaxItems, fieldX, y, fieldW, fieldH, TRUE);
+    y += scale(34, d);
+    MoveWindow(m_clipMaxDaysLabel, contentX, y + scale(1, d), scale(140, d), row, TRUE);
+    MoveWindow(m_clipMaxDays, fieldX, y, fieldW, fieldH, TRUE);
+    y += scale(34, d);
+    MoveWindow(m_clipHotkeyLabel, contentX, y + scale(1, d), scale(140, d), row, TRUE);
+    MoveWindow(m_clipHotkey, fieldX, y, fieldW, fieldH, TRUE);
+
+    y = pad;
+    MoveWindow(m_searchCategoryLabel, contentX, y + scale(1, d), scale(140, d), row, TRUE);
+    MoveWindow(m_searchCategory, fieldX, y, fieldW, fieldH, TRUE);
+    y += scale(36, d);
+    MoveWindow(m_searchHotkeyLabel, contentX, y + scale(1, d), scale(140, d), row, TRUE);
+    MoveWindow(m_searchHotkey, fieldX, y, fieldW, fieldH, TRUE);
+    y += scale(40, d);
+    MoveWindow(m_searchPinyin, contentX, y, contentW, row, TRUE);
+    y += scale(30, d);
+    MoveWindow(m_searchHideBlur, contentX, y, contentW, row, TRUE);
+    y += scale(42, d);
+    MoveWindow(m_searchHint, contentX, y, contentW, scale(72, d), TRUE);
+
+    y = pad;
+    MoveWindow(m_shotHotkeyLabel, contentX, y + scale(1, d), scale(140, d), row, TRUE);
+    MoveWindow(m_shotHotkey, fieldX, y, fieldW, fieldH, TRUE);
+    y += scale(40, d);
+    for (HWND check : {m_shotCopy, m_shotSave, m_shotCursor, m_shotDetect}) {
+        MoveWindow(check, contentX, y, contentW, row, TRUE);
+        y += scale(30, d);
+    }
+    y += scale(12, d);
+    MoveWindow(m_shotHint, contentX, y, contentW, scale(56, d), TRUE);
+
+    MoveWindow(m_missing, contentX, rc.bottom - scale(72, d), contentW, scale(56, d), TRUE);
+
+    SendMessageW(m_title, WM_SETFONT, reinterpret_cast<WPARAM>(m_titleFont), TRUE);
+    std::vector<HWND> all = {m_navGeneral, m_navClipboard, m_navSearch, m_navCapture, m_missing};
+    all.insert(all.end(), m_generalCtrls.begin(), m_generalCtrls.end());
+    all.insert(all.end(), m_clipboardCtrls.begin(), m_clipboardCtrls.end());
+    all.insert(all.end(), m_searchCtrls.begin(), m_searchCtrls.end());
+    all.insert(all.end(), m_captureCtrls.begin(), m_captureCtrls.end());
+    for (HWND child : all) {
+        if (child) SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(m_font), TRUE);
+    }
+    InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void SettingsWindow::refreshLabels() {
+    const bool zh = preferChinese();
+    if (m_hwnd) {
+        const bool elevated = tools3000::core::WinUtils::isCurrentProcessElevated();
+        SetWindowTextW(m_hwnd, zh
+            ? (elevated ? L"Tools3000 设置 (管理员)" : L"Tools3000 设置")
+            : (elevated ? L"Tools3000 Settings (Administrator)" : L"Tools3000 Settings"));
+    }
+    SetWindowTextW(m_title, zh ? L"设置" : L"Settings");
+    SetWindowTextW(m_navGeneral, zh ? L"常规" : L"General");
+    SetWindowTextW(m_navClipboard, zh ? L"剪贴板" : L"Clipboard");
+    SetWindowTextW(m_navSearch, zh ? L"搜索" : L"Search");
+    SetWindowTextW(m_navCapture, zh ? L"截图" : L"Capture");
+    SetWindowTextW(m_langLabel, zh ? L"语言" : L"Language");
+    SetWindowTextW(m_autoStart, zh ? L"开机自动启动" : L"Start with Windows");
+    SetWindowTextW(m_hideTray, zh ? L"隐藏托盘图标" : L"Hide tray icon");
+    SetWindowTextW(m_trayLeftLabel, zh ? L"托盘左键" : L"Tray left click");
+    SetWindowTextW(m_logLabel, zh ? L"日志级别" : L"Log level");
+    SetWindowTextW(m_quit, zh ? L"退出 Tools3000" : L"Quit Tools3000");
+    SetWindowTextW(m_hint, zh
+        ? L"关闭本窗口只会隐藏，程序仍在运行。隐藏托盘后，可不带 --silent 再启动一次来打开设置。"
+        : L"Closing this window only hides it. If the tray icon is hidden, launch again without --silent to open settings.");
+
+    SetWindowTextW(m_clipEnabled, zh ? L"启用剪贴板历史" : L"Enable clipboard history");
+    SetWindowTextW(m_clipImages, zh ? L"记录图片" : L"Capture images");
+    SetWindowTextW(m_clipFiles, zh ? L"记录文件" : L"Capture files");
+    SetWindowTextW(m_clipAutoPaste, zh ? L"选中后自动粘贴" : L"Paste automatically");
+    SetWindowTextW(m_clipSingleClick, zh ? L"单击即粘贴" : L"Single-click paste");
+    SetWindowTextW(m_clipHidePaste, zh ? L"粘贴后关闭窗口" : L"Hide after paste");
+    SetWindowTextW(m_clipHideBlur, zh ? L"失焦后关闭窗口" : L"Hide when focus is lost");
+    SetWindowTextW(m_clipMaxItemsLabel, zh ? L"最多保留条数" : L"Max items");
+    SetWindowTextW(m_clipMaxDaysLabel, zh ? L"最多保留天数" : L"Max days");
+    SetWindowTextW(m_clipHotkeyLabel, zh ? L"打开热键" : L"Open hotkey");
+
+    SetWindowTextW(m_searchCategoryLabel, zh ? L"默认分类" : L"Default category");
+    SetWindowTextW(m_searchHotkeyLabel, zh ? L"启动器热键" : L"Launcher hotkey");
+    SetWindowTextW(m_searchPinyin, zh ? L"启用拼音搜索" : L"Enable pinyin search");
+    SetWindowTextW(m_searchHideBlur, zh ? L"失焦后关闭启动器" : L"Hide launcher on blur");
+    SetWindowTextW(m_searchHint, zh
+        ? L"Alt+Space 仍打开原生启动器。文件请用 file: / f: / folder: / content: 或盘符路径，回车交给 Everything。Ctrl+Enter 同样打开 Everything。"
+        : L"Alt+Space still opens the native launcher. File queries go to Everything via file:/f:/folder:/content: or drive paths. Ctrl+Enter also opens Everything.");
+
+    SetWindowTextW(m_shotHotkeyLabel, zh ? L"截图热键" : L"Screenshot hotkey");
+    SetWindowTextW(m_shotCopy, zh ? L"截图后复制到剪贴板" : L"Copy capture to clipboard");
+    SetWindowTextW(m_shotSave, zh ? L"截图后保存文件" : L"Save capture to file");
+    SetWindowTextW(m_shotCursor, zh ? L"截图包含鼠标" : L"Include cursor");
+    SetWindowTextW(m_shotDetect, zh ? L"自动识别窗口" : L"Auto-detect windows");
+    SetWindowTextW(m_shotHint, zh
+        ? L"热键改完后按回车或点到别处生效。格式示例：Shift+Win+S"
+        : L"Press Enter or leave the field to apply a hotkey. Example: Shift+Win+S");
+    SetWindowTextW(m_missing, zh
+        ? L"尚未放到本页：主题与强调色、快捷键总表、OCR、窗口管理、插件开关。鼠标手势已关闭且不会加载。"
+        : L"Not on this page yet: theme, full hotkey list, OCR, window manager, plugins. Gestures stay unloaded.");
+
+    const int langFlag = zh ? 1 : 0;
+    if (m_labelsChinese == langFlag &&
+        SendMessageW(m_langCombo, CB_GETCOUNT, 0, 0) > 0 &&
+        SendMessageW(m_logCombo, CB_GETCOUNT, 0, 0) > 0 &&
+        SendMessageW(m_trayLeftCombo, CB_GETCOUNT, 0, 0) > 0 &&
+        SendMessageW(m_searchCategory, CB_GETCOUNT, 0, 0) > 0) {
+        return;
+    }
+    m_labelsChinese = langFlag;
+
+    const int langSel = static_cast<int>(SendMessageW(m_langCombo, CB_GETCURSEL, 0, 0));
+    SendMessageW(m_langCombo, CB_RESETCONTENT, 0, 0);
+    SendMessageW(m_langCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"跟随系统" : L"System"));
+    SendMessageW(m_langCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"简体中文"));
+    SendMessageW(m_langCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"繁體中文"));
+    SendMessageW(m_langCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"English"));
+    SendMessageW(m_langCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"日本語"));
+    SendMessageW(m_langCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"한국어"));
+    if (langSel >= 0) SendMessageW(m_langCombo, CB_SETCURSEL, langSel, 0);
+
+    const int logSel = static_cast<int>(SendMessageW(m_logCombo, CB_GETCURSEL, 0, 0));
+    SendMessageW(m_logCombo, CB_RESETCONTENT, 0, 0);
+    SendMessageW(m_logCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"trace"));
+    SendMessageW(m_logCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"debug"));
+    SendMessageW(m_logCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"info"));
+    SendMessageW(m_logCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"warn"));
+    SendMessageW(m_logCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"error"));
+    if (logSel >= 0) SendMessageW(m_logCombo, CB_SETCURSEL, logSel, 0);
+
+    const int traySel = static_cast<int>(SendMessageW(m_trayLeftCombo, CB_GETCURSEL, 0, 0));
+    SendMessageW(m_trayLeftCombo, CB_RESETCONTENT, 0, 0);
+    SendMessageW(m_trayLeftCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"截图" : L"Screenshot"));
+    SendMessageW(m_trayLeftCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"打开设置" : L"Open settings"));
+    SendMessageW(m_trayLeftCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"打开菜单" : L"Open menu"));
+    SendMessageW(m_trayLeftCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"双击打开设置" : L"Double-click settings"));
+    if (traySel >= 0) SendMessageW(m_trayLeftCombo, CB_SETCURSEL, traySel, 0);
+
+    const int catSel = static_cast<int>(SendMessageW(m_searchCategory, CB_GETCURSEL, 0, 0));
+    SendMessageW(m_searchCategory, CB_RESETCONTENT, 0, 0);
+    SendMessageW(m_searchCategory, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"应用" : L"Apps"));
+    SendMessageW(m_searchCategory, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"全部" : L"All"));
+    SendMessageW(m_searchCategory, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"书签" : L"Bookmarks"));
+    SendMessageW(m_searchCategory, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"文件" : L"Files"));
+    if (catSel >= 0) SendMessageW(m_searchCategory, CB_SETCURSEL, catSel, 0);
+}
+
+void SettingsWindow::showTab(int tab) {
+    m_tab = tab;
+    showGroup(m_generalCtrls, tab == 0);
+    showGroup(m_clipboardCtrls, tab == 1);
+    showGroup(m_searchCtrls, tab == 2);
+    showGroup(m_captureCtrls, tab == 3);
+    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+}
+
+void SettingsWindow::loadFromConfig() {
+    m_loading = true;
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const std::string lang = cfg.get<std::string>("/general/language", "auto");
+    int langIndex = 0;
+    if (lang == "zh-CN") langIndex = 1;
+    else if (lang == "zh-TW" || lang == "zh-HK") langIndex = 2;
+    else if (lang == "en-US") langIndex = 3;
+    else if (lang == "ja-JP") langIndex = 4;
+    else if (lang == "ko-KR") langIndex = 5;
+    SendMessageW(m_langCombo, CB_SETCURSEL, langIndex, 0);
+
+    bool autoStart = cfg.get<bool>("/general/autoStart", false);
+    if (tools3000::core::MessageBridge::instance().hasHandler("autoStart.get")) {
+        const auto got = tools3000::core::MessageBridge::instance().invokeHandler("autoStart.get");
+        autoStart = got.value("enabled", autoStart);
+    }
+    setCheck(m_autoStart, autoStart);
+    setCheck(m_hideTray, cfg.get<bool>("/general/hideTrayIcon", false));
+    const std::string trayLeft = cfg.get<std::string>("/general/trayLeftClickAction", "screenshot");
+    int trayIndex = 0;
+    if (trayLeft == "open_settings") trayIndex = 1;
+    else if (trayLeft == "open_menu") trayIndex = 2;
+    else if (trayLeft == "double_click") trayIndex = 3;
+    SendMessageW(m_trayLeftCombo, CB_SETCURSEL, trayIndex, 0);
+
+    const std::string level = cfg.get<std::string>("/general/logLevel", "info");
+    int logIndex = 2;
+    if (level == "trace") logIndex = 0;
+    else if (level == "debug") logIndex = 1;
+    else if (level == "warn") logIndex = 3;
+    else if (level == "error") logIndex = 4;
+    SendMessageW(m_logCombo, CB_SETCURSEL, logIndex, 0);
+
+    const auto clip = tools3000::clipboard::ClipboardManager::instance().getSettings();
+    setCheck(m_clipEnabled, clip.enabled);
+    setCheck(m_clipImages, clip.captureImages);
+    setCheck(m_clipFiles, clip.captureFiles);
+    setCheck(m_clipAutoPaste, clip.autoPaste);
+    setCheck(m_clipSingleClick, clip.singleClickPaste);
+    setCheck(m_clipHidePaste, clip.hideOnPaste);
+    setCheck(m_clipHideBlur, clip.hideOnBlur);
+    SetWindowTextW(m_clipMaxItems, std::to_wstring(clip.maxItems).c_str());
+    SetWindowTextW(m_clipMaxDays, std::to_wstring(clip.maxDays).c_str());
+    SetWindowTextW(m_clipHotkey, tools3000::core::WinUtils::utf8ToWstring(clip.hotkey).c_str());
+
+    const std::string category = cfg.get<std::string>("/search/defaultCategory", "app");
+    int catIndex = 0;
+    if (category == "all") catIndex = 1;
+    else if (category == "bookmark") catIndex = 2;
+    else if (category == "file") catIndex = 3;
+    SendMessageW(m_searchCategory, CB_SETCURSEL, catIndex, 0);
+    SetWindowTextW(m_searchHotkey, tools3000::core::WinUtils::utf8ToWstring(
+        cfg.get<std::string>("/hotkeys/Toggle Search", "Alt+Space")).c_str());
+    setCheck(m_searchPinyin, cfg.get<bool>("/search/pinyinEnabled", true));
+    setCheck(m_searchHideBlur, cfg.get<bool>("/search/hideOnBlur", true));
+
+    SetWindowTextW(m_shotHotkey, tools3000::core::WinUtils::utf8ToWstring(
+        cfg.get<std::string>("/hotkeys/Screenshot", "Shift+Win+S")).c_str());
+    setCheck(m_shotCopy, cfg.get<bool>("/capture/copyToClipboard", true));
+    setCheck(m_shotSave, cfg.get<bool>("/capture/saveToFile", true));
+    setCheck(m_shotCursor, cfg.get<bool>("/capture/includeCursor", false));
+    setCheck(m_shotDetect, cfg.get<bool>("/capture/autoDetectWindow", true));
+    m_loading = false;
+}
+
+void SettingsWindow::applyLanguage() {
+    if (m_loading) return;
+    const int sel = static_cast<int>(SendMessageW(m_langCombo, CB_GETCURSEL, 0, 0));
+    const char* value = "auto";
+    if (sel == 1) value = "zh-CN";
+    else if (sel == 2) value = "zh-TW";
+    else if (sel == 3) value = "en-US";
+    else if (sel == 4) value = "ja-JP";
+    else if (sel == 5) value = "ko-KR";
+    tools3000::core::MessageBridge::instance().invokeHandler(
+        "general.updateSettings", {{"language", value}});
+    refreshLabels();
+    loadFromConfig();
+}
+
+void SettingsWindow::applyAutoStart(bool enabled) {
+    if (m_loading) return;
+    tools3000::core::MessageBridge::instance().invokeHandler(
+        "general.updateSettings", {{"autoStart", enabled}});
+    loadFromConfig();
+}
+
+void SettingsWindow::applyHideTray(bool hidden) {
+    if (m_loading) return;
+    tools3000::core::MessageBridge::instance().invokeHandler(
+        "general.updateSettings", {{"hideTrayIcon", hidden}});
+    tools3000::tray::TrayIcon::instance();
+}
+
+void SettingsWindow::applyTrayLeftClick() {
+    if (m_loading) return;
+    const int sel = static_cast<int>(SendMessageW(m_trayLeftCombo, CB_GETCURSEL, 0, 0));
+    const char* value = "screenshot";
+    if (sel == 1) value = "open_settings";
+    else if (sel == 2) value = "open_menu";
+    else if (sel == 3) value = "double_click";
+    tools3000::core::MessageBridge::instance().invokeHandler(
+        "general.updateSettings", {{"trayLeftClickAction", value}});
+}
+
+void SettingsWindow::applyLogLevel() {
+    if (m_loading) return;
+    const int sel = static_cast<int>(SendMessageW(m_logCombo, CB_GETCURSEL, 0, 0));
+    const char* value = "info";
+    if (sel == 0) value = "trace";
+    else if (sel == 1) value = "debug";
+    else if (sel == 3) value = "warn";
+    else if (sel == 4) value = "error";
+    tools3000::core::MessageBridge::instance().invokeHandler(
+        "general.updateSettings", {{"logLevel", value}});
+}
+
+void SettingsWindow::applyClipboardFromControls() {
+    if (m_loading) return;
+    auto& mb = tools3000::core::MessageBridge::instance();
+    nlohmann::json payload = {
+        {"enabled", isChecked(m_clipEnabled)},
+        {"captureImages", isChecked(m_clipImages)},
+        {"captureFiles", isChecked(m_clipFiles)},
+        {"autoPaste", isChecked(m_clipAutoPaste)},
+        {"singleClickPaste", isChecked(m_clipSingleClick)},
+        {"hideOnPaste", isChecked(m_clipHidePaste)},
+        {"hideOnBlur", isChecked(m_clipHideBlur)},
+        {"maxItems", parseIntEdit(m_clipMaxItems, 100)},
+        {"maxDays", parseIntEdit(m_clipMaxDays, 30)}
+    };
+    if (mb.hasHandler("clipboard.updateSettings")) {
+        mb.invokeHandler("clipboard.updateSettings", payload);
+    } else {
+        auto s = tools3000::clipboard::ClipboardManager::instance().getSettings();
+        s.enabled = payload["enabled"].get<bool>();
+        s.captureImages = payload["captureImages"].get<bool>();
+        s.captureFiles = payload["captureFiles"].get<bool>();
+        s.autoPaste = payload["autoPaste"].get<bool>();
+        s.singleClickPaste = payload["singleClickPaste"].get<bool>();
+        s.hideOnPaste = payload["hideOnPaste"].get<bool>();
+        s.hideOnBlur = payload["hideOnBlur"].get<bool>();
+        s.maxItems = payload["maxItems"].get<int>();
+        s.maxDays = payload["maxDays"].get<int>();
+        tools3000::clipboard::ClipboardManager::instance().updateSettings(s);
+    }
+}
+
+void SettingsWindow::applySearchFromControls() {
+    if (m_loading) return;
+    const int sel = static_cast<int>(SendMessageW(m_searchCategory, CB_GETCURSEL, 0, 0));
+    const char* category = "app";
+    if (sel == 1) category = "all";
+    else if (sel == 2) category = "bookmark";
+    else if (sel == 3) category = "file";
+    auto& mb = tools3000::core::MessageBridge::instance();
+    nlohmann::json payload = {
+        {"defaultCategory", category},
+        {"pinyinEnabled", isChecked(m_searchPinyin)},
+        {"hideOnBlur", isChecked(m_searchHideBlur)}
+    };
+    if (mb.hasHandler("search.saveSettings")) {
+        mb.invokeHandler("search.saveSettings", payload);
+    } else {
+        tools3000::core::ConfigManager::instance().mergePatch({
+            {"search", {
+                {"defaultCategory", category},
+                {"pinyinEnabled", isChecked(m_searchPinyin)},
+                {"hideOnBlur", isChecked(m_searchHideBlur)}
+            }}
+        }, "/search");
+    }
+}
+
+void SettingsWindow::applyCaptureFromControls() {
+    if (m_loading) return;
+    auto& mb = tools3000::core::MessageBridge::instance();
+    nlohmann::json payload = {
+        {"copyToClipboard", isChecked(m_shotCopy)},
+        {"saveToFile", isChecked(m_shotSave)},
+        {"includeCursor", isChecked(m_shotCursor)},
+        {"autoDetectWindow", isChecked(m_shotDetect)}
+    };
+    if (mb.hasHandler("capture.updateSettings")) {
+        mb.invokeHandler("capture.updateSettings", payload);
+    } else {
+        tools3000::core::ConfigManager::instance().mergePatch({
+            {"capture", {
+                {"copyToClipboard", isChecked(m_shotCopy)},
+                {"saveToFile", isChecked(m_shotSave)},
+                {"includeCursor", isChecked(m_shotCursor)},
+                {"autoDetectWindow", isChecked(m_shotDetect)}
+            }}
+        }, "/capture");
+    }
+}
+
+void SettingsWindow::applyHotkey(const char* name, HWND edit) {
+    if (m_loading || !name || !edit) return;
+    const std::string hotkey = tools3000::core::WinUtils::wstringToUtf8(windowText(edit));
+    tools3000::core::MessageBridge::instance().invokeHandler(
+        "hotkey.rebind", {{"name", name}, {"hotkey", hotkey}});
+}
+
+void SettingsWindow::quitApp() {
+    HWND host = FindWindowW(L"Tools3000_MessageWindow", nullptr);
+    if (host) PostMessageW(host, WM_CLOSE, 0, 0);
+}
+
 void SettingsWindow::navigateTo(const std::string& path) {
-    if (!tools3000::core::MainThreadDispatcher::instance().isOwnerThread()) {
-        tools3000::core::MainThreadDispatcher::instance().post([this, path]() { navigateTo(path); });
-        return;
+    std::string lower = path;
+    for (char& ch : lower) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
     }
-    if (!m_webView || !m_webViewReady) {
-        m_pendingNavigatePath = path;
-        return;
-    }
-
-    // 通过 JS 路由导航（采用 JSON 字符串序列化安全转义引号、反斜杠与控制字符）
-    std::string script = "window.location.hash = " + nlohmann::json(path).dump() + ";";
-    std::wstring wScript = tools3000::core::WinUtils::utf8ToWstring(script);
-    m_webView->ExecuteScript(wScript.c_str(), nullptr);
-    pushEventToFrontend("settings:navigate", nlohmann::json({{"page", path}}).dump());
+    if (lower.find("clipboard") != std::string::npos) showTab(1);
+    else if (lower.find("search") != std::string::npos) showTab(2);
+    else if (lower.find("capture") != std::string::npos || lower.find("screenshot") != std::string::npos) showTab(3);
+    else showTab(0);
 }
-
-void SettingsWindow::flushPendingEvents() {
-    if (!m_webView || !m_webViewReady || m_pendingEvents.empty()) return;
-    if (!isVisible() || m_minimized.load()) return;
-    auto pending = std::move(m_pendingEvents);
-    m_pendingEvents.clear();
-    for (const auto& [_, payload] : pending) {
-        const std::wstring wMsg = tools3000::core::WinUtils::utf8ToWstring(payload);
-        m_webView->PostWebMessageAsString(wMsg.c_str());
-    }
-}
-
-void SettingsWindow::pushEventToFrontend(const std::string& eventName, const std::string& dataJson) {
-    if (!tools3000::core::MainThreadDispatcher::instance().isOwnerThread()) {
-        tools3000::core::MainThreadDispatcher::instance().post(
-            [this, eventName, dataJson]() { pushEventToFrontend(eventName, dataJson); });
-        return;
-    }
-    if (!m_webView || !m_webViewReady) return;
-
-    std::string envelope = R"({"type":"event","event":")" + eventName + R"(","data":)" + dataJson + "}";
-    if (!isVisible() || m_minimized.load()) {
-        m_pendingEvents[eventName] = std::move(envelope);
-        return;
-    }
-    std::wstring wMsg = tools3000::core::WinUtils::utf8ToWstring(envelope);
-    m_webView->PostWebMessageAsString(wMsg.c_str());
-}
+void SettingsWindow::pushEventToFrontend(const std::string&, const std::string&) {}
 
 void SettingsWindow::minimize() {
     if (m_hwnd) ShowWindow(m_hwnd, SW_MINIMIZE);
@@ -1069,390 +1013,323 @@ void SettingsWindow::minimize() {
 
 void SettingsWindow::toggleMaximize() {
     if (!m_hwnd) return;
-    if (IsZoomed(m_hwnd)) {
-        ShowWindow(m_hwnd, SW_RESTORE);
-    } else {
-        ShowWindow(m_hwnd, SW_MAXIMIZE);
-    }
+    ShowWindow(m_hwnd, IsZoomed(m_hwnd) ? SW_RESTORE : SW_MAXIMIZE);
 }
 
 void SettingsWindow::close() {
-    if (m_hwnd) SendMessageW(m_hwnd, WM_CLOSE, 0, 0);
+    hide();
 }
 
 void SettingsWindow::dragMove() {
-    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    if (!m_hwnd) return;
     ReleaseCapture();
-    PostMessageW(m_hwnd, WM_SYSCOMMAND, 0xF012, 0);
+    SendMessageW(m_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
 }
 
 void SettingsWindow::showSystemMenu(int screenX, int screenY) {
-    if (!m_hwnd || !IsWindow(m_hwnd)) return;
-    HMENU hMenu = GetSystemMenu(m_hwnd, FALSE);
-    if (!hMenu) return;
-
-    const bool zoomed = IsZoomed(m_hwnd) != FALSE;
-    EnableMenuItem(hMenu, SC_RESTORE, MF_BYCOMMAND | (zoomed ? MF_ENABLED : MF_GRAYED));
-    EnableMenuItem(hMenu, SC_MOVE, MF_BYCOMMAND | (zoomed ? MF_GRAYED : MF_ENABLED));
-    EnableMenuItem(hMenu, SC_SIZE, MF_BYCOMMAND | (zoomed ? MF_GRAYED : MF_ENABLED));
-    EnableMenuItem(hMenu, SC_MINIMIZE, MF_BYCOMMAND | MF_ENABLED);
-    EnableMenuItem(hMenu, SC_MAXIMIZE, MF_BYCOMMAND | (zoomed ? MF_GRAYED : MF_ENABLED));
-    EnableMenuItem(hMenu, SC_CLOSE, MF_BYCOMMAND | MF_ENABLED);
-
-    POINT pt{};
-    if (GetCursorPos(&pt)) {
+    if (!m_hwnd) return;
+    HMENU menu = GetSystemMenu(m_hwnd, FALSE);
+    if (!menu) return;
+    if (screenX < 0 || screenY < 0) {
+        POINT pt{};
+        GetCursorPos(&pt);
         screenX = pt.x;
         screenY = pt.y;
-    } else if (screenX == -1 || screenY == -1) {
-        RECT rc{};
-        GetWindowRect(m_hwnd, &rc);
-        screenX = rc.left + 24;
-        screenY = rc.top + 32;
     }
-
-    SetForegroundWindow(m_hwnd);
-    int cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_TOPALIGN | TPM_LEFTALIGN | TPM_RIGHTBUTTON,
-                             screenX, screenY, 0, m_hwnd, nullptr);
-    if (cmd > 0) {
-        PostMessageW(m_hwnd, WM_SYSCOMMAND, cmd, 0);
-    }
+    const int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenX, screenY, 0, m_hwnd, nullptr);
+    if (cmd) PostMessageW(m_hwnd, WM_SYSCOMMAND, cmd, 0);
 }
 
-void SettingsWindow::startResize(const std::string& edge) {
-    if (!m_hwnd || !IsWindow(m_hwnd) || IsZoomed(m_hwnd)) return;
-    ReleaseCapture();
-    WPARAM scSizeParam = 0;
-    if (edge == "left") scSizeParam = 0xF001;          // SC_SIZE + WMSZ_LEFT
-    else if (edge == "right") scSizeParam = 0xF002;    // SC_SIZE + WMSZ_RIGHT
-    else if (edge == "top") scSizeParam = 0xF003;      // SC_SIZE + WMSZ_TOP
-    else if (edge == "top_left") scSizeParam = 0xF004; // SC_SIZE + WMSZ_TOPLEFT
-    else if (edge == "top_right") scSizeParam = 0xF005;// SC_SIZE + WMSZ_TOPRIGHT
-    else if (edge == "bottom") scSizeParam = 0xF006;   // SC_SIZE + WMSZ_BOTTOM
-    else if (edge == "bottom_left") scSizeParam = 0xF007;// SC_SIZE + WMSZ_BOTTOMLEFT
-    else if (edge == "bottom_right") scSizeParam = 0xF008;// SC_SIZE + WMSZ_BOTTOMRIGHT
-    else return;
-
-    PostMessageW(m_hwnd, WM_SYSCOMMAND, scSizeParam, 0);
-}
+void SettingsWindow::startResize(const std::string&) {}
 
 bool SettingsWindow::isMaximized() const {
-    return m_hwnd && (IsZoomed(m_hwnd) != FALSE);
+    return m_hwnd && IsZoomed(m_hwnd);
 }
 
 void SettingsWindow::restoreFocusToWebView() {
-    if (!tools3000::core::MainThreadDispatcher::instance().isOwnerThread()) {
-        tools3000::core::MainThreadDispatcher::instance().post([this]() {
-            restoreFocusToWebView();
-        });
-        return;
-    }
-    if (!m_hwnd || !IsWindow(m_hwnd) || IsIconic(m_hwnd)) return;
-
-    if (m_webView && !tryResumeWebViewOrRecover("settings_focus_resume")) {
-        return;
-    }
-    SetActiveWindow(m_hwnd);
-    if (m_controller) {
-        m_controller->put_IsVisible(TRUE);
-        m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-    }
-    if (m_webView && m_webViewReady) {
-        m_webView->ExecuteScript(
-            L"window.__t3kRestoreLastInputFocus && window.__t3kRestoreLastInputFocus();",
-            nullptr);
+    if (m_hwnd && IsWindow(m_hwnd) && !IsIconic(m_hwnd)) {
+        SetForegroundWindow(m_hwnd);
+        SetFocus(m_hwnd);
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 窗口过程
-// ─────────────────────────────────────────────────────────────────────────────
+void SettingsWindow::paintChrome(HDC dc, const RECT& client) {
+    const int d = dpi();
+    const int side = scale(164, d);
+    uiGlass().begin(dc, client);
+    RECT sidebar{0, 0, side, client.bottom};
+    uiGlass().fill(sidebar, kSidebar);
+    RECT content{side, 0, client.right, client.bottom};
+    uiGlass().gradientV(content, UiGlassTokens::BgTop, UiGlassTokens::BgBottom);
+    uiGlass().hairlineV(side, scale(18, d), client.bottom - scale(18, d), kSidebar);
+
+    auto unionVisible = [&](const std::vector<HWND>& group) -> RECT {
+        RECT box{INT_MAX, INT_MAX, INT_MIN, INT_MIN};
+        bool any = false;
+        for (HWND hwnd : group) {
+            if (!hwnd || !IsWindowVisible(hwnd)) continue;
+            RECT rc{};
+            GetWindowRect(hwnd, &rc);
+            MapWindowPoints(HWND_DESKTOP, m_hwnd, reinterpret_cast<POINT*>(&rc), 2);
+            if (hwnd == m_langCombo || hwnd == m_logCombo || hwnd == m_searchCategory ||
+                hwnd == m_trayLeftCombo) {
+                rc.bottom = rc.top + scale(28, d);
+            }
+            box.left = (std::min)(box.left, rc.left);
+            box.top = (std::min)(box.top, rc.top);
+            box.right = (std::max)(box.right, rc.right);
+            box.bottom = (std::max)(box.bottom, rc.bottom);
+            any = true;
+        }
+        if (!any) return RECT{0, 0, 0, 0};
+        InflateRect(&box, scale(10, d), scale(8, d));
+        box.left = side + scale(14, d);
+        box.right = client.right - scale(14, d);
+        return box;
+    };
+
+    auto drawCard = [&](const std::vector<HWND>& group) {
+        const RECT card = unionVisible(group);
+        if (card.right <= card.left) return;
+        uiGlass().glass(card, static_cast<float>(scale(12, d)), kCard);
+        std::vector<HWND> visible;
+        for (HWND hwnd : group) {
+            if (hwnd && IsWindowVisible(hwnd)) visible.push_back(hwnd);
+        }
+        for (size_t i = 1; i < visible.size(); ++i) {
+            RECT a{};
+            RECT b{};
+            GetWindowRect(visible[i - 1], &a);
+            GetWindowRect(visible[i], &b);
+            MapWindowPoints(HWND_DESKTOP, m_hwnd, reinterpret_cast<POINT*>(&a), 2);
+            MapWindowPoints(HWND_DESKTOP, m_hwnd, reinterpret_cast<POINT*>(&b), 2);
+            if (visible[i - 1] == m_langCombo || visible[i - 1] == m_logCombo ||
+                visible[i - 1] == m_searchCategory || visible[i - 1] == m_trayLeftCombo) {
+                a.bottom = a.top + scale(28, d);
+            }
+            if (visible[i] == m_langCombo || visible[i] == m_logCombo ||
+                visible[i] == m_searchCategory || visible[i] == m_trayLeftCombo) {
+                b.bottom = b.top + scale(28, d);
+            }
+            if (b.top <= a.bottom) continue;
+            const int y = (a.bottom + b.top) / 2;
+            uiGlass().hairlineH(card.left + scale(16, d), card.right - scale(16, d), y, kCard);
+        }
+    };
+
+    if (m_tab == 0) {
+        drawCard({m_langLabel, m_langCombo, m_autoStart, m_hideTray, m_trayLeftLabel, m_trayLeftCombo,
+                  m_logLabel, m_logCombo});
+        drawCard({m_quit});
+    } else if (m_tab == 1) {
+        drawCard({m_clipEnabled, m_clipImages, m_clipFiles, m_clipAutoPaste, m_clipSingleClick,
+                  m_clipHidePaste, m_clipHideBlur});
+        drawCard({m_clipMaxItemsLabel, m_clipMaxItems, m_clipMaxDaysLabel, m_clipMaxDays,
+                  m_clipHotkeyLabel, m_clipHotkey});
+    } else if (m_tab == 2) {
+        drawCard({m_searchCategoryLabel, m_searchCategory, m_searchHotkeyLabel, m_searchHotkey});
+        drawCard({m_searchPinyin, m_searchHideBlur});
+    } else {
+        drawCard({m_shotHotkeyLabel, m_shotHotkey});
+        drawCard({m_shotCopy, m_shotSave, m_shotCursor, m_shotDetect});
+    }
+    uiGlass().end();
+}
 
 LRESULT CALLBACK SettingsWindow::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    auto* self = reinterpret_cast<SettingsWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    LRESULT ncResult = 0;
-    if (tools3000::core::WinUtils::handleFramelessNonClientMessage(hwnd, msg, wParam, lParam, ncResult)) {
-        return ncResult;
+    SettingsWindow* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        self = static_cast<SettingsWindow*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        if (self) self->m_hwnd = hwnd;
+    } else {
+        self = reinterpret_cast<SettingsWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     }
 
     switch (msg) {
-        case WM_TIMER: {
-            if (wParam == IDT_IDLE_DESTROY) {
-                KillTimer(hwnd, IDT_IDLE_DESTROY);
-                const bool autoRelease = tools3000::core::ConfigManager::instance().get<bool>(
-                    "/general/autoReleaseSettingsMemory", true);
-                if (autoRelease && self && !self->isVisible()) {
-                    LOG_INFO("设置窗口已闲置到期，自动销毁 Win32 窗口并释放 WebView2 渲染进程物理内存");
-                    self->destroy();
-                }
-                return 0;
-            }
-            if (wParam == IDT_COLD_SHOW_FALLBACK) {
-                KillTimer(hwnd, IDT_COLD_SHOW_FALLBACK);
-                if (self && self->m_showWhenReady && !self->m_webViewReady && !IsWindowVisible(hwnd)) {
-                    // 机械盘冷启超过 180ms 仍未导航完：先亮出同主题圆角原生底板（WebView2 保持不可见防白屏），
-                    // 消除“点击后 1.5s 无响应”卡顿错觉，首帧就绪后 smoothPresent() 无缝切换显示内容。
-                    ShowWindow(hwnd, SW_SHOW);
-                    (void)tools3000::core::WinUtils::activateWindowForeground(hwnd);
-                    self->m_visible = true;
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                }
-                return 0;
-            }
-            return DefWindowProcW(hwnd, msg, wParam, lParam);
-        }
-
-        case WM_NCCALCSIZE: {
-            if (wParam) {
-                if (IsZoomed(hwnd)) {
-                    auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
-                    HMONITOR hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                    MONITORINFO mi = { sizeof(mi) };
-                    if (GetMonitorInfoW(hMon, &mi)) {
-                        params->rgrc[0] = mi.rcWork;
-                    }
-                }
-            }
+        case WM_CREATE:
             return 0;
-        }
-
-        case WM_NCHITTEST: {
-            if (!IsZoomed(hwnd)) {
-                POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-                RECT rc;
-                GetWindowRect(hwnd, &rc);
-                const float scale = tools3000::core::dpi::scaleForWindow(hwnd);
-                const int border = tools3000::core::dpi::scaleMetric(8, scale);
-
-                if (pt.y < rc.top + border && pt.x < rc.left + border) return HTTOPLEFT;
-                if (pt.y < rc.top + border && pt.x >= rc.right - border) return HTTOPRIGHT;
-                if (pt.y >= rc.bottom - border && pt.x < rc.left + border) return HTBOTTOMLEFT;
-                if (pt.y >= rc.bottom - border && pt.x >= rc.right - border) return HTBOTTOMRIGHT;
-                if (pt.y < rc.top + border) return HTTOP;
-                if (pt.y >= rc.bottom - border) return HTBOTTOM;
-                if (pt.x < rc.left + border) return HTLEFT;
-                if (pt.x >= rc.right - border) return HTRIGHT;
-            }
-            return DefWindowProcW(hwnd, msg, wParam, lParam);
-        }
-
-        case WM_SIZE: {
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORLISTBOX:
+        case WM_CTLCOLORBTN: {
+            HDC dc = reinterpret_cast<HDC>(wParam);
+            SetTextColor(dc, kText);
+            const bool edit = msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX;
+            SetBkColor(dc, edit ? kEditBg : kCard);
             if (self) {
-                if (wParam == SIZE_MINIMIZED) {
-                    self->m_minimized = true;
-                    if (self->m_controller) {
-                        self->m_controller->put_IsVisible(FALSE);
-                    }
-                    if (self->m_webView) {
-                        // 最小化仅执行 TrySuspend 冻结渲染器 CPU/GPU，严禁启动销毁定时器以完整保护表单草稿与滚动位置
-                        self->requestSuspendWebViewOrRecover("settings_minimize_suspend");
-                    }
-                    return 0;
-                }
-
-                const bool restoredFromMinimize = self->m_minimized.exchange(false);
-                if (restoredFromMinimize) {
-                    if (self->m_webView) {
-                        if (!self->tryResumeWebViewOrRecover("settings_restore_resume")) {
-                            return 0;
-                        }
-                    }
-                }
-
-                const bool maxState = (wParam == SIZE_MAXIMIZED || IsZoomed(hwnd));
-                nlohmann::json data = {{"isMaximized", maxState}};
-                self->pushEventToFrontend("window:maximizedChanged", data.dump());
-
-                const int newW = LOWORD(lParam);
-                const int newH = HIWORD(lParam);
-                if (newW > 0 && newH > 0) {
-                    if (maxState) {
-                        const DWM_WINDOW_CORNER_PREFERENCE noCorners = DWMWCP_DONOTROUND;
-                        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &noCorners, sizeof(noCorners));
-                        tools3000::core::WinUtils::clearWindowRegionIfSet(hwnd, false);
-                    } else {
-                        const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                        const float scale = tools3000::core::dpi::scaleForMonitor(monitor);
-                        const int radius = static_cast<int>(12 * scale);
-                        tools3000::core::WinUtils::applyUniversalRoundedCorners(hwnd, newW, newH, radius);
-                    }
-                }
-
-                if (self->m_controller) {
-                    syncWebViewDpi(self->m_controller.Get(), hwnd);
-                    hookWebViewChildWindows(hwnd);
-                    if (IsWindowVisible(hwnd) && self->m_webViewReady) {
-                        self->m_controller->put_IsVisible(TRUE);
-                    }
-                }
-                if (restoredFromMinimize) {
-                    self->flushPendingEvents();
-                }
+                if (!self->m_bgBrush) self->m_bgBrush = CreateSolidBrush(kCard);
+                if (!self->m_editBrush) self->m_editBrush = CreateSolidBrush(kEditBg);
+                return reinterpret_cast<LRESULT>(edit ? self->m_editBrush : self->m_bgBrush);
             }
-            return 0;
+            break;
         }
-
-        case WM_ERASEBKGND:
-            return 1; // 阻止 Win32 默认黑白背景擦除引发的闪烁
-
-        case WM_PAINT: {
-            PAINTSTRUCT ps;
-            HDC hdc = BeginPaint(hwnd, &ps);
-            // 按当前深浅色主题自适应填充背景底色，彻底消除浅色模式拖拽拉伸闪黑
-            const COLORREF bgColor = isSettingsDarkTheme() ? RGB(15, 23, 42) : RGB(248, 250, 252);
-            HBRUSH hBrush = CreateSolidBrush(bgColor);
-            if (hBrush) {
-                FillRect(hdc, &ps.rcPaint, hBrush);
-                DeleteObject(hBrush);
+        case WM_ERASEBKGND: {
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            if (self) self->paintChrome(reinterpret_cast<HDC>(wParam), rc);
+            else {
+                HBRUSH brush = CreateSolidBrush(kBg);
+                FillRect(reinterpret_cast<HDC>(wParam), &rc, brush);
+                DeleteObject(brush);
             }
+            return 1;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(hwnd, &ps);
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            if (self) self->paintChrome(dc, rc);
             EndPaint(hwnd, &ps);
             return 0;
         }
-
-        case WM_CLOSE: {
-            if (self) self->persistGeometry();
-            if (!tools3000::core::ConfigManager::instance().get<bool>(
-                    "/general/minimizeToTray", true)) {
-                PostQuitMessage(0);
-            } else if (self) self->hide();
-            return 0;  // 不调用 DestroyWindow
-        }
-
-        case WM_ENTERSIZEMOVE: {
-            if (self && self->m_draggingWindowMove) {
-                SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
-            }
+        case WM_SIZE:
+            if (self) self->layoutControls();
             return 0;
-        }
-
-        case WM_MOVING: {
-            if (self && self->m_draggingWindowMove) {
-                SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
-            }
-            return TRUE;
-        }
-
-        case WM_SETCURSOR: {
-            if (self && self->m_draggingWindowMove) {
-                SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
+        case WM_MEASUREITEM: {
+            auto* measure = reinterpret_cast<MEASUREITEMSTRUCT*>(lParam);
+            if (measure && measure->CtlType == ODT_COMBOBOX) {
+                measure->itemHeight = 26;
                 return TRUE;
             }
-            return DefWindowProcW(hwnd, msg, wParam, lParam);
+            break;
         }
-
-        case WM_EXITSIZEMOVE: {
-            if (self) {
-                self->m_draggingWindowMove = false;
-                self->persistGeometry();
-                if (!IsZoomed(hwnd)) {
-                    RECT rc;
-                    if (GetWindowRect(hwnd, &rc)) {
-                        const int w = rc.right - rc.left;
-                        const int h = rc.bottom - rc.top;
-                        const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                        const float scale = tools3000::core::dpi::scaleForMonitor(monitor);
-                        const int radius = static_cast<int>(12 * scale);
-                        tools3000::core::WinUtils::applyUniversalRoundedCorners(hwnd, w, h, radius);
-                    }
+        case WM_DRAWITEM: {
+            const auto* item = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+            if (!self || !item) break;
+            if (item->CtlType == ODT_COMBOBOX) {
+                const bool selected = (item->itemState & ODS_SELECTED) != 0;
+                HBRUSH brush = CreateSolidBrush(selected ? UiGlassTokens::Selected : kEditBg);
+                FillRect(item->hDC, &item->rcItem, brush);
+                DeleteObject(brush);
+                wchar_t text[128]{};
+                UINT itemId = item->itemID;
+                if (itemId == static_cast<UINT>(-1)) {
+                    const LRESULT cur = SendMessageW(item->hwndItem, CB_GETCURSEL, 0, 0);
+                    if (cur >= 0) itemId = static_cast<UINT>(cur);
                 }
+                if (itemId != static_cast<UINT>(-1)) {
+                    SendMessageW(item->hwndItem, CB_GETLBTEXT, itemId, reinterpret_cast<LPARAM>(text));
+                }
+                RECT textRc = item->rcItem;
+                textRc.left += 10;
+                drawSettingsText(item->hDC, textRc, text, self->m_font, kText, false);
+                return TRUE;
+            }
+            if (item->CtlType != ODT_BUTTON) break;
+            const bool nav = item->CtlID == IDC_NAV_GENERAL || item->CtlID == IDC_NAV_CLIPBOARD ||
+                             item->CtlID == IDC_NAV_SEARCH || item->CtlID == IDC_NAV_CAPTURE;
+            const bool selected =
+                (item->CtlID == IDC_NAV_GENERAL && self->m_tab == 0) ||
+                (item->CtlID == IDC_NAV_CLIPBOARD && self->m_tab == 1) ||
+                (item->CtlID == IDC_NAV_SEARCH && self->m_tab == 2) ||
+                (item->CtlID == IDC_NAV_CAPTURE && self->m_tab == 3);
+            COLORREF fill = nav ? (selected ? UiGlassTokens::ChipOn : kSidebar) : UiGlassTokens::Tile;
+            if (!nav && (item->itemState & ODS_SELECTED)) fill = RGB(64, 28, 28);
+            HBRUSH brush = CreateSolidBrush(nav ? kSidebar : kBg);
+            FillRect(item->hDC, &item->rcItem, brush);
+            DeleteObject(brush);
+            uiGlass().begin(item->hDC, item->rcItem);
+            if (nav) {
+                if (selected) uiGlass().lightPill(item->rcItem, 8.0f);
+            } else {
+                uiGlass().glass(item->rcItem, 8.0f, fill, false);
+            }
+            uiGlass().end();
+            wchar_t text[128]{};
+            GetWindowTextW(item->hwndItem, text, 128);
+            drawSettingsText(item->hDC, item->rcItem, text, self->m_font,
+                             nav ? (selected ? UiGlassTokens::ChipOnText : kText) : UiGlassTokens::Danger, true);
+            return TRUE;
+        }
+        case WM_COMMAND: {
+            if (!self) break;
+            const int id = LOWORD(wParam);
+            const int code = HIWORD(wParam);
+            if (id == IDC_NAV_GENERAL && code == BN_CLICKED) self->showTab(0);
+            else if (id == IDC_NAV_CLIPBOARD && code == BN_CLICKED) self->showTab(1);
+            else if (id == IDC_NAV_SEARCH && code == BN_CLICKED) self->showTab(2);
+            else if (id == IDC_NAV_CAPTURE && code == BN_CLICKED) self->showTab(3);
+            else if (id == IDC_LANG && code == CBN_SELCHANGE) self->applyLanguage();
+            else if (id == IDC_AUTOSTART && code == BN_CLICKED) {
+                self->applyAutoStart(isChecked(self->m_autoStart));
+            } else if (id == IDC_HIDETRAY && code == BN_CLICKED) {
+                self->applyHideTray(isChecked(self->m_hideTray));
+            } else if (id == IDC_TRAYLEFT && code == CBN_SELCHANGE) self->applyTrayLeftClick();
+            else if (id == IDC_LOGLEVEL && code == CBN_SELCHANGE) self->applyLogLevel();
+            else if (id == IDC_QUIT && code == BN_CLICKED) self->quitApp();
+            else if ((id == IDC_CLIP_ENABLED || id == IDC_CLIP_IMAGES || id == IDC_CLIP_FILES ||
+                      id == IDC_CLIP_AUTOPASTE || id == IDC_CLIP_SINGLE || id == IDC_CLIP_HIDEPASTE ||
+                      id == IDC_CLIP_HIDEBLUR) && code == BN_CLICKED) {
+                self->applyClipboardFromControls();
+            } else if ((id == IDC_CLIP_MAXITEMS || id == IDC_CLIP_MAXDAYS) && code == EN_KILLFOCUS) {
+                self->applyClipboardFromControls();
+            } else if (id == IDC_CLIP_HOTKEY && code == EN_KILLFOCUS) {
+                self->applyHotkey("Toggle Clipboard", self->m_clipHotkey);
+            } else if (id == IDC_SEARCH_CATEGORY && code == CBN_SELCHANGE) {
+                self->applySearchFromControls();
+            } else if ((id == IDC_SEARCH_PINYIN || id == IDC_SEARCH_HIDEBLUR) && code == BN_CLICKED) {
+                self->applySearchFromControls();
+            } else if (id == IDC_SEARCH_HOTKEY && code == EN_KILLFOCUS) {
+                self->applyHotkey("Toggle Search", self->m_searchHotkey);
+            } else if ((id == IDC_SHOT_COPY || id == IDC_SHOT_SAVE || id == IDC_SHOT_CURSOR ||
+                        id == IDC_SHOT_DETECT) && code == BN_CLICKED) {
+                self->applyCaptureFromControls();
+            } else if (id == IDC_SHOT_HOTKEY && code == EN_KILLFOCUS) {
+                self->applyHotkey("Screenshot", self->m_shotHotkey);
             }
             return 0;
         }
-
+        case WM_CLOSE: {
+            const bool wasVisible = self && self->isVisible();
+            if (self) self->hide();
+            const bool hideTray = tools3000::tray::TrayIcon::isHiddenByConfig();
+            if (!hideTray) tools3000::tray::TrayIcon::instance().ensureCreated();
+            if (wasVisible && !hideTray) {
+                const bool zh = tools3000::core::isUiLanguageChinese();
+                tools3000::tray::TrayIcon::instance().showNotification(
+                    L"Tools3000",
+                    zh ? L"已收到系统托盘，程序仍在运行。右键托盘图标可以退出。"
+                       : L"Minimized to the notification area. Right-click the tray icon to exit.");
+            }
+            return 0;
+        }
         case WM_DPICHANGED: {
-            const RECT* suggested = reinterpret_cast<const RECT*>(lParam);
+            const RECT* suggested = reinterpret_cast<RECT*>(lParam);
             if (suggested) {
-                SetWindowPos(hwnd, nullptr,
-                             suggested->left, suggested->top,
-                             suggested->right - suggested->left,
-                             suggested->bottom - suggested->top,
+                SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                             suggested->right - suggested->left, suggested->bottom - suggested->top,
                              SWP_NOZORDER | SWP_NOACTIVATE);
             }
-            const unsigned newDpi = HIWORD(wParam);
-            HINSTANCE hInst = GetModuleHandleW(nullptr);
-            HICON hNewIcon = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
-                GetSystemMetricsForDpi(SM_CXICON, newDpi), GetSystemMetricsForDpi(SM_CYICON, newDpi), LR_DEFAULTCOLOR | LR_SHARED);
-            HICON hNewIconSm = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
-                GetSystemMetricsForDpi(SM_CXSMICON, newDpi), GetSystemMetricsForDpi(SM_CYSMICON, newDpi), LR_DEFAULTCOLOR | LR_SHARED);
-            if (hNewIcon) {
-                SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)hNewIcon);
-            }
-            if (hNewIconSm) {
-                SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hNewIconSm);
-            }
-            if (self && self->m_controller) {
-                syncWebViewDpi(self->m_controller.Get(), hwnd);
-            }
-            if (self) self->persistGeometry();
+            if (self) self->layoutControls();
             return 0;
         }
-
-        case WM_GETMINMAXINFO: {
-            const unsigned dpi = tools3000::core::dpi::effectiveDpiForWindow(hwnd);
-            const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            const RECT work = tools3000::core::dpi::workArea(monitor);
-            const int workW = (std::max)(1, static_cast<int>(work.right - work.left));
-            const int workH = (std::max)(1, static_cast<int>(work.bottom - work.top));
-
-            const SIZE minSize = SettingsWindowStyle::minWindowSizeForDpi(dpi);
-            auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
-            mmi->ptMinTrackSize.x = (std::min)(minSize.cx, static_cast<LONG>(workW * 0.9f));
-            mmi->ptMinTrackSize.y = (std::min)(minSize.cy, static_cast<LONG>(workH * 0.9f));
-            return 0;
-        }
-
-        case WM_ACTIVATE: {
-            const WORD activeState = LOWORD(wParam);
-            const BOOL isMinimized = HIWORD(wParam) != 0;
-            if (self && activeState == WA_ACTIVE && !isMinimized && !IsIconic(hwnd) &&
-                self->m_controller && self->m_webViewReady) {
-                // 仅在程序化激活或 Alt+Tab 切回 (WA_ACTIVE) 时异步恢复 WebView2 焦点，
-                // 绝不干扰鼠标点击边缘缩放与标题栏拖拽 (WA_CLICKACTIVE)
-                const uint64_t generation = self->m_generation.load();
-                tools3000::core::MainThreadDispatcher::instance().postDeferred([self, generation]() {
-                    if (generation == self->m_generation.load() &&
-                        self->m_hwnd && IsWindow(self->m_hwnd) &&
-                        !IsIconic(self->m_hwnd) &&
-                        GetForegroundWindow() == self->m_hwnd) {
-                        self->restoreFocusToWebView();
-                    }
-                });
-            }
-            return DefWindowProcW(hwnd, msg, wParam, lParam);
-        }
-
-        case WM_KEYDOWN: {
-            const bool hasModifier =
-                ((GetKeyState(VK_CONTROL) & 0x8000) != 0) ||
-                ((GetKeyState(VK_MENU) & 0x8000) != 0) ||
-                ((GetKeyState(VK_SHIFT) & 0x8000) != 0) ||
-                ((GetKeyState(VK_LWIN) & 0x8000) != 0) ||
-                ((GetKeyState(VK_RWIN) & 0x8000) != 0);
-            const bool isRepeat = (lParam & (1 << 30)) != 0;
-            if (wParam == VK_ESCAPE && !hasModifier && !isRepeat) {
+        case WM_KEYDOWN:
+            if (wParam == VK_ESCAPE) {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 return 0;
             }
-            return DefWindowProcW(hwnd, msg, wParam, lParam);
-        }
-
-        case WM_SYSCOMMAND:
-        case WM_HELP: {
-            if (KeyboardPipeline::filterWindowMessage(hwnd, msg, wParam, lParam)) {
+            if (self && wParam == VK_RETURN) {
+                HWND focus = GetFocus();
+                if (focus == self->m_clipHotkey) self->applyHotkey("Toggle Clipboard", self->m_clipHotkey);
+                else if (focus == self->m_searchHotkey) self->applyHotkey("Toggle Search", self->m_searchHotkey);
+                else if (focus == self->m_shotHotkey) self->applyHotkey("Screenshot", self->m_shotHotkey);
+                else if (focus == self->m_clipMaxItems || focus == self->m_clipMaxDays) self->applyClipboardFromControls();
                 return 0;
             }
-            if (self && msg == WM_SYSCOMMAND && (wParam & 0xFFF0) == SC_MOVE) {
-                self->m_draggingWindowMove = true;
-                SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
-                const LRESULT res = DefWindowProcW(hwnd, msg, wParam, lParam);
-                self->m_draggingWindowMove = false;
-                return res;
+            break;
+        case WM_DESTROY:
+            if (self) {
+                self->m_hwnd = nullptr;
+                self->m_visible = false;
             }
-            return DefWindowProcW(hwnd, msg, wParam, lParam);
-        }
-
+            return 0;
         default:
-            return DefWindowProcW(hwnd, msg, wParam, lParam);
+            break;
     }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
 }  // namespace tools3000::ui

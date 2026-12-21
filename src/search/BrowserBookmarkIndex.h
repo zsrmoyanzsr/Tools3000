@@ -39,6 +39,7 @@ struct BookmarkEntry {
     std::string folderLower;
     std::string titleAcronymLower;
     std::string folderAcronymLower;
+    std::string titleCompact;
     std::vector<std::string> titleWordsLower;
     uint64_t dateAddedMicros = 0; // Chromium WebKit 1601 微秒时间戳，可转 FILETIME
 };
@@ -102,9 +103,10 @@ private:
     BrowserBookmarkIndex() = default;
 
     static std::vector<TrackedBookmarkSource> discoverLocalBookmarkFiles();
-    void refreshIfNeededLocked();
+    void refreshIfNeeded();
 
     std::mutex m_mutex;
+    std::mutex m_refreshMutex;
     std::vector<BookmarkEntry> m_entries;
     std::unordered_map<std::wstring, std::filesystem::file_time_type> m_fileMtimes;
     std::chrono::steady_clock::time_point m_lastCheckTime{};

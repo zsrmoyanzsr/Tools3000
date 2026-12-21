@@ -2119,14 +2119,14 @@ TEST(QuickTranslatePopupContractTest, FormatsProviderLabelAndDirectionBadge) {
     // 单段纯文本直译解析器防回归：原文含双引号/换行/思考链/JSON 兜底均可无损提取
     using tools3000::core::translate::TranslationService;
     std::string plainOut;
-    EXPECT_TRUE(TranslationService::parseOpenAiSingleTextResponse(
-        R"({"choices":[{"message":{"content":"<think>reasoning</think>\nLine 1 with \"quotes\"\nLine 2"}}]})",
-        plainOut));
+    const char* singleQuoted =
+        R"({"choices":[{"message":{"content":"<think>reasoning</think>\nLine 1 with \"quotes\"\nLine 2"}}]})";
+    EXPECT_TRUE(TranslationService::parseOpenAiSingleTextResponse(singleQuoted, plainOut));
     EXPECT_EQ(plainOut, "Line 1 with \"quotes\"\nLine 2");
 
-    EXPECT_TRUE(TranslationService::parseOpenAiSingleTextResponse(
-        R"({"choices":[{"message":{"content":"{\"translations\":[{\"id\":0,\"text\":\"Unwrapped text\"}]}"}}]})",
-        plainOut));
+    const char* singleWrapped =
+        R"({"choices":[{"message":{"content":"{\"translations\":[{\"id\":0,\"text\":\"Unwrapped text\"}]}"}}]})";
+    EXPECT_TRUE(TranslationService::parseOpenAiSingleTextResponse(singleWrapped, plainOut));
     EXPECT_EQ(plainOut, "Unwrapped text");
 
     EXPECT_EQ(TranslationService::toDeepLSourceLangCode("zh-CN"), "ZH");
@@ -3151,31 +3151,31 @@ TEST(WebViewRecoveryTest, ClassifiesProcessFailuresAndInvalidStateHresults) {
     // 浏览器主进程被杀/退出 -> 必须失效共享环境并重建全部受影响表面
     EXPECT_EQ(
         WebViewEnvironmentManager::classifyProcessFailure(
-            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED),
+            WebViewEnvironmentManager::kBrowserProcessExited),
         WebViewProcessFailureAction::RebuildEnvironmentAndSurface);
 
     // 主渲染进程退出或无响应 -> 优先单次 Reload，失败/重复则重建表面
     EXPECT_EQ(
         WebViewEnvironmentManager::classifyProcessFailure(
-            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED),
+            WebViewEnvironmentManager::kRenderProcessExited),
         WebViewProcessFailureAction::ReloadOrRebuildSurface);
     EXPECT_EQ(
         WebViewEnvironmentManager::classifyProcessFailure(
-            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE),
+            WebViewEnvironmentManager::kRenderProcessUnresponsive),
         WebViewProcessFailureAction::ReloadOrRebuildSurface);
 
     // GPU/Utility/Plugin/子框架等辅助进程异常 -> 仅记日志不破坏主界面
     EXPECT_EQ(
         WebViewEnvironmentManager::classifyProcessFailure(
-            COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED),
+            WebViewEnvironmentManager::kGpuProcessExited),
         WebViewProcessFailureAction::IgnoreNonFatal);
     EXPECT_EQ(
         WebViewEnvironmentManager::classifyProcessFailure(
-            COREWEBVIEW2_PROCESS_FAILED_KIND_UTILITY_PROCESS_EXITED),
+            WebViewEnvironmentManager::kUtilityProcessExited),
         WebViewProcessFailureAction::IgnoreNonFatal);
     EXPECT_EQ(
         WebViewEnvironmentManager::classifyProcessFailure(
-            COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED),
+            WebViewEnvironmentManager::kFrameRenderProcessExited),
         WebViewProcessFailureAction::IgnoreNonFatal);
 
     // 关键 COM 失效状态码识别（覆盖 #59 实测 0x8007139F）

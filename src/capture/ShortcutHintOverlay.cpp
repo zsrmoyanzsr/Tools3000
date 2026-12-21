@@ -239,6 +239,7 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
             }
             if (zh) {
                 items.push_back({L"Ctrl+S", L"另存 (+Shift 快存)"});
+                items.push_back({L"Space", L"复制到剪贴板"});
                 items.push_back({L"Ctrl+C", L"复制选区"});
                 items.push_back({L"WASD", L"1px 微调移动"});
                 items.push_back({L"Shift+WASD", L"尺寸微调"});
@@ -248,6 +249,7 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
                 items.push_back({L"右键 / Esc", L"重选 / 退出"});
             } else {
                 items.push_back({L"Ctrl+S", L"Save (+Shift quick)"});
+                items.push_back({L"Space", L"Copy to clipboard"});
                 items.push_back({L"Ctrl+C", L"Copy region"});
                 items.push_back({L"WASD", L"1px nudge"});
                 items.push_back({L"Shift+WASD", L"Resize"});

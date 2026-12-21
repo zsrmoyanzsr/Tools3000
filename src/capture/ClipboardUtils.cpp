@@ -217,10 +217,18 @@ bool ClipboardUtils::copyImageToClipboard(const cv::Mat& image,
                     auto* dstPtr = reinterpret_cast<cv::Vec3b*>(
                         bg.data + static_cast<size_t>(y) * bg.step[0]);
                     for (int x = 0; x < image.cols; ++x) {
-                        const float alpha = srcPtr[x][3] / 255.0f;
-                        dstPtr[x][0] = static_cast<uint8_t>(srcPtr[x][0] * alpha + 255.0f * (1.0f - alpha));
-                        dstPtr[x][1] = static_cast<uint8_t>(srcPtr[x][1] * alpha + 255.0f * (1.0f - alpha));
-                        dstPtr[x][2] = static_cast<uint8_t>(srcPtr[x][2] * alpha + 255.0f * (1.0f - alpha));
+                        const int alpha = srcPtr[x][3];
+                        if (alpha == 255) {
+                            dstPtr[x][0] = srcPtr[x][0];
+                            dstPtr[x][1] = srcPtr[x][1];
+                            dstPtr[x][2] = srcPtr[x][2];
+                            continue;
+                        }
+                        if (alpha == 0) continue;
+                        const int inv = 255 - alpha;
+                        dstPtr[x][0] = static_cast<uint8_t>((srcPtr[x][0] * alpha + 255 * inv + 127) / 255);
+                        dstPtr[x][1] = static_cast<uint8_t>((srcPtr[x][1] * alpha + 255 * inv + 127) / 255);
+                        dstPtr[x][2] = static_cast<uint8_t>((srcPtr[x][2] * alpha + 255 * inv + 127) / 255);
                     }
                 }
                 bgrMat = bg;
@@ -446,17 +454,17 @@ bool ClipboardUtils::copyImageToClipboard(const cv::Mat& image,
     //    若指定宿主 HWND 在后半程持续竞争失败，穿插使用 nullptr 兜底绑定当前任务，拉满 100% 写入成功率。
     //    整个持锁区仅做 O(1) 指针移交 SetClipboardData，绝不做任何大内存拷贝或编码解码。
     bool opened = false;
-    for (int retry = 0; retry < 24; ++retry) {
-        HWND attemptOwner = (safeOwner && (retry < 14 || (retry % 2 == 0))) ? safeOwner : nullptr;
+    for (int retry = 0; retry < 8; ++retry) {
+        HWND attemptOwner = (safeOwner && (retry < 4 || (retry % 2 == 0))) ? safeOwner : nullptr;
         if (OpenClipboard(attemptOwner)) {
             opened = true;
             break;
         }
-        Sleep(8 + retry * 5);
+        Sleep(retry < 3 ? 1 : 8);
     }
 
     if (!opened) {
-        LOG_WARN("ClipboardUtils: failed to open clipboard after 24 retries, error={}", GetLastError());
+        LOG_WARN("ClipboardUtils: failed to open clipboard after 8 retries, error={}", GetLastError());
         return false;
     }
 

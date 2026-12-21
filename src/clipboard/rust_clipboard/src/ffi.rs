@@ -46,6 +46,15 @@ pub unsafe extern "C" fn t3k_clip_init(data_dir_utf8: *const c_char) -> i32 {
 }
 
 #[no_mangle]
+pub extern "C" fn t3k_clip_flush_pending() {
+    if let Ok(mut guard) = store_slot().lock() {
+        if let Some(store) = guard.as_mut() {
+            store.flush_pending();
+        }
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn t3k_clip_shutdown() {
     if let Ok(mut guard) = store_slot().lock() {
         if let Some(store) = guard.as_mut() {

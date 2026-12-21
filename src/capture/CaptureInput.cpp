@@ -41,6 +41,7 @@
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/WinUtils.h"
+#include "core/utils/ThemeUtils.h"
 #include "core/events/EventBus.h"
 #include <windows.h>
 #include <dwmapi.h>
@@ -347,6 +348,7 @@ void CaptureInput::initialize(HWND hwnd, CaptureState& state, CaptureRenderer& r
     m_hwnd = hwnd;
     m_state = &state;
     m_renderer = &renderer;
+    if (!m_qrScanSlot) m_qrScanSlot = std::make_shared<SelectionQrScanSlot>();
     m_lastDpiMonitor = nullptr;
     m_cancelCb = std::move(cancelCb);
     m_confirmCb = std::move(confirmCb);
@@ -2415,6 +2417,36 @@ D2D1_RECT_F CaptureInput::currentSelectionRect() const {
 }
 
 LRESULT CaptureInput::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_CAPTURE_SELECTION_QR) {
+        if (!this || !m_state || !m_renderer || !m_qrScanSlot) return 0;
+        uint64_t generation = 0;
+        std::vector<std::string> texts;
+        {
+            std::lock_guard<std::mutex> lock(m_qrScanSlot->mu);
+            if (!m_qrScanSlot->pending) return 0;
+            generation = m_qrScanSlot->generation;
+            texts = m_qrScanSlot->texts;
+            m_qrScanSlot->pending = false;
+        }
+        if (generation != m_state->liveQrGeneration) return 0;
+        const auto phase = m_state->state.load();
+        if (phase != OverlayState::Selected && phase != OverlayState::Marking) return 0;
+        m_state->liveQrTexts = texts;
+        m_state->liveQrIndex = 0;
+        if (texts.empty()) return 0;
+        const bool zh = tools3000::core::isUiLanguageChinese();
+        const bool isUrl = texts[0].rfind("http://", 0) == 0 || texts[0].rfind("https://", 0) == 0;
+        std::wstring toast = (zh ? L"二维码: " : L"QR: ") +
+            tools3000::core::WinUtils::utf8ToWstring(texts[0]);
+        toast += zh ? L"    Alt+C 复制" : L"    Alt+C copy";
+        if (isUrl) toast += zh ? L"  Alt+O 打开" : L"  Alt+O open";
+        if (texts.size() > 1) toast += zh ? L"  Alt+Right 下一条" : L"  Alt+Right next";
+        m_state->loupeToastMessage = std::move(toast);
+        m_state->loupeToastUntil = GetTickCount() + 8000;
+        m_renderer->invalidate();
+        return 0;
+    }
+
     if (!this || !m_state || !m_renderer) {
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }

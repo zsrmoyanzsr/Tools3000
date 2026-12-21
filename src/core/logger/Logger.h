@@ -58,7 +58,7 @@ class TOOLS3000CORE_API Logger {
 public:
     /// 全局初始默认日志级别单一事实源 (SSOT)
     /// TODO(pre-release): 缺陷排查收敛后正式发版前，切回 "info"
-    static constexpr const char* kDefaultLogLevel = "trace";
+    static constexpr const char* kDefaultLogLevel = "info";
 
     /// 初始化日志系统（应在 main 入口处调用一次）
     static void initialize(const LoggerConfig& config);

@@ -550,9 +550,14 @@ if (-not $searchService) {
 }
 $searchWindow = [IntPtr]::Zero
 for ($i = 0; $i -lt 20; $i++) {
-    $searchWindow = [LifecycleHarness]::FindByClassForProcess(
-        "Tools3000_SearchWindow", [uint32]$proc.Id)
-    if ($searchWindow -ne [IntPtr]::Zero -and [LifecycleHarness]::IsWindowVisible($searchWindow)) { break }
+    foreach ($className in @("Tools3000_NativeCommand", "Tools3000_SearchWindow")) {
+        $candidate = [LifecycleHarness]::FindByClassForProcess($className, [uint32]$proc.Id)
+        if ($candidate -ne [IntPtr]::Zero -and [LifecycleHarness]::IsWindowVisible($candidate)) {
+            $searchWindow = $candidate
+            break
+        }
+    }
+    if ($searchWindow -ne [IntPtr]::Zero) { break }
     Start-Sleep -Milliseconds 100
 }
 if ($searchWindow -eq [IntPtr]::Zero -or -not [LifecycleHarness]::IsWindowVisible($searchWindow)) {

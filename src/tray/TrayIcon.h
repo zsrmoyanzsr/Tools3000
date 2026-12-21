@@ -67,6 +67,12 @@ public:
     /// 销毁托盘图标
     void destroy();
 
+    /// 按 /general/hideTrayIcon 显示或隐藏托盘图标。隐藏时不登记通知区图标。
+    void applyConfiguredVisibility();
+
+    /// 当前配置是否要求隐藏托盘图标（默认 false，保持显示）
+    static bool isHiddenByConfig();
+
     /// 显示气泡通知
     void showNotification(const std::wstring& title, const std::wstring& message,
                           DWORD iconType = NIIF_INFO, UINT timeoutMs = 3000);
@@ -120,6 +126,10 @@ public:
     bool isCursorOnTrayIcon() const;
 
     static constexpr UINT TIMER_ID_TRAY_RETRY = 2001;
+    static constexpr UINT TIMER_ID_TRAY_OVERFLOW = 2002;
+
+    /// 把本程序的托盘图标收进通知区溢出（^），不要固定露在任务栏上。
+    void tuckIntoOverflow();
     static constexpr UINT WM_TRAYICON = WM_USER + 100;
 
 private:
@@ -130,6 +140,7 @@ private:
 
     void applyResolvedIconAndTooltipLocked();
     void releaseBadgedIconLocked();
+    void hideIconLocked();
 
     mutable std::recursive_mutex m_mutex;
     NOTIFYICONDATAW m_nid{};
@@ -141,6 +152,7 @@ private:
     uint64_t m_gesturePauseSubId = 0;
     uint64_t m_themeChangedSubId = 0;
     uint64_t m_updateStatusSubId = 0;
+    size_t m_configChangeId = 0;
     std::atomic<bool> m_created{false};
     std::atomic<bool> m_gesturePaused{false};
     bool m_updateAvailable = false;

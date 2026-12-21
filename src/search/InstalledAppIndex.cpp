@@ -12,10 +12,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cctype>
 #include <cwctype>
 #include <filesystem>
+#include <thread>
 #include <unordered_set>
 
 namespace tools3000::search {
@@ -125,24 +127,16 @@ std::vector<std::string> splitLowerTokens(std::string_view text) {
     return tokens;
 }
 
-bool shouldSkipAppNameLower(std::string_view lowerName) noexcept {
-    if (lowerName.empty()) return true;
-    static constexpr std::array<std::string_view, 21> kNoiseTerms = {
-        "uninstall", "uninst", "卸载", "help", "帮助", "readme", "说明",
-        "manual", "license", "website", "homepage", "documentation",
-        "release notes", "changelog", "repair", "modify", "updater",
-        "crashpad", "crashreporter", "vc_redist", "elevate"
-    };
-    for (const auto term : kNoiseTerms) {
-        if (lowerName.find(term) != std::string_view::npos) {
-            return true;
-        }
+bool queryContainsAnyLower(std::string_view queryLower, std::initializer_list<std::string_view> terms) noexcept {
+    for (const auto term : terms) {
+        if (term.empty()) continue;
+        if (queryLower.find(term) != std::string_view::npos) return true;
     }
     return false;
 }
 
 bool shouldSkipPortableExeLower(std::string_view lowerStem) noexcept {
-    if (shouldSkipAppNameLower(lowerStem)) return true;
+    if (InstalledAppIndex::isHardNoiseAppNameLower(lowerStem)) return true;
     static constexpr std::array<std::string_view, 7> kPrefixes = {
         "unins", "setup", "install", "update", "crash", "helper", "service"
     };
@@ -166,7 +160,63 @@ bool isGenericWrapperExeLower(std::string_view exeStemLower) noexcept {
     for (const auto w : kWrappers) {
         if (exeStemLower == w) return true;
     }
-    return exeStemLower.starts_with("unins");
+    return exeStemLower.starts_with("unins") ||
+           exeStemLower.ends_with("_update") ||
+           exeStemLower.ends_with("updater");
+}
+
+bool isUninstallLikeAppNameLower(std::string_view lowerName) noexcept {
+    if (lowerName.empty()) return false;
+    static constexpr std::array<std::string_view, 3> kUninstallPrefixes = {
+        "uninstall", "uninst", "卸载"
+    };
+    for (const auto prefix : kUninstallPrefixes) {
+        if (lowerName.starts_with(prefix)) return true;
+    }
+    if (lowerName.ends_with("卸载")) return true;
+    if (lowerName.ends_with(" uninstall") || lowerName.ends_with(" uninstaller")) return true;
+    return false;
+}
+
+std::string_view trimAsciiLeft(std::string_view text) noexcept {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+        text.remove_prefix(1);
+    }
+    return text;
+}
+
+bool queryRequestsUninstallLower(std::string_view queryLower) noexcept {
+    const std::string_view trimmed = trimAsciiLeft(queryLower);
+    return trimmed.starts_with("卸载") ||
+           trimmed.starts_with("uninstall") ||
+           trimmed.starts_with("uninst");
+}
+
+bool isInstallJunkAppNameLower(std::string_view lowerName) noexcept {
+    return lowerName.starts_with("install additional");
+}
+
+bool nameContainsNoiseTerm(std::string_view lowerName, std::string_view term) noexcept {
+    if (lowerName.empty() || term.empty()) return false;
+    if (lowerName == term) return true;
+    const bool termHasNonAscii = std::any_of(term.begin(), term.end(), [](unsigned char ch) {
+        return ch >= 0x80;
+    });
+    if (termHasNonAscii) {
+        return lowerName.find(term) != std::string_view::npos;
+    }
+    if (lowerName.starts_with(term) &&
+        (lowerName.size() == term.size() || lowerName[term.size()] == ' ' ||
+         lowerName[term.size()] == '-' || lowerName[term.size()] == '_')) {
+        return true;
+    }
+    if (lowerName.ends_with(term) && lowerName.size() > term.size()) {
+        const char prev = lowerName[lowerName.size() - term.size() - 1];
+        if (prev == ' ' || prev == '-' || prev == '_') return true;
+    }
+    const std::string padded = std::string(" ") + std::string(term) + " ";
+    const std::string hay = std::string(" ") + std::string(lowerName) + " ";
+    return hay.find(padded) != std::string::npos;
 }
 
 bool isGenericDirectoryStopWordLower(std::string_view dirLower) noexcept {
@@ -260,20 +310,31 @@ void pushUniqueAlias(InstalledAppEntry& entry, std::string_view rawAlias) {
     std::string cleaned = stripKnownAppExtensionLower(rawAlias);
     if (cleaned.size() < 2 || cleaned.size() > 64) return;
     if (cleaned == entry.stemLower || cleaned == entry.nameLower) return;
-    if (shouldSkipAppNameLower(cleaned)) return;
+    if (InstalledAppIndex::isHardNoiseAppNameLower(cleaned)) return;
     for (const auto& existing : entry.aliasesLower) {
         if (existing == cleaned) return;
     }
     entry.aliasesLower.push_back(std::move(cleaned));
+    entry.aliasesCompact.push_back(compactAlphaNumLower(entry.aliasesLower.back()));
+}
+
+void refreshCompactCaches(InstalledAppEntry& entry) {
+    entry.stemCompact = compactAlphaNumLower(entry.stemLower);
+    entry.aliasesCompact.resize(entry.aliasesLower.size());
+    for (size_t i = 0; i < entry.aliasesLower.size(); ++i) {
+        entry.aliasesCompact[i] = compactAlphaNumLower(entry.aliasesLower[i]);
+    }
 }
 
 void extractTargetPathAliases(std::string_view targetUtf8, std::vector<std::string>& outAliases) {
     if (targetUtf8.empty()) return;
     const std::filesystem::path targetPath = tools3000::core::WinUtils::utf8ToPath(std::string(targetUtf8));
     const std::string exeStem = toLowerAsciiAndUtf8(tools3000::core::WinUtils::pathToUtf8(targetPath.stem()));
-    if (!exeStem.empty() && !isGenericWrapperExeLower(exeStem)) {
-        outAliases.push_back(exeStem);
+    if (exeStem.empty() || isGenericWrapperExeLower(exeStem)) {
+        // 更新器 / cmd / python 这类共用包装器不能当搜索别名，否则微信输入法会被收成 wetype_update
+        return;
     }
+    outAliases.push_back(exeStem);
 
     // 提取有意义的安装目录名（如 "Microsoft VS Code"）；若父目录为 bin/Application/版本号则向上追溯一层
     std::filesystem::path curDir = targetPath.parent_path();
@@ -362,14 +423,37 @@ struct CuratedAliasRule {
     std::array<std::string_view, 4> addAliases;
 };
 
+bool isAsciiPunctuationByte(unsigned char ch) noexcept {
+    if (ch >= 0x80) return false;
+    const bool digit = ch >= '0' && ch <= '9';
+    const bool alpha = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+    const bool space = ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v';
+    return !digit && !alpha && !space;
+}
+
+/// 命中两侧紧贴 ASCII 标点时，针串属于另一个带标点的应用名。
+bool containsNeedleOutsideAsciiPunct(std::string_view hay, std::string_view needle) noexcept {
+    if (needle.empty() || hay.size() < needle.size()) return false;
+    for (size_t pos = 0; (pos = hay.find(needle, pos)) != std::string_view::npos; ++pos) {
+        const bool leftGlued = pos > 0 &&
+            isAsciiPunctuationByte(static_cast<unsigned char>(hay[pos - 1]));
+        const size_t end = pos + needle.size();
+        const bool rightGlued = end < hay.size() &&
+            isAsciiPunctuationByte(static_cast<unsigned char>(hay[end]));
+        if (!leftGlued && !rightGlued) return true;
+    }
+    return false;
+}
+
 /// 极精简跨语种/行业习惯简称映射：仅当目标应用真实存在于本机时附加，绝不凭空生成虚拟条目
 void appendCuratedAliasesInternal(InstalledAppEntry& entry) {
-    static constexpr std::array<CuratedAliasRule, 32> kRules = {{
+    static constexpr std::array<CuratedAliasRule, 33> kRules = {{
         {{"visual studio code", "microsoft vs code", "code"}, {"vscode", "vs code", "code"}},
         {{"microsoft edge", "msedge"}, {"edge", "msedge"}},
         {{"google chrome", "chrome"}, {"chrome"}},
         {{"windows terminal", "windowsterminal", "wt"}, {"wt", "terminal", "终端"}},
         {{"pwsh"}, {"powershell"}},
+        {{"微信输入法", "wetype"}, {"wetype", "wechat input", "weixin input", "微信输入法"}},
         {{"微信", "wechat", "weixin"}, {"wechat", "weixin", "wx", "微信"}},
         {{"企业微信", "wxwork", "wecom"}, {"wecom", "wxwork", "qywx"}},
         {{"钉钉", "dingtalk"}, {"dingtalk", "dd", "钉钉"}},
@@ -402,16 +486,19 @@ void appendCuratedAliasesInternal(InstalledAppEntry& entry) {
     auto entryHasToken = [&](std::string_view needle) -> bool {
         if (needle.empty()) return false;
         if (entry.stemLower == needle) return true;
-        // 短词（<= 4 字节，如 "code"/"wt"）要求精确命中 stem 或 alias，避免误匹配无关软件
-        if (needle.size() <= 4) {
+        const bool needleHasNonAscii = std::any_of(needle.begin(), needle.end(), [](unsigned char ch) {
+            return ch >= 0x80;
+        });
+        // 短词和中文名要求精确命中，避免「微信」误贴到「微信输入法」、「企业微信」
+        if (needle.size() <= 4 || needleHasNonAscii) {
             for (const auto& a : entry.aliasesLower) {
                 if (a == needle) return true;
             }
             return false;
         }
-        if (entry.stemLower.find(needle) != std::string::npos) return true;
+        if (containsNeedleOutsideAsciiPunct(entry.stemLower, needle)) return true;
         for (const auto& a : entry.aliasesLower) {
-            if (a == needle || a.find(needle) != std::string::npos) return true;
+            if (a == needle || containsNeedleOutsideAsciiPunct(a, needle)) return true;
         }
         return false;
     };
@@ -445,6 +532,7 @@ void mergeAliasesIntoEntry(
         pushUniqueAlias(existing, a);
     }
     appendCuratedAliasesInternal(existing);
+    refreshCompactCaches(existing);
 }
 
 void addOrMergeEntry(
@@ -464,8 +552,12 @@ void addOrMergeEntry(
     if (pathLower.empty()) {
         return;
     }
+    // .url 网页文档链接不进应用索引（StartMenu/AppsFolder 各源统一在此拦截）
+    if (pathLower.size() >= 4 && pathLower.compare(pathLower.size() - 4, 4, ".url") == 0) {
+        return;
+    }
     std::string stemLower = stripKnownAppExtensionLower(displayName);
-    if (stemLower.empty() || shouldSkipAppNameLower(stemLower)) {
+    if (stemLower.empty() || InstalledAppIndex::isHardNoiseAppNameLower(stemLower)) {
         return;
     }
 
@@ -480,29 +572,52 @@ void addOrMergeEntry(
         return;
     }
 
-    // 2. 若目标可执行文件非通用包装器且已存在同名/同目标应用：跨源（StartMenu / AppsFolder / AppPaths）无损归并元数据
+    // 2. 目标 exe 归并只用于跨源同应用（开始菜单「Visual Studio Code」对 App Paths「Code.exe」）。
+    //    同一来源里多个快捷方式共用 exe 但名称不同，是不同启动项：微信输入法 / AI 录音笔、
+    //    Cursor / Grok Build、LibreOffice / 故障排查模式，都不能并成一条。
+    std::string targetExeStem;
     bool targetUsableForMerge = false;
     if (!targetLower.empty()) {
-        const std::string targetExeStem = toLowerAsciiAndUtf8(
+        targetExeStem = toLowerAsciiAndUtf8(
             tools3000::core::WinUtils::pathToUtf8(
                 tools3000::core::WinUtils::utf8ToPath(targetPathUtf8).stem()));
         targetUsableForMerge = !isGenericWrapperExeLower(targetExeStem);
     }
 
+    auto rememberPrimaryTarget = [&](size_t idx) {
+        if (!targetUsableForMerge || targetLower.empty()) return;
+        auto it = seenTargets.find(targetLower);
+        if (it == seenTargets.end()) {
+            seenTargets.emplace(targetLower, idx);
+            return;
+        }
+        const bool currentIsExeName = out[it->second].stemLower == targetExeStem;
+        const bool incomingIsExeName = out[idx].stemLower == targetExeStem;
+        if (!currentIsExeName && incomingIsExeName) {
+            it->second = idx;
+        }
+    };
+
     if (targetUsableForMerge && source != "portable") {
         if (auto it = seenTargets.find(targetLower); it != seenTargets.end()) {
-            extraAliases.push_back(stemLower);
-            mergeAliasesIntoEntry(out[it->second], targetLower, extraAliases);
-            return;
+            auto& existing = out[it->second];
+            const bool sameStem = existing.stemLower == stemLower;
+            const bool crossSource = existing.source != source;
+            const bool exeNameBridge =
+                stemLower == targetExeStem || existing.stemLower == targetExeStem;
+            if (sameStem || (crossSource && exeNameBridge)) {
+                extraAliases.push_back(stemLower);
+                mergeAliasesIntoEntry(existing, targetLower, extraAliases);
+                rememberPrimaryTarget(it->second);
+                return;
+            }
         }
     }
 
     if (source != "portable") {
         if (auto it = seenStems.find(stemLower); it != seenStems.end()) {
             mergeAliasesIntoEntry(out[it->second], targetLower, extraAliases);
-            if (targetUsableForMerge) {
-                seenTargets.try_emplace(targetLower, it->second);
-            }
+            rememberPrimaryTarget(it->second);
             return;
         }
     }
@@ -521,10 +636,8 @@ void addOrMergeEntry(
     const size_t idx = out.size();
     seenPaths.emplace(entry.pathLower, idx);
     seenStems.try_emplace(entry.stemLower, idx);
-    if (targetUsableForMerge && !entry.targetPathLower.empty()) {
-        seenTargets.try_emplace(entry.targetPathLower, idx);
-    }
     out.push_back(std::move(entry));
+    rememberPrimaryTarget(idx);
 }
 
 struct ShortcutInspector {
@@ -634,7 +747,7 @@ void scanDirectoryRecursive(
             entry.path().extension().wstring());
         const bool allowed = portableMode
             ? (extLower == L".exe" || extLower == L".lnk")
-            : (extLower == L".lnk" || extLower == L".appref-ms" || extLower == L".url");
+            : (extLower == L".lnk" || extLower == L".appref-ms");
         if (!allowed) {
             continue;
         }
@@ -751,14 +864,22 @@ struct ScoredApp {
 
 int scoreAliasMatch(
     std::string_view aliasLower,
+    std::string_view aliasCompact,
     const std::string& fullLower,
     const std::string& fullCompact,
     bool& outExactAlias) {
     outExactAlias = false;
-    const std::string aliasCompact = compactAlphaNumLower(aliasLower);
-    if (aliasLower == fullLower || (!fullCompact.empty() && aliasCompact == fullCompact)) {
+    if (aliasLower == fullLower) {
         outExactAlias = (fullCompact.size() >= 2);
         return 925;
+    }
+    if (!fullCompact.empty() && aliasCompact == fullCompact) {
+        if (text_match::sameStrippedNonAlphaNumSignature(aliasLower, fullLower)) {
+            outExactAlias = (fullCompact.size() >= 2);
+            return 925;
+        }
+        outExactAlias = false;
+        return 900;
     }
     const auto aliasWords = text_match::extractBoundaryWordsLower(aliasLower);
     if (!fullCompact.empty() && text_match::isPureAscii(fullCompact)) {
@@ -783,11 +904,20 @@ int scoreAliasMatch(
     return 0;
 }
 
+bool utf8HasNonAscii(std::string_view text) noexcept {
+    for (unsigned char ch : text) {
+        if (ch >= 0x80) return true;
+    }
+    return false;
+}
+
 ScoredApp evaluateAppEntry(
     const InstalledAppEntry& entry,
     const std::string& fullLower,
     const std::string& fullCompact,
-    const std::vector<std::string>& tokens) {
+    const std::vector<std::string>& tokens,
+    const std::vector<std::string>& tokenCompacts,
+    bool pinyinEnabled) {
     ScoredApp best{};
     best.entry = &entry;
 
@@ -798,17 +928,31 @@ ScoredApp evaluateAppEntry(
         }
     };
 
-    const std::string stemCompact = compactAlphaNumLower(entry.stemLower);
+    const std::string_view stemCompact = entry.stemCompact.empty()
+        ? std::string_view{}
+        : std::string_view(entry.stemCompact);
+    const std::string stemCompactFallback = entry.stemCompact.empty()
+        ? compactAlphaNumLower(entry.stemLower)
+        : std::string{};
+    const std::string_view stemKey = stemCompact.empty() ? std::string_view(stemCompactFallback) : stemCompact;
 
     // 1. 主名称直接匹配（精确 / 首字母缩写 / 有序词边界前缀 DP / 前缀 / 子串）
-    if (entry.stemLower == fullLower || entry.nameLower == fullLower ||
-        (!fullCompact.empty() && stemCompact == fullCompact)) {
+    if (entry.stemLower == fullLower || entry.nameLower == fullLower) {
         consider(980, true);
-    } else if (!entry.acronymLower.empty() && entry.acronymLower == fullLower) {
-        consider(940, true);
+    } else if (!fullCompact.empty() && stemKey == fullCompact) {
+        if (text_match::sameStrippedNonAlphaNumSignature(fullLower, entry.stemLower)) {
+            consider(980, true);
+        } else {
+            consider(900, false);
+        }
+    } else if (pinyinEnabled || !utf8HasNonAscii(entry.nameLower)) {
+        if (!entry.acronymLower.empty() && entry.acronymLower == fullLower) {
+            consider(940, true);
+        }
     }
 
-    if (!fullCompact.empty() && text_match::isPureAscii(fullCompact)) {
+    if ((pinyinEnabled || !utf8HasNonAscii(entry.nameLower)) &&
+        !fullCompact.empty() && text_match::isPureAscii(fullCompact)) {
         const auto wb = text_match::matchWordBoundaryPrefix(entry.nameWordsLower, fullCompact);
         if (wb.matched) {
             const int wbScore = text_match::scoreWordBoundaryMatch(wb);
@@ -819,26 +963,34 @@ ScoredApp evaluateAppEntry(
     }
 
     if (entry.stemLower.starts_with(fullLower) ||
-        (!fullCompact.empty() && stemCompact.starts_with(fullCompact))) {
+        (!fullCompact.empty() && stemKey.starts_with(fullCompact))) {
         consider(850, false);
     }
-    if (!entry.acronymLower.empty() && entry.acronymLower.starts_with(fullLower)) {
+    if ((pinyinEnabled || !utf8HasNonAscii(entry.nameLower)) &&
+        !entry.acronymLower.empty() && entry.acronymLower.starts_with(fullLower)) {
         consider(810, false);
     }
-    if (entry.stemLower.find(fullLower) != std::string::npos ||
-        (!fullCompact.empty() && stemCompact.find(fullCompact) != std::string::npos)) {
+    // 两字及更短的查询只认前缀/缩写，避免 "bc" 命中 ODBC、JDBC 这类夹在中间的字母
+    if (fullLower.size() >= 3 &&
+        (entry.stemLower.find(fullLower) != std::string::npos ||
+         (!fullCompact.empty() && stemKey.find(fullCompact) != std::string_view::npos))) {
         consider(720, false);
     }
-    if (fullLower.size() >= 2 &&
+    if ((pinyinEnabled || !utf8HasNonAscii(entry.nameLower)) &&
+        fullLower.size() >= 2 &&
         !entry.acronymLower.empty() &&
         entry.acronymLower.find(fullLower) != std::string::npos) {
         consider(670, false);
     }
 
     // 2. 多源附加别名匹配（目标 exe / 父目录 / AUMID / System.Keywords / ProductName / 跨语种简称）
-    for (const auto& alias : entry.aliasesLower) {
+    for (size_t aliasIndex = 0; aliasIndex < entry.aliasesLower.size(); ++aliasIndex) {
+        const auto& alias = entry.aliasesLower[aliasIndex];
+        const std::string_view aliasCompact = aliasIndex < entry.aliasesCompact.size()
+            ? std::string_view(entry.aliasesCompact[aliasIndex])
+            : std::string_view{};
         bool aliasExact = false;
-        const int aliasScore = scoreAliasMatch(alias, fullLower, fullCompact, aliasExact);
+        const int aliasScore = scoreAliasMatch(alias, aliasCompact, fullLower, fullCompact, aliasExact);
         if (aliasScore > 0) {
             consider(aliasScore, aliasExact);
         }
@@ -848,11 +1000,14 @@ ScoredApp evaluateAppEntry(
     if (tokens.size() > 1) {
         bool allMatched = true;
         int tokenScore = 690;
-        for (const auto& tok : tokens) {
-            const std::string tokCompact = compactAlphaNumLower(tok);
+        for (size_t tokIndex = 0; tokIndex < tokens.size(); ++tokIndex) {
+            const auto& tok = tokens[tokIndex];
+            const std::string_view tokCompact = tokIndex < tokenCompacts.size()
+                ? std::string_view(tokenCompacts[tokIndex])
+                : std::string_view{};
             int tokBest = 0;
             if (entry.stemLower.find(tok) != std::string::npos ||
-                (!tokCompact.empty() && stemCompact.find(tokCompact) != std::string::npos)) {
+                (!tokCompact.empty() && stemKey.find(tokCompact) != std::string_view::npos)) {
                 tokBest = 45;
             } else if (!entry.acronymLower.empty() && entry.acronymLower.find(tok) != std::string::npos) {
                 tokBest = 35;
@@ -860,13 +1015,16 @@ ScoredApp evaluateAppEntry(
                        text_match::matchWordBoundaryPrefix(entry.nameWordsLower, tokCompact).matched) {
                 tokBest = 40;
             } else {
-                for (const auto& alias : entry.aliasesLower) {
+                for (size_t aliasIndex = 0; aliasIndex < entry.aliasesLower.size(); ++aliasIndex) {
+                    const auto& alias = entry.aliasesLower[aliasIndex];
                     if (alias.find(tok) != std::string::npos) {
                         tokBest = 35;
                         break;
                     }
-                    const std::string ac = compactAlphaNumLower(alias);
-                    if (!tokCompact.empty() && ac.find(tokCompact) != std::string::npos) {
+                    const std::string_view ac = aliasIndex < entry.aliasesCompact.size()
+                        ? std::string_view(entry.aliasesCompact[aliasIndex])
+                        : std::string_view{};
+                    if (!tokCompact.empty() && ac.find(tokCompact) != std::string_view::npos) {
                         tokBest = 30;
                         break;
                     }
@@ -884,7 +1042,7 @@ ScoredApp evaluateAppEntry(
     }
 
     if (best.score > 0) {
-        if (entry.source == "start_menu") {
+        if (entry.source == "start_menu" || entry.source == "desktop") {
             best.score += 20;
         } else if (entry.source == "apps_folder") {
             best.score += 15;
@@ -979,7 +1137,8 @@ InstalledAppIndex& InstalledAppIndex::instance() {
 AppQueryParseResult InstalledAppIndex::parseAppQuery(std::string_view rawQuery) {
     AppQueryParseResult result{};
     const std::string trimmed = trimAsciiCopy(rawQuery);
-    const size_t prefixLen = text_match::matchColonPrefixLength(trimmed, "app");
+    size_t prefixLen = text_match::matchColonPrefixLength(trimmed, "flow");
+    if (prefixLen == 0) prefixLen = text_match::matchColonPrefixLength(trimmed, "app");
     if (prefixLen > 0) {
         result.isExplicitAppQuery = true;
         result.cleanQuery = trimAsciiCopy(std::string_view(trimmed).substr(prefixLen));
@@ -987,6 +1146,32 @@ AppQueryParseResult InstalledAppIndex::parseAppQuery(std::string_view rawQuery) 
     }
     result.cleanQuery = trimmed;
     return result;
+}
+
+bool InstalledAppIndex::looksLikeFlowLauncherQuery(std::string_view rawQuery) noexcept {
+    while (!rawQuery.empty() && (rawQuery.front() == ' ' || rawQuery.front() == '\t')) rawQuery.remove_prefix(1);
+    while (!rawQuery.empty() && (rawQuery.back() == ' ' || rawQuery.back() == '\t')) rawQuery.remove_suffix(1);
+    if (rawQuery.size() < 2 || rawQuery.size() > 64) return false;
+    if (rawQuery.find('\\') != std::string_view::npos ||
+        rawQuery.find('/') != std::string_view::npos ||
+        rawQuery.find(':') != std::string_view::npos ||
+        rawQuery.find('*') != std::string_view::npos ||
+        rawQuery.find('?') != std::string_view::npos) {
+        return false;
+    }
+    const size_t dot = rawQuery.rfind('.');
+    if (dot != std::string_view::npos && dot > 0 && rawQuery.size() - dot >= 2 && rawQuery.size() - dot <= 6) {
+        bool extension = true;
+        for (size_t i = dot + 1; i < rawQuery.size(); ++i) {
+            const unsigned char ch = static_cast<unsigned char>(rawQuery[i]);
+            if ((ch < '0' || ch > '9') && (ch < 'A' || ch > 'Z') && (ch < 'a' || ch > 'z')) {
+                extension = false;
+                break;
+            }
+        }
+        if (extension) return false;
+    }
+    return true;
 }
 
 std::string InstalledAppIndex::buildInitialsAcronym(std::string_view utf8Name) {
@@ -1017,7 +1202,53 @@ InstalledAppEntry InstalledAppIndex::buildEntryForMatching(
         pushUniqueAlias(entry, a);
     }
     appendCuratedAliasesInternal(entry);
+    refreshCompactCaches(entry);
     return entry;
+}
+
+bool InstalledAppIndex::isHardNoiseAppNameLower(std::string_view lowerName) noexcept {
+    if (lowerName.empty()) return true;
+    static constexpr std::array<std::string_view, 3> kHardNoise = {
+        "crashpad", "crashreporter", "vc_redist"
+    };
+    for (const auto term : kHardNoise) {
+        if (lowerName.find(term) != std::string_view::npos) return true;
+    }
+    return false;
+}
+
+bool InstalledAppIndex::queryRequestsUninstall(std::string_view queryLower) noexcept {
+    return queryRequestsUninstallLower(queryLower);
+}
+
+bool InstalledAppIndex::shouldHideAppFromLauncher(
+    std::string_view lowerName, std::string_view queryLower) noexcept {
+    if (lowerName.empty() || isHardNoiseAppNameLower(lowerName)) return true;
+    if (isUninstallLikeAppNameLower(lowerName) && !queryRequestsUninstallLower(queryLower)) {
+        return true;
+    }
+    if (isInstallJunkAppNameLower(lowerName) &&
+        queryLower.find("install") == std::string_view::npos) {
+        return true;
+    }
+    static constexpr std::array<std::string_view, 39> kContextNoise = {
+        "help", "帮助", "readme", "说明", "manual", "manuals", "repair", "modify", "updater",
+        "elevate", "license", "documentation", "changelog", "odbc", "jdbc",
+        "website", "websites", "homepage", "home page", "release notes",
+        "user guide", "user's guide", "user’s guide",
+        "faq", "faqs", "tutorial", "tutorials", "troubleshooting",
+        "故障排查", "故障排除", "网站", "官网", "使用说明", "用户手册", "用户指南",
+        "发行说明", "常见问题", "support center", "installation notes"
+    };
+    for (const auto term : kContextNoise) {
+        if (!nameContainsNoiseTerm(lowerName, term)) continue;
+        if (queryLower.empty() || !queryContainsAnyLower(queryLower, {term})) return true;
+    }
+    if (nameContainsNoiseTerm(lowerName, "module docs") &&
+        (queryLower.empty() || !queryContainsAnyLower(queryLower, {"module docs", "docs"}))) {
+        return true;
+    }
+    return false;
 }
 
 InstalledAppIndex::~InstalledAppIndex() {
@@ -1212,6 +1443,21 @@ void InstalledAppIndex::scanKnownStartMenuFolders(
             scanDirectoryRecursive(
                 dirPath, 0, kMaxStartMenuScanDepth, false,
                 "start_menu", &inspector, out, seenPaths, seenStems, seenTargets);
+        }
+    }
+
+    const KNOWNFOLDERID desktopFolders[] = {
+        FOLDERID_Desktop,
+        FOLDERID_PublicDesktop
+    };
+    for (const auto& folderId : desktopFolders) {
+        PWSTR rawPath = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(folderId, 0, nullptr, &rawPath)) && rawPath) {
+            const std::filesystem::path dirPath(rawPath);
+            CoTaskMemFree(rawPath);
+            scanDirectoryRecursive(
+                dirPath, 0, 1, false,
+                "desktop", &inspector, out, seenPaths, seenStems, seenTargets);
         }
     }
 }
@@ -1421,7 +1667,8 @@ nlohmann::json InstalledAppIndex::searchEntriesToJson(
     const std::vector<InstalledAppEntry>& entries,
     std::string_view query,
     size_t limit,
-    bool allowEmptyQuery) {
+    bool allowEmptyQuery,
+    bool pinyinEnabled) {
     nlohmann::json out = nlohmann::json::array();
     const std::string trimmed = trimAsciiCopy(query);
     if (trimmed.empty() && !allowEmptyQuery) {
@@ -1433,13 +1680,18 @@ nlohmann::json InstalledAppIndex::searchEntriesToJson(
         std::vector<const InstalledAppEntry*> sorted;
         sorted.reserve(entries.size());
         for (const auto& entry : entries) {
+            if (shouldHideAppFromLauncher(entry.stemLower, "") ||
+                shouldHideAppFromLauncher(entry.nameLower, "")) {
+                continue;
+            }
             sorted.push_back(&entry);
         }
         auto sourceOrder = [](const std::string& src) noexcept -> int {
             if (src == "start_menu") return 0;
-            if (src == "apps_folder") return 1;
-            if (src == "app_paths") return 2;
-            return 3;
+            if (src == "desktop") return 1;
+            if (src == "apps_folder") return 2;
+            if (src == "app_paths") return 3;
+            return 4;
         };
         std::sort(sorted.begin(), sorted.end(), [&](const InstalledAppEntry* a, const InstalledAppEntry* b) {
             const int oa = sourceOrder(a->source);
@@ -1472,11 +1724,18 @@ nlohmann::json InstalledAppIndex::searchEntriesToJson(
     const std::string fullLower = toLowerAsciiAndUtf8(trimmed);
     const std::string fullCompact = compactAlphaNumLower(fullLower);
     const auto tokens = splitLowerTokens(trimmed);
+    std::vector<std::string> tokenCompacts;
+    tokenCompacts.reserve(tokens.size());
+    for (const auto& tok : tokens) tokenCompacts.push_back(compactAlphaNumLower(tok));
 
     std::vector<ScoredApp> matches;
     matches.reserve(32);
     for (const auto& entry : entries) {
-        ScoredApp evaluated = evaluateAppEntry(entry, fullLower, fullCompact, tokens);
+        if (shouldHideAppFromLauncher(entry.stemLower, fullLower) ||
+            shouldHideAppFromLauncher(entry.nameLower, fullLower)) {
+            continue;
+        }
+        ScoredApp evaluated = evaluateAppEntry(entry, fullLower, fullCompact, tokens, tokenCompacts, pinyinEnabled);
         if (evaluated.score > 0) {
             matches.push_back(evaluated);
         }
@@ -1515,7 +1774,8 @@ nlohmann::json InstalledAppIndex::searchEntriesToJson(
 nlohmann::json InstalledAppIndex::searchLocalApps(
     std::string_view query,
     size_t limit,
-    bool allowEmptyQuery) {
+    bool allowEmptyQuery,
+    bool pinyinEnabled) {
     const std::string trimmed = trimAsciiCopy(query);
     if (trimmed.empty() && !allowEmptyQuery) {
         return nlohmann::json::array();
@@ -1523,7 +1783,42 @@ nlohmann::json InstalledAppIndex::searchLocalApps(
 
     std::unique_lock<std::mutex> lock(m_mutex);
     ensureFreshLocked(lock);
-    return searchEntriesToJson(m_entries, query, limit, allowEmptyQuery);
+    return searchEntriesToJson(m_entries, query, limit, allowEmptyQuery, pinyinEnabled);
+}
+
+nlohmann::json InstalledAppIndex::appsForNormalizedKeys(const std::vector<std::string>& keys) {
+    nlohmann::json out = nlohmann::json::array();
+    if (keys.empty()) return out;
+    std::unique_lock<std::mutex> lock(m_mutex);
+    ensureFreshLocked(lock);
+    std::unordered_map<std::string, const InstalledAppEntry*> byPath;
+    byPath.reserve(m_entries.size());
+    for (const auto& entry : m_entries) {
+        byPath.emplace(LauncherFrecencyStore::normalizeKey(entry.path), &entry);
+    }
+    for (const auto& key : keys) {
+        const auto found = byPath.find(key);
+        if (found == byPath.end()) continue;
+        const auto* entry = found->second;
+        if (shouldHideAppFromLauncher(entry->stemLower, "") ||
+            shouldHideAppFromLauncher(entry->nameLower, "")) {
+            continue;
+        }
+        out.push_back({
+            {"name", entry->name},
+            {"path", entry->path},
+            {"isDirectory", false},
+            {"size", 0},
+            {"lastWriteTime", 0},
+            {"resultType", "app"},
+            {"appSource", entry->source},
+            {"exactAliasMatch", false},
+            {"launcherScore", 500},
+            {"matchRank", 500},
+            {"dedupStem", entry->stemLower}
+        });
+    }
+    return out;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1576,34 +1871,87 @@ std::filesystem::path LauncherFrecencyStore::resolveStoragePathLocked() const {
     return tools3000::core::WinUtils::getAppDataDirectory() / L"launcher_frecency.json";
 }
 
-void LauncherFrecencyStore::ensureLoadedLocked() {
-    if (m_loaded) return;
-    m_loaded = true;
-    const auto filePath = resolveStoragePathLocked();
+bool readSourceFileTime(const std::filesystem::path& filePath, FILETIME& out) noexcept {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(filePath.c_str(), GetFileExInfoStandard, &data)) {
+        return false;
+    }
+    out = data.ftLastWriteTime;
+    return true;
+}
+
+bool fileTimesEqual(const FILETIME& a, const FILETIME& b) noexcept {
+    return a.dwLowDateTime == b.dwLowDateTime && a.dwHighDateTime == b.dwHighDateTime;
+}
+
+void mergeFrecencyRecord(FrecencyRecord& into, const FrecencyRecord& from) noexcept {
+    into.runCount = (std::max)(into.runCount, from.runCount);
+    if (from.lastRunEpochMs > into.lastRunEpochMs) {
+        into.lastRunEpochMs = from.lastRunEpochMs;
+    }
+}
+
+std::unordered_map<std::string, FrecencyRecord> loadFrecencyRecordsFromDisk(
+    const std::filesystem::path& filePath) {
+    std::unordered_map<std::string, FrecencyRecord> out;
     std::string raw;
     if (!readWholeFileUtf8Wide(filePath, raw)) {
-        return;
+        return out;
     }
     try {
         const auto parsed = nlohmann::json::parse(raw);
-        if (!parsed.is_object()) return;
+        if (!parsed.is_object()) return out;
         const auto& entries = parsed.contains("entries") && parsed["entries"].is_object()
             ? parsed["entries"]
             : parsed;
         for (const auto& [k, v] : entries.items()) {
             if (!v.is_object()) continue;
-            const std::string norm = normalizeKey(k);
+            const std::string norm = LauncherFrecencyStore::normalizeKey(k);
             if (norm.empty()) continue;
             FrecencyRecord rec;
             rec.runCount = v.value("runCount", 0u);
             rec.lastRunEpochMs = v.value("lastRunEpochMs", int64_t{0});
             if (rec.runCount > 0) {
-                m_records.emplace(norm, rec);
+                out.emplace(norm, rec);
             }
         }
-        pruneLocked();
     } catch (...) {
-        // 损坏文件静默忽略并将在下次写入时覆盖恢复
+    }
+    return out;
+}
+
+void LauncherFrecencyStore::maybeReloadFromDiskLocked() {
+    const auto filePath = resolveStoragePathLocked();
+    FILETIME ft{};
+    const bool haveFile = readSourceFileTime(filePath, ft);
+    if (m_loaded && m_haveSourceFileTime && haveFile && fileTimesEqual(ft, m_sourceFileTime)) {
+        return;
+    }
+    auto disk = loadFrecencyRecordsFromDisk(filePath);
+    if (!m_loaded) {
+        m_records = std::move(disk);
+    } else {
+        for (const auto& [key, rec] : disk) {
+            mergeFrecencyRecord(m_records[key], rec);
+        }
+    }
+    pruneLocked();
+    if (haveFile) {
+        m_sourceFileTime = ft;
+        m_haveSourceFileTime = true;
+    }
+    m_loaded = true;
+}
+
+void LauncherFrecencyStore::ensureLoadedLocked() {
+    maybeReloadFromDiskLocked();
+}
+
+void LauncherFrecencyStore::waitForPersistWorker(std::unique_lock<std::mutex>& lock) {
+    while (m_persistInFlight.load(std::memory_order_acquire)) {
+        lock.unlock();
+        Sleep(2);
+        lock.lock();
     }
 }
 
@@ -1630,19 +1978,55 @@ void LauncherFrecencyStore::pruneLocked() {
     }
 }
 
-bool LauncherFrecencyStore::persistLocked() const {
+bool LauncherFrecencyStore::persistMergedToDisk(
+    const std::unordered_map<std::string, FrecencyRecord>& snapshot) const {
+    HANDLE mergeMux = CreateMutexW(nullptr, FALSE, L"Local\\Tools3000LauncherFrecencyV1");
+    if (mergeMux) {
+        WaitForSingleObject(mergeMux, 30000);
+    }
+    const auto filePath = resolveStoragePathLocked();
+    std::unordered_map<std::string, FrecencyRecord> merged = snapshot;
+    for (const auto& [key, rec] : loadFrecencyRecordsFromDisk(filePath)) {
+        mergeFrecencyRecord(merged[key], rec);
+    }
     nlohmann::json root;
     root["version"] = 1;
     nlohmann::json entries = nlohmann::json::object();
-    for (const auto& [k, v] : m_records) {
+    for (const auto& [k, v] : merged) {
         entries[k] = {
             {"runCount", v.runCount},
             {"lastRunEpochMs", v.lastRunEpochMs}
         };
     }
     root["entries"] = std::move(entries);
-    const auto filePath = resolveStoragePathLocked();
-    return tools3000::common::atomicWriteFileWithFlush(filePath.wstring(), root.dump());
+    const bool ok = tools3000::common::atomicWriteFileWithFlush(filePath.wstring(), root.dump());
+    if (mergeMux) {
+        ReleaseMutex(mergeMux);
+        CloseHandle(mergeMux);
+    }
+    return ok;
+}
+
+bool LauncherFrecencyStore::persistLocked() const {
+    return persistMergedToDisk(m_records);
+}
+
+void LauncherFrecencyStore::schedulePersistLocked() {
+    if (m_persistInFlight.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    const auto snapshot = m_records;
+    const auto path = resolveStoragePathLocked();
+    std::thread([this, snapshot, path]() {
+        (void)persistMergedToDisk(snapshot);
+        std::lock_guard<std::mutex> lock(m_mutex);
+        FILETIME ft{};
+        if (readSourceFileTime(path, ft)) {
+            m_sourceFileTime = ft;
+            m_haveSourceFileTime = true;
+        }
+        m_persistInFlight.store(false, std::memory_order_release);
+    }).detach();
 }
 
 void LauncherFrecencyStore::recordRun(std::string_view rawKey, int64_t nowEpochMsOverride) {
@@ -1657,7 +2041,8 @@ void LauncherFrecencyStore::recordRun(std::string_view rawKey, int64_t nowEpochM
     }
     rec.lastRunEpochMs = now;
     pruneLocked();
-    m_dirty = !persistLocked();
+    m_dirty = true;
+    schedulePersistLocked();
 }
 
 FrecencyRecord LauncherFrecencyStore::lookup(std::string_view rawKey) {
@@ -1673,6 +2058,26 @@ double LauncherFrecencyStore::scoreFor(std::string_view rawKey, int64_t nowEpoch
     const auto rec = lookup(rawKey);
     const int64_t now = nowEpochMsOverride > 0 ? nowEpochMsOverride : currentEpochMs();
     return computeScore(rec, now);
+}
+
+std::vector<std::string> LauncherFrecencyStore::topKeys(size_t limit) {
+    if (limit == 0) return {};
+    std::lock_guard<std::mutex> lock(m_mutex);
+    ensureLoadedLocked();
+    std::vector<std::pair<std::string, double>> ranked;
+    ranked.reserve(m_records.size());
+    const int64_t now = currentEpochMs();
+    for (const auto& [key, rec] : m_records) {
+        ranked.emplace_back(key, computeScore(rec, now));
+    }
+    std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
+        return a.second > b.second;
+    });
+    if (ranked.size() > limit) ranked.resize(limit);
+    std::vector<std::string> out;
+    out.reserve(ranked.size());
+    for (const auto& item : ranked) out.push_back(item.first);
+    return out;
 }
 
 void LauncherFrecencyStore::applyToResults(nlohmann::json& resultsArray, int64_t nowEpochMsOverride) {
@@ -1703,22 +2108,30 @@ void LauncherFrecencyStore::applyToResults(nlohmann::json& resultsArray, int64_t
 }
 
 void LauncherFrecencyStore::flush() {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_dirty) {
-        if (persistLocked()) {
-            m_dirty = false;
+    std::unique_lock<std::mutex> lock(m_mutex);
+    waitForPersistWorker(lock);
+    if (!m_dirty) return;
+    if (persistLocked()) {
+        m_dirty = false;
+        FILETIME ft{};
+        const auto filePath = resolveStoragePathLocked();
+        if (readSourceFileTime(filePath, ft)) {
+            m_sourceFileTime = ft;
+            m_haveSourceFileTime = true;
         }
     }
 }
 
 void LauncherFrecencyStore::clearCache() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::unique_lock<std::mutex> lock(m_mutex);
+    waitForPersistWorker(lock);
     if (m_dirty) {
         (void)persistLocked();
         m_dirty = false;
     }
     m_records.clear();
     m_loaded = false;
+    m_haveSourceFileTime = false;
 }
 
 void LauncherFrecencyStore::setStoragePathForTesting(const std::filesystem::path& path) {
@@ -1730,11 +2143,13 @@ void LauncherFrecencyStore::setStoragePathForTesting(const std::filesystem::path
 }
 
 void LauncherFrecencyStore::resetForTesting() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::unique_lock<std::mutex> lock(m_mutex);
+    waitForPersistWorker(lock);
     m_records.clear();
     m_customStoragePath.clear();
     m_loaded = false;
     m_dirty = false;
+    m_haveSourceFileTime = false;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -31,6 +31,9 @@ static bool isEnglishLocale() {
     return !tools3000::core::NativeThemePalette::isUiLanguageChinese();
 }
 
+// 返回值：0 已在溢出区，1 刚从任务栏收进溢出区，2 系统还没写下这条记录。
+static int tuckCurrentExeTrayIcon();
+
 static HICON loadThemeAppropriateIcon(UINT* outIconId = nullptr, HWND hwnd = nullptr) {
     const std::string themePref = tools3000::core::ConfigManager::instance().get<std::string>("/general/trayIconTheme", "system");
     UINT iconId = 102;
@@ -282,6 +285,62 @@ void TrayIcon::ensureEventSubscriptions() {
                 setUpdateBadge(ev.badgeVisible, ev.readyToInstall, ev.latestVersion);
             });
     }
+    if (m_configChangeId == 0) {
+        m_configChangeId = tools3000::core::ConfigManager::instance().onChange(
+            [this](const std::string& key) {
+                if (key == "*" || key == "/general" || key == "/general/hideTrayIcon") {
+                    applyConfiguredVisibility();
+                }
+            });
+    }
+}
+
+bool TrayIcon::isHiddenByConfig() {
+    return tools3000::core::ConfigManager::instance().get<bool>("/general/hideTrayIcon", false);
+}
+
+void TrayIcon::hideIconLocked() {
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        KillTimer(m_hwnd, TIMER_ID_TRAY_RETRY);
+        KillTimer(m_hwnd, TIMER_ID_TRAY_OVERFLOW);
+    }
+    if (m_nid.hWnd) {
+        Shell_NotifyIconW(NIM_DELETE, &m_nid);
+    }
+    m_created.store(false, std::memory_order_release);
+}
+
+void TrayIcon::applyConfiguredVisibility() {
+    if (tools3000::core::MainThreadDispatcher::instance().isInitialized() &&
+        !tools3000::core::MainThreadDispatcher::instance().isOwnerThread()) {
+        tools3000::core::MainThreadDispatcher::instance().postDeferred([this]() {
+            applyConfiguredVisibility();
+        });
+        return;
+    }
+
+    if (isHiddenByConfig()) {
+        std::lock_guard lock(m_mutex);
+        const bool wasCreated = m_created.load(std::memory_order_acquire);
+        hideIconLocked();
+        if (wasCreated) {
+            LOG_INFO("Tray icon hidden by /general/hideTrayIcon");
+        }
+        return;
+    }
+
+    HWND hwnd = nullptr;
+    HICON icon = nullptr;
+    bool alreadyCreated = false;
+    {
+        std::lock_guard lock(m_mutex);
+        hwnd = m_hwnd;
+        icon = m_icon;
+        alreadyCreated = m_created.load(std::memory_order_acquire);
+    }
+    if (!alreadyCreated && hwnd) {
+        create(hwnd, icon);
+    }
 }
 
 void TrayIcon::releaseBadgedIconLocked() {
@@ -328,8 +387,6 @@ void TrayIcon::applyResolvedIconAndTooltipLocked() {
                     : (L"Tools3000 — 发现新版本 " + verW + L"，右键查看更新");
             }
         }
-    } else if (m_gesturePaused.load(std::memory_order_acquire)) {
-        tip = isEnglishLocale() ? L"Tools3000 - Gesture Paused" : L"Tools3000 — 手势已暂停";
     } else {
         tip = isEnglishLocale() ? L"Tools3000 - Desktop Utility" : L"Tools3000 — 桌面效率工具";
     }
@@ -390,6 +447,11 @@ bool TrayIcon::create(HWND hwnd, HICON icon) {
     std::lock_guard lock(m_mutex);
     if (hwnd) m_hwnd = hwnd;
     if (icon) m_icon = icon;
+    if (isHiddenByConfig()) {
+        hideIconLocked();
+        LOG_INFO("Skipping tray icon create because /general/hideTrayIcon is true");
+        return true;
+    }
     m_created.store(false, std::memory_order_release);
 
     ZeroMemory(&m_nid, sizeof(m_nid));
@@ -409,13 +471,11 @@ bool TrayIcon::create(HWND hwnd, HICON icon) {
     }
     m_nid.hIcon = m_icon;
 
-    if (m_gesturePaused.load(std::memory_order_acquire)) {
-        wcsncpy_s(m_nid.szTip, isEnglishLocale() ? L"Tools3000 - Gesture Paused" : L"Tools3000 — 手势已暂停", _TRUNCATE);
-    } else {
-        wcsncpy_s(m_nid.szTip, isEnglishLocale() ? L"Tools3000 - Desktop Utility" : L"Tools3000 — 桌面效率工具", _TRUNCATE);
-    }
+    wcsncpy_s(m_nid.szTip, isEnglishLocale() ? L"Tools3000 - Desktop Utility" : L"Tools3000 — 桌面效率工具", _TRUNCATE);
 
     m_nid.cbSize = sizeof(NOTIFYICONDATAW);
+    // 登记前就把记录收进溢出区，任务栏按这个决定图标进 ^ 里面还是露在外面。
+    tuckCurrentExeTrayIcon();
     // 先行清理可能存在的旧残留
     Shell_NotifyIconW(NIM_DELETE, &m_nid);
 
@@ -456,18 +516,104 @@ bool TrayIcon::create(HWND hwnd, HICON icon) {
     NOTIFYICONDATAW nidVer = m_nid;
     nidVer.uVersion = NOTIFYICON_VERSION_4;
     Shell_NotifyIconW(NIM_SETVERSION, &nidVer);
+    // 资源管理器经常在图标加上之后才把 IsPromoted 写成 1，过一会儿再把它收回去。
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        SetTimer(m_hwnd, TIMER_ID_TRAY_OVERFLOW, 400, nullptr);
+    }
     LOG_INFO("系统托盘图标已成功创建并显示 (cbSize={})", m_nid.cbSize);
     return true;
 }
 
+int tuckCurrentExeTrayIcon() {
+    wchar_t exePath[MAX_PATH]{};
+    if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) == 0) return 2;
+    HKEY root = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\NotifyIconSettings", 0,
+                      KEY_READ, &root) != ERROR_SUCCESS) {
+        return 2;
+    }
+    bool found = false;
+    bool updated = false;
+    DWORD index = 0;
+    wchar_t name[64];
+    for (;;) {
+        DWORD nameLen = static_cast<DWORD>(std::size(name));
+        const LSTATUS status = RegEnumKeyExW(root, index++, name, &nameLen, nullptr, nullptr, nullptr, nullptr);
+        if (status != ERROR_SUCCESS) break;
+        HKEY sub = nullptr;
+        if (RegOpenKeyExW(root, name, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &sub) != ERROR_SUCCESS) continue;
+        wchar_t path[MAX_PATH]{};
+        DWORD bytes = sizeof(path);
+        DWORD type = 0;
+        if (RegQueryValueExW(sub, L"ExecutablePath", nullptr, &type,
+                             reinterpret_cast<BYTE*>(path), &bytes) == ERROR_SUCCESS &&
+            type == REG_SZ && _wcsicmp(path, exePath) == 0) {
+            found = true;
+            DWORD current = 1;
+            DWORD currentBytes = sizeof(current);
+            DWORD currentType = 0;
+            const bool hasValue = RegQueryValueExW(sub, L"IsPromoted", nullptr, &currentType,
+                                                    reinterpret_cast<BYTE*>(&current), &currentBytes) == ERROR_SUCCESS &&
+                                  currentType == REG_DWORD;
+            if (!hasValue || current != 0) {
+                const DWORD promoted = 0;
+                if (RegSetValueExW(sub, L"IsPromoted", 0, REG_DWORD,
+                                   reinterpret_cast<const BYTE*>(&promoted), sizeof(promoted)) == ERROR_SUCCESS) {
+                    updated = true;
+                }
+            }
+        }
+        RegCloseKey(sub);
+    }
+    RegCloseKey(root);
+    if (!found) return 2;
+    return updated ? 1 : 0;
+}
+
+void TrayIcon::tuckIntoOverflow() {
+    std::lock_guard lock(m_mutex);
+    if (!m_created.load(std::memory_order_acquire) || !m_hwnd || !IsWindow(m_hwnd)) return;
+    static int attempts = 0;
+    const int result = tuckCurrentExeTrayIcon();
+    if (result == 0) {
+        attempts = 0;
+        KillTimer(m_hwnd, TIMER_ID_TRAY_OVERFLOW);
+        return;
+    }
+    if (result == 1) {
+        // 记录改成“收进溢出区”之后要重新登记，任务栏才会把它从外面挪进去。
+        Shell_NotifyIconW(NIM_DELETE, &m_nid);
+        tuckCurrentExeTrayIcon();
+        Shell_NotifyIconW(NIM_ADD, &m_nid);
+        NOTIFYICONDATAW nidVer = m_nid;
+        nidVer.uVersion = NOTIFYICON_VERSION_4;
+        Shell_NotifyIconW(NIM_SETVERSION, &nidVer);
+    }
+    if (++attempts >= 15) {
+        attempts = 0;
+        KillTimer(m_hwnd, TIMER_ID_TRAY_OVERFLOW);
+        return;
+    }
+    SetTimer(m_hwnd, TIMER_ID_TRAY_OVERFLOW, 500, nullptr);
+}
+
 bool TrayIcon::ensureCreated(HWND hwnd) {
     std::lock_guard lock(m_mutex);
+    if (hwnd) m_hwnd = hwnd;
+    if (isHiddenByConfig()) {
+        hideIconLocked();
+        return false;
+    }
     if (m_created.load(std::memory_order_acquire)) return true;
     return create(hwnd ? hwnd : m_hwnd, m_icon);
 }
 
 void TrayIcon::recreate() {
     std::lock_guard lock(m_mutex);
+    if (isHiddenByConfig()) {
+        hideIconLocked();
+        return;
+    }
     m_created.store(false, std::memory_order_release);
     create(m_hwnd, m_icon);
 }
@@ -476,11 +622,16 @@ void TrayIcon::destroy() {
     uint64_t gestureSub = 0;
     uint64_t themeSub = 0;
     uint64_t updateSub = 0;
+    size_t configChangeId = 0;
     {
         std::lock_guard lock(m_mutex);
         gestureSub = std::exchange(m_gesturePauseSubId, 0);
         themeSub = std::exchange(m_themeChangedSubId, 0);
         updateSub = std::exchange(m_updateStatusSubId, 0);
+        configChangeId = std::exchange(m_configChangeId, 0);
+    }
+    if (configChangeId != 0) {
+        tools3000::core::ConfigManager::instance().removeOnChange(configChangeId);
     }
     auto& bus = tools3000::core::EventBus::instance();
     if (gestureSub != 0) bus.unsubscribeAndWait(gestureSub);
@@ -492,6 +643,7 @@ void TrayIcon::destroy() {
         std::lock_guard lock(m_mutex);
         if (m_hwnd && IsWindow(m_hwnd)) {
             KillTimer(m_hwnd, TIMER_ID_TRAY_RETRY);
+            KillTimer(m_hwnd, TIMER_ID_TRAY_OVERFLOW);
         }
         Shell_NotifyIconW(NIM_DELETE, &m_nid);
         releaseBadgedIconLocked();
@@ -677,7 +829,18 @@ void TrayIcon::handleMessage(WPARAM wParam, LPARAM lParam) {
 
             const std::string leftAction =
                 tools3000::core::ConfigManager::instance().get<std::string>(
-                    "/general/trayLeftClickAction", "double_click");
+                    "/general/trayLeftClickAction", "screenshot");
+
+            if (leftAction == "screenshot") {
+                if (now - m_lastLeftClickActionTick <= 180) {
+                    break;
+                }
+                m_lastLeftClickMsg = msg;
+                m_lastLeftClickTick = now;
+                m_lastLeftClickActionTick = now;
+                fireCallback(TrayMenuId::Screenshot);
+                break;
+            }
 
             if (leftAction == "open_settings") {
                 if (now - m_lastLeftClickActionTick <= 180) {
@@ -939,13 +1102,8 @@ void TrayIcon::showNativeContextMenu(POINT pt) {
         }
     }
 
-    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Search), isEn ? L"File Search" : L"文件搜索");
+    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Search), isEn ? L"Search" : L"搜索");
     AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Clipboard), isEn ? L"Clipboard History" : L"历史剪贴板");
-    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::PauseGesture),
-                m_gesturePaused.load(std::memory_order_acquire)
-                    ? (isEn ? L"Resume Gesture" : L"恢复手势")
-                    : (isEn ? L"Pause Gesture" : L"暂停手势"));
     if (!tools3000::core::WinUtils::isProcessElevated()) {
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::RestartElevated),

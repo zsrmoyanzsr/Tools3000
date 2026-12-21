@@ -353,6 +353,7 @@ private:
     std::unique_ptr<RecordEncodeWorkerClient> m_remoteEncoder;
     bool m_headerWritten = false;
     bool m_hasEncodedVideoFrame = false;
+    std::vector<uint8_t> m_blackFrameBgr;
     bool m_audioEncodingFailed = false;
     int64_t m_frameIndex = 0;
     int64_t m_audioFrameIndex = 0;
@@ -384,6 +385,7 @@ private:
     StudioRenderConfig m_lastStudioConfig{};
     WatermarkConfig m_directSessionWatermark{};
     std::vector<cv::Mat> m_livePreviewDeck;
+    cv::Mat m_previewScratch;
     std::vector<float> m_liveAudioWaveformPeaks;
     size_t m_audioPeakDownsampleFactor = 1;
     size_t m_audioPeakSubCounter = 0;

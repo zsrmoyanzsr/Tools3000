@@ -9,6 +9,7 @@
 #include "gesture/GestureInputPolicy.h"
 #include "gesture/MonitorBrightnessController.h"
 #include "core/logger/Logger.h"
+#include "core/stats/FeatureUsage.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/UiThreadJoin.h"
@@ -2196,6 +2197,7 @@ void GestureEngine::endTracking(const MouseEvent& event) {
         }
         LOG_INFO("执行手势动作: gesture={}, matchedCode={}, action={}, profile={}",
                  hasValidResult ? result->toArrowString() : matchedCode, matchedCode, action.name, profile->name());
+        tools3000::core::FeatureUsage::note("gesture.run");
 
         const bool isLiveOsdStrokeCmd =
             action.type == ActionType::BuiltinCommand &&
@@ -2870,7 +2872,7 @@ std::optional<GestureProfile> GestureEngine::resolveProfile(HWND hwnd) const {
 void GestureEngine::loadFromConfig() {
     auto& config = tools3000::core::ConfigManager::instance();
 
-    const bool enabled = config.get<bool>("/gesture/enabled", true);
+    const bool enabled = config.get<bool>("/gesture/enabled", false);
     m_enabled.store(enabled, std::memory_order_release);
     m_paused.store(false, std::memory_order_release);
     tools3000::core::EventBus::instance().publish(tools3000::core::GesturePauseChangedEvent{!enabled});

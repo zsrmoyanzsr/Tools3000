@@ -1287,8 +1287,8 @@ bool isBuiltinModuleEnabled(const ConfigManager& cfg, std::string_view code) {
             : cfg.get<bool>("/clipboard/enabled", true);
     }
     if (code == "gst") {
-        return cfg.get<bool>("/plugins/gesture/enabled", true) &&
-               cfg.get<bool>("/gesture/enabled", true);
+        return cfg.get<bool>("/plugins/gesture/enabled", false) &&
+               cfg.get<bool>("/gesture/enabled", false);
     }
     if (code == "dlg") {
         return cfg.has("/plugins/dialogenhancer/enabled")
@@ -2534,8 +2534,74 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
         }
     };
 
+    // 默认只看本机更新清单，不向原作者的发布页或 api.tools3000.org 要版本。
+    // 清单放在程序旁边的 update.json，或数据目录 updates/manifest.json。
+    // 只有 /update/channel 显式写成 upstream 时才走原来的网关和 GitHub。
+    {
+        auto& cfg = ConfigManager::instance();
+        if (cfg.get<std::string>("/update/channel", "local") != "upstream") {
+            next.error.clear();
+            next.status = "upToDate";
+            next.hasUpdate = false;
+            next.releaseUrl.clear();
+            const std::string current = extractVersionString(currentVersion());
+            next.latestVersion = current.empty() ? std::string(currentVersion()) : ("v" + current);
+            const std::filesystem::path manifests[] = {
+                WinUtils::getExeDirectory() / L"update.json",
+                getUpdatesDirectory() / L"manifest.json"
+            };
+            std::string body;
+            std::filesystem::path manifestDir;
+            for (const auto& path : manifests) {
+                std::error_code ec;
+                if (!std::filesystem::is_regular_file(path, ec)) continue;
+                std::ifstream input(path, std::ios::binary);
+                if (!input) continue;
+                body.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+                if (!body.empty()) {
+                    manifestDir = path.parent_path();
+                    break;
+                }
+            }
+            if (!body.empty()) {
+                try {
+                    const auto doc = json::parse(body);
+                    std::string version = doc.value("version", "");
+                    if (version.empty()) version = doc.value("tag_name", "");
+                    version = extractVersionString(version);
+                    if (version.empty()) version = current;
+                    const bool available = !version.empty() &&
+                        UpdateChecker::isNewerVersion(version, currentVersion());
+                    next.status = available ? "available" : "upToDate";
+                    next.hasUpdate = available;
+                    next.latestVersion = version.empty() ? next.latestVersion : ("v" + version);
+                    next.releaseNotes = doc.value("notes", doc.value("body", std::string{}));
+                    const std::string fileName = doc.value("file", "");
+                    if (available && isSafeAssetFileName(fileName)) {
+                        const auto installer = manifestDir / WinUtils::utf8ToWstring(fileName);
+                        std::error_code ec;
+                        if (std::filesystem::is_regular_file(installer, ec)) {
+                            next.assetName = fileName;
+                            next.downloadedFilePath = WinUtils::wstringToUtf8(installer.wstring());
+                            next.assetSize = std::filesystem::file_size(installer, ec);
+                            next.downloadedBytes = next.assetSize;
+                            next.progress = 100;
+                            next.status = "readyToInstall";
+                        }
+                    }
+                } catch (const std::exception& e) {
+                    LOG_WARN("Local update manifest could not be parsed: {}", e.what());
+                    next.status = "error";
+                    next.error = "invalidResponse";
+                }
+            }
+            cfg.set("/update/lastSuccessUnix", unixNow());
+            primaryResolved = true;
+        }
+    }
+
     // 第 1 级通道：api.tools3000.org 边缘缓存网关（消除 GitHub 403 限流，并在用户开启开关时附带零隐私本地去重计数）
-    if (!stopToken.stop_requested()) {
+    if (!primaryResolved && !stopToken.stop_requested()) {
         auto& cfg = ConfigManager::instance();
         const bool allowPing = isProductionPingBuild() &&
                                !isAutomatedTestEnvironment() &&

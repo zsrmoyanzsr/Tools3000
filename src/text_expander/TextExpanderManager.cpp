@@ -1018,6 +1018,14 @@ void TextExpanderManager::handleLowLevelKeyDown(const KBDLLHOOKSTRUCT& data) {
     } else if (vk == VK_RETURN) {
         translated[0] = L'\n';
         translatedLen = 1;
+    } else if (!isAltGr && vk >= 'A' && vk <= 'Z') {
+        const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool caps = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+        translated[0] = static_cast<wchar_t>((shift != caps) ? vk : (vk + 32));
+        translatedLen = 1;
+    } else if (!isAltGr && vk >= '0' && vk <= '9' && (GetAsyncKeyState(VK_SHIFT) & 0x8000) == 0) {
+        translated[0] = static_cast<wchar_t>(vk);
+        translatedLen = 1;
     } else {
         BYTE keyState[256]{};
         if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) keyState[VK_SHIFT] = 0x80;

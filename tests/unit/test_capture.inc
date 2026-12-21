@@ -11629,11 +11629,15 @@ TEST(PinGroupManagementTest, PaletteShortcutsAndEndToEndGroupFilterAutoGroupDiss
         std::string savedShot;
         std::string savedPinPaste;
         ~PluginCleanupGuard() {
-            while (HWND existing = FindWindowW(L"Tools3000_PinWindow", nullptr)) {
-                DestroyWindow(existing);
+            for (int i = 0; i < 32; ++i) {
+                HWND existing = FindWindowW(L"Tools3000_PinWindow", nullptr);
+                if (!existing) break;
+                if (!DestroyWindow(existing)) break;
             }
             if (plugin) plugin->shutdown();
-            if (mod) FreeLibrary(mod);
+            // NVIDIA 用户态驱动会在贴图的 D2D 设备随 DLL 卸载时死锁。
+            // 测试进程以 TerminateProcess 结束，这里不再 FreeLibrary。
+            mod = nullptr;
             auto& c = tools3000::core::ConfigManager::instance();
             if (!savedShot.empty()) c.set("/hotkeys/Screenshot", savedShot);
             if (!savedPinPaste.empty()) c.set("/hotkeys/Pin Paste", savedPinPaste);

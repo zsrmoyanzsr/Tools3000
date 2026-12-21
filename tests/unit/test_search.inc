@@ -4830,6 +4830,8 @@ TEST(BrowserBookmarkIndexTest, ParsesZeroConflictPrefixAndSearchesChromiumJson) 
 
 #include "search/SystemCommandCatalog.h"
 #include "search/InstalledAppIndex.h"
+#include "search/GhostDownloadBridge.h"
+#include "search/LinkOpenRules.h"
 #include "service/FileIndexStore.h"
 
 TEST(BrowserBookmarkIndexTest, ShortBPrefixSupportsBookmarksWithoutBreakingDriveBPaths) {
@@ -5121,7 +5123,58 @@ TEST(InstalledAppIndexTest, BuildsLightweightAcronymsAndPersistsFrecency) {
     const auto parsedApp = InstalledAppIndex::parseAppQuery("APP: wechat");
     EXPECT_TRUE(parsedApp.isExplicitAppQuery);
     EXPECT_EQ(parsedApp.cleanQuery, "wechat");
+    const auto parsedFlow = InstalledAppIndex::parseAppQuery("flow: Visual Studio");
+    EXPECT_TRUE(parsedFlow.isExplicitAppQuery);
+    EXPECT_EQ(parsedFlow.cleanQuery, "Visual Studio");
+    const auto parsedFullwidth = InstalledAppIndex::parseAppQuery("app：微信");
+    EXPECT_TRUE(parsedFullwidth.isExplicitAppQuery);
+    EXPECT_EQ(parsedFullwidth.cleanQuery, "微信");
     EXPECT_FALSE(InstalledAppIndex::parseAppQuery("apple.txt").isExplicitAppQuery);
+    EXPECT_TRUE(InstalledAppIndex::looksLikeFlowLauncherQuery("微信"));
+    EXPECT_TRUE(InstalledAppIndex::looksLikeFlowLauncherQuery("visual studio"));
+    EXPECT_FALSE(InstalledAppIndex::looksLikeFlowLauncherQuery("notes.txt"));
+    EXPECT_FALSE(InstalledAppIndex::looksLikeFlowLauncherQuery("D:\\work"));
+
+    const auto ghost = parseGhostDownloadQuery("dl: https://example.com/a.zip");
+    EXPECT_TRUE(ghost.explicitPrefix);
+    EXPECT_EQ(ghost.url, "https://example.com/a.zip");
+    const auto bare = parseGhostDownloadQuery("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567");
+    EXPECT_FALSE(bare.explicitPrefix);
+    EXPECT_FALSE(bare.url.empty());
+    EXPECT_TRUE(parseGhostDownloadQuery("dl: not a url").explicitPrefix);
+    EXPECT_TRUE(parseGhostDownloadQuery("dl: not a url").url.empty());
+
+    EXPECT_TRUE(normalizeLauncherLink("百度网盘").empty());
+    EXPECT_EQ(normalizeLauncherLink("www.example.com/docs"), "https://www.example.com/docs");
+    EXPECT_TRUE(normalizeLauncherLink("dl: https://example.com/a.zip").empty());
+    NetdiskMatch baidu;
+    EXPECT_TRUE(matchNetdiskRule("https://pan.baidu.com/s/1abc", baidu));
+    EXPECT_EQ(baidu.ruleId, "baidu");
+    EXPECT_EQ(baidu.appName, "百度网盘");
+    NetdiskMatch none;
+    EXPECT_FALSE(matchNetdiskRule("https://example.com/readme", none));
+    EXPECT_FALSE(isDirectDownloadLink("https://pan.baidu.com/s/1abc"));
+    EXPECT_TRUE(isDirectDownloadLink("https://example.com/setup.exe"));
+    EXPECT_TRUE(isDirectDownloadLink("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"));
+    EXPECT_EQ(normalizeLauncherLink("github.com/flow-launcher"), "https://github.com/flow-launcher");
+    EXPECT_TRUE(normalizeLauncherLink("readme.md").empty());
+
+    nlohmann::json shortcut;
+    EXPECT_FALSE(tryBuildShortcutResults("百度网盘", true, shortcut));
+    EXPECT_TRUE(tryBuildShortcutResults("1+2*3", true, shortcut));
+    EXPECT_EQ(shortcut[0].value("path", ""), "7");
+    EXPECT_EQ(shortcut[0].value("linkAction", ""), "copy");
+    EXPECT_TRUE(tryBuildShortcutResults("bd 网盘", true, shortcut));
+    EXPECT_NE(shortcut[0].value("path", "").find("baidu.com"), std::string::npos);
+    EXPECT_TRUE(tryBuildShortcutResults("bd：网盘", true, shortcut));
+    EXPECT_NE(shortcut[0].value("path", "").find("baidu.com"), std::string::npos);
+    EXPECT_TRUE(tryBuildShortcutResults("g:cursor", true, shortcut));
+    EXPECT_NE(shortcut[0].value("path", "").find("google.com"), std::string::npos);
+    EXPECT_TRUE(tryBuildShortcutResults("https://meeting.tencent.com/dm/x", true, shortcut));
+    EXPECT_EQ(shortcut[0].value("linkRuleId", ""), "tencent-meeting");
+    EXPECT_EQ(shortcut[0].value("linkAction", ""), "app");
+    EXPECT_TRUE(tryBuildShortcutResults("mailto:a@example.com", true, shortcut));
+    EXPECT_EQ(shortcut[0].value("linkAction", ""), "mail");
 
     // 验证 LauncherFrecencyStore 宽字符原子持久化与往返读取
     wchar_t tempDir[MAX_PATH]{};
@@ -5135,6 +5188,7 @@ TEST(InstalledAppIndexTest, BuildsLightweightAcronymsAndPersistsFrecency) {
     const int64_t tNow = 1'790'000'000'000ll;
     store.recordRun("cmd://env", tNow);
     store.recordRun("cmd://env", tNow + 1000);
+    store.flush();
     store.clearCache();  // 强制从磁盘重新加载
 
     const auto rec = store.lookup("CMD://ENV");
@@ -5247,6 +5301,51 @@ TEST(InstalledAppIndexTest, MatchesWordBoundaryShortcutsTargetDirsAndCuratedAlia
             EXPECT_EQ(wx[0].value("name", ""), "微信") << "query: " << q;
         }
 
+        const std::vector<InstalledAppEntry> wechatFamily = {
+            InstalledAppIndex::buildEntryForMatching(
+                "微信",
+                "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\微信\\微信.lnk",
+                "start_menu",
+                "D:\\app\\Weixin\\Weixin.exe"),
+            InstalledAppIndex::buildEntryForMatching(
+                "卸载微信",
+                "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\微信\\卸载微信.lnk",
+                "start_menu",
+                "D:\\app\\Weixin\\Uninstall.exe"),
+            InstalledAppIndex::buildEntryForMatching(
+                "微信输入法",
+                "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\微信输入法\\微信输入法.lnk",
+                "start_menu",
+                "C:\\Program Files\\Tencent\\WeType\\3.0.4.27\\wetype_update.exe"),
+            InstalledAppIndex::buildEntryForMatching(
+                "卸载微信输入法",
+                "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\微信输入法\\卸载微信输入法.lnk",
+                "start_menu",
+                "C:\\Program Files\\Tencent\\WeType\\Uninstall.exe"),
+            InstalledAppIndex::buildEntryForMatching(
+                "AI 录音笔",
+                "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\微信输入法\\AI 录音笔.lnk",
+                "start_menu",
+                "C:\\Program Files\\Tencent\\WeType\\3.0.4.27\\wetype_update.exe")
+        };
+        for (const char* q : {"微信输入法", "wetype", "wechat input", "weixin input", "wxsrf"}) {
+            const auto ime = InstalledAppIndex::searchEntriesToJson(wechatFamily, q, 5, false);
+            ASSERT_FALSE(ime.empty()) << "expected WeType hit for query: " << q;
+            EXPECT_EQ(ime[0].value("name", ""), "微信输入法") << "query: " << q;
+        }
+        const auto wechatOnlyHit = InstalledAppIndex::searchEntriesToJson(wechatFamily, "微信", 5, false);
+        ASSERT_FALSE(wechatOnlyHit.empty());
+        EXPECT_EQ(wechatOnlyHit[0].value("name", ""), "微信");
+        for (const auto& hit : wechatOnlyHit) {
+            EXPECT_EQ(hit.value("name", "").find("卸载"), std::string::npos);
+        }
+        const auto wechatAliasHit = InstalledAppIndex::searchEntriesToJson(wechatFamily, "wechat", 5, false);
+        ASSERT_FALSE(wechatAliasHit.empty());
+        EXPECT_EQ(wechatAliasHit[0].value("name", ""), "微信");
+        const auto uninstallWechat = InstalledAppIndex::searchEntriesToJson(wechatFamily, "卸载微信", 5, false);
+        ASSERT_FALSE(uninstallWechat.empty());
+        EXPECT_EQ(uninstallWechat[0].value("name", ""), "卸载微信");
+
         const auto blbl = InstalledAppIndex::searchEntriesToJson(entries, "blbl", 5, false);
         ASSERT_FALSE(blbl.empty());
         EXPECT_EQ(blbl[0].value("name", ""), "哔哩哔哩");
@@ -5271,6 +5370,262 @@ TEST(InstalledAppIndexTest, MatchesWordBoundaryShortcutsTargetDirsAndCuratedAlia
     const auto fwBm = BrowserBookmarkIndex::parseBookmarkQuery("b\xEF\xBC\x9A知乎");
     EXPECT_TRUE(fwBm.isExplicitBookmarkQuery);
     EXPECT_EQ(fwBm.cleanQuery, "知乎");
+
+    const auto fwBmDrive = BrowserBookmarkIndex::parseBookmarkQuery("b\xEF\xBC\x9A\\foo");
+    EXPECT_FALSE(fwBmDrive.isExplicitBookmarkQuery);
+    EXPECT_TRUE(BrowserBookmarkIndex::parseBookmarkQuery("b:/foo").isExplicitBookmarkQuery == false);
+
+    EXPECT_TRUE(tools3000::search::text_match::isDriveLetterPathPrefix("c\xEF\xBC\x9A\\Windows"));
+    EXPECT_FALSE(tools3000::search::text_match::isDriveLetterPathPrefix("c\xEF\xBC\x9Anotes"));
+
+    const std::vector<InstalledAppEntry> plusApps = {
+        InstalledAppIndex::buildEntryForMatching("Notepad", "C:\\Windows\\notepad.exe", "app_paths"),
+        InstalledAppIndex::buildEntryForMatching("Notepad++", "C:\\Program Files\\Notepad++\\notepad++.exe", "start_menu"),
+        InstalledAppIndex::buildEntryForMatching("Notepad--", "C:\\Program Files\\Notepad--\\notepad--.exe", "start_menu"),
+        InstalledAppIndex::buildEntryForMatching("C", "C:\\fake\\c.exe", "start_menu"),
+        InstalledAppIndex::buildEntryForMatching("C++", "C:\\fake\\cpp.exe", "start_menu"),
+    };
+    auto findPlusHit = [](const nlohmann::json& hits, const char* name) -> const nlohmann::json* {
+        for (const auto& hit : hits) {
+            if (hit.value("name", "") == name) return &hit;
+        }
+        return nullptr;
+    };
+    EXPECT_TRUE(tools3000::search::text_match::sameStrippedNonAlphaNumSignature("notepad--", "Notepad--"));
+    EXPECT_FALSE(tools3000::search::text_match::sameStrippedNonAlphaNumSignature("notepad--", "notepad++"));
+    EXPECT_FALSE(tools3000::search::text_match::sameStrippedNonAlphaNumSignature("notepad", "notepad--"));
+
+    const auto notepadMinus = InstalledAppIndex::searchEntriesToJson(plusApps, "notepad--", 5, false);
+    ASSERT_FALSE(notepadMinus.empty());
+    EXPECT_EQ(notepadMinus[0].value("name", ""), "Notepad--");
+    EXPECT_TRUE(notepadMinus[0].value("exactAliasMatch", true));
+    const auto minusPlus = findPlusHit(notepadMinus, "Notepad++");
+    ASSERT_NE(minusPlus, nullptr);
+    EXPECT_FALSE(minusPlus->value("exactAliasMatch", true));
+    const auto minusPlain = findPlusHit(notepadMinus, "Notepad");
+    ASSERT_NE(minusPlain, nullptr);
+    EXPECT_FALSE(minusPlain->value("exactAliasMatch", true));
+
+    const auto notepadMinusMixed = InstalledAppIndex::searchEntriesToJson(plusApps, "Notepad--", 5, false);
+    ASSERT_FALSE(notepadMinusMixed.empty());
+    EXPECT_EQ(notepadMinusMixed[0].value("name", ""), "Notepad--");
+    EXPECT_TRUE(notepadMinusMixed[0].value("exactAliasMatch", true));
+
+    const auto notepadPlus = InstalledAppIndex::searchEntriesToJson(plusApps, "notepad++", 5, false);
+    ASSERT_FALSE(notepadPlus.empty());
+    EXPECT_EQ(notepadPlus[0].value("name", ""), "Notepad++");
+    EXPECT_TRUE(notepadPlus[0].value("exactAliasMatch", true));
+    const auto plusPlain = findPlusHit(notepadPlus, "Notepad");
+    ASSERT_NE(plusPlain, nullptr);
+    EXPECT_FALSE(plusPlain->value("exactAliasMatch", true));
+    const auto plusMinus = findPlusHit(notepadPlus, "Notepad--");
+    ASSERT_NE(plusMinus, nullptr);
+    EXPECT_FALSE(plusMinus->value("exactAliasMatch", true));
+
+    const auto notepadPlain = InstalledAppIndex::searchEntriesToJson(plusApps, "notepad", 5, false);
+    ASSERT_FALSE(notepadPlain.empty());
+    EXPECT_EQ(notepadPlain[0].value("name", ""), "Notepad");
+    EXPECT_TRUE(notepadPlain[0].value("exactAliasMatch", true));
+    const auto plainPlus = findPlusHit(notepadPlain, "Notepad++");
+    ASSERT_NE(plainPlus, nullptr);
+    EXPECT_FALSE(plainPlus->value("exactAliasMatch", true));
+    const auto plainMinus = findPlusHit(notepadPlain, "Notepad--");
+    ASSERT_NE(plainMinus, nullptr);
+    EXPECT_FALSE(plainMinus->value("exactAliasMatch", true));
+
+    const auto cPlus = InstalledAppIndex::searchEntriesToJson(plusApps, "c++", 5, false);
+    ASSERT_FALSE(cPlus.empty());
+    EXPECT_EQ(cPlus[0].value("name", ""), "C++");
+    EXPECT_TRUE(cPlus[0].value("exactAliasMatch", true));
+
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("helpndoc", ""));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("helpndoc", "helpndoc"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("helpndoc", "ndoc"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("elevate", "elevate"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("uninstall chrome", "chrome"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("uninstall tool", "uninstall"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("wegame卸载", "wegame"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("三角洲行动卸载", "三角洲行动"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("wegame卸载", "卸载"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("bcuninstaller", "bcuninstaller"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("idm help", "idm"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("idm help", "help"));
+
+    EXPECT_TRUE(tools3000::search::text_match::uninstallDisplayNameMatchesLauncherTitle(
+        L"visual studio code", L"visual studio code"));
+    EXPECT_FALSE(tools3000::search::text_match::uninstallDisplayNameMatchesLauncherTitle(
+        L"encode", L"code"));
+}
+
+TEST(InstalledAppIndexTest, HidesLauncherJunkUnlessQueryAsks) {
+    using tools3000::search::InstalledAppIndex;
+    using tools3000::search::InstalledAppEntry;
+
+    EXPECT_TRUE(InstalledAppIndex::queryRequestsUninstall("卸载"));
+    EXPECT_TRUE(InstalledAppIndex::queryRequestsUninstall("卸载微信"));
+    EXPECT_TRUE(InstalledAppIndex::queryRequestsUninstall("uninstall"));
+    EXPECT_TRUE(InstalledAppIndex::queryRequestsUninstall(" uninstall chrome"));
+    EXPECT_FALSE(InstalledAppIndex::queryRequestsUninstall("微信"));
+    EXPECT_FALSE(InstalledAppIndex::queryRequestsUninstall("chrome"));
+    EXPECT_FALSE(InstalledAppIndex::queryRequestsUninstall("bcuninstaller"));
+
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("卸载微信", ""));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("卸载微信", "微信"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("卸载微信输入法", "微信输入法"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("uninstallmyth.cool", "myth.cool"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("uninstall", "clink"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("卸载微信", "卸载"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("卸载微信输入法", "卸载微信输入法"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("微信", "微信"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("微信输入法", "微信输入法"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("cursor", "cursor"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("grok build", "grok build"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("libreoffice", "libreoffice"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("everything", "everything"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("notepad--", "notepad--"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("powershell 7 (x64)", "pwsh"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("command prompt", "cmd"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher(
+        "developer command prompt for vs 2022", "developer command prompt"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("visual studio installer", "installer"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("google docs", "docs"));
+
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("idm help", ""));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("python 3.13 manuals (64-bit)", "python"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("python 3.13 module docs (64-bit)", "python"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("node.js website", "node"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("node.js documentation", "node.js"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("git release notes", "git"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("git faqs (frequently asked questions)", "git"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("pandoc user’s guide", "pandoc"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("rapture3d - user guide", "rapture3d"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("libreoffice (故障排查模式)", "libreoffice"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("edifier tempohub 网站", "tempohub"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("installation notes", "notes"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("install additional tools for node.js", "node"));
+    EXPECT_TRUE(InstalledAppIndex::shouldHideAppFromLauncher("license", ""));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("license", "license"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("python 3.13 manuals (64-bit)", "manuals"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("node.js website", "website"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("libreoffice (故障排查模式)", "故障排查"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("python 3.13 (64-bit)", "python"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("node.js", "node"));
+    EXPECT_FALSE(InstalledAppIndex::shouldHideAppFromLauncher("helpndoc", "help"));
+
+    const std::vector<InstalledAppEntry> junkAndApps = {
+        InstalledAppIndex::buildEntryForMatching(
+            "LibreOffice",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\LibreOffice\\LibreOffice.lnk",
+            "start_menu",
+            "C:\\Program Files\\LibreOffice\\program\\soffice.exe"),
+        InstalledAppIndex::buildEntryForMatching(
+            "LibreOffice (故障排查模式)",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\LibreOffice\\LibreOffice (故障排查模式).lnk",
+            "start_menu",
+            "C:\\Program Files\\LibreOffice\\program\\soffice.exe"),
+        InstalledAppIndex::buildEntryForMatching(
+            "Python 3.13 (64-bit)",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Python 3.13\\Python 3.13 (64-bit).lnk",
+            "start_menu"),
+        InstalledAppIndex::buildEntryForMatching(
+            "Python 3.13 Manuals (64-bit)",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Python 3.13\\Python 3.13 Manuals (64-bit).lnk",
+            "start_menu"),
+        InstalledAppIndex::buildEntryForMatching(
+            "Node.js",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Node.js\\Node.js.lnk",
+            "start_menu"),
+        InstalledAppIndex::buildEntryForMatching(
+            "Node.js website",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Node.js\\Node.js website.lnk",
+            "start_menu"),
+        InstalledAppIndex::buildEntryForMatching(
+            "Uninstall Node.js",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Node.js\\Uninstall Node.js.lnk",
+            "start_menu"),
+        InstalledAppIndex::buildEntryForMatching(
+            "WeGame",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\WeGame\\WeGame.lnk",
+            "start_menu"),
+        InstalledAppIndex::buildEntryForMatching(
+            "WeGame卸载",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\WeGame\\WeGame卸载.lnk",
+            "start_menu")
+    };
+
+    auto containsName = [](const nlohmann::json& hits, std::string_view name) {
+        if (!hits.is_array()) return false;
+        for (const auto& hit : hits) {
+            if (hit.value("name", "") == name) return true;
+        }
+        return false;
+    };
+
+    const auto officeHits = InstalledAppIndex::searchEntriesToJson(junkAndApps, "LibreOffice", 10, false);
+    ASSERT_FALSE(officeHits.empty());
+    EXPECT_EQ(officeHits[0].value("name", ""), "LibreOffice");
+    EXPECT_FALSE(containsName(officeHits, "LibreOffice (故障排查模式)"));
+
+    const auto troubleHits = InstalledAppIndex::searchEntriesToJson(junkAndApps, "故障排查", 10, false);
+    EXPECT_TRUE(containsName(troubleHits, "LibreOffice (故障排查模式)"));
+
+    const auto pythonHits = InstalledAppIndex::searchEntriesToJson(junkAndApps, "python", 10, false);
+    EXPECT_TRUE(containsName(pythonHits, "Python 3.13 (64-bit)"));
+    EXPECT_FALSE(containsName(pythonHits, "Python 3.13 Manuals (64-bit)"));
+
+    const auto nodeHits = InstalledAppIndex::searchEntriesToJson(junkAndApps, "node", 10, false);
+    EXPECT_TRUE(containsName(nodeHits, "Node.js"));
+    EXPECT_FALSE(containsName(nodeHits, "Node.js website"));
+    EXPECT_FALSE(containsName(nodeHits, "Uninstall Node.js"));
+
+    const auto wegameHits = InstalledAppIndex::searchEntriesToJson(junkAndApps, "WeGame", 10, false);
+    EXPECT_TRUE(containsName(wegameHits, "WeGame"));
+    EXPECT_FALSE(containsName(wegameHits, "WeGame卸载"));
+
+    const auto uninstallHits = InstalledAppIndex::searchEntriesToJson(junkAndApps, "卸载", 10, false);
+    EXPECT_TRUE(containsName(uninstallHits, "WeGame卸载"));
+
+    const auto emptyHits = InstalledAppIndex::searchEntriesToJson(junkAndApps, "", 20, true);
+    EXPECT_TRUE(containsName(emptyHits, "LibreOffice"));
+    EXPECT_FALSE(containsName(emptyHits, "LibreOffice (故障排查模式)"));
+    EXPECT_FALSE(containsName(emptyHits, "WeGame卸载"));
+    EXPECT_FALSE(containsName(emptyHits, "Uninstall Node.js"));
+}
+
+TEST(LauncherFrecencyStoreTest, MergesDiskRecordsFromOtherModuleOnSave) {
+    using tools3000::search::LauncherFrecencyStore;
+    wchar_t tempDir[MAX_PATH]{};
+    ASSERT_GT(GetTempPathW(MAX_PATH, tempDir), 0u);
+    const std::filesystem::path frecencyFile =
+        std::filesystem::path(tempDir) / L"tools3000_test_frecency_merge.json";
+    DeleteFileW(frecencyFile.c_str());
+
+    auto& store = LauncherFrecencyStore::instance();
+    store.setStoragePathForTesting(frecencyFile);
+    const int64_t tNow = 1'790'000'100'000ll;
+    store.recordRun("native-app", tNow);
+    store.flush();
+
+    {
+        nlohmann::json root;
+        root["version"] = 1;
+        root["entries"] = nlohmann::json::object({
+            {"plugin-app", {{"runCount", 3}, {"lastRunEpochMs", tNow + 5000}}},
+            {"native-app", {{"runCount", 1}, {"lastRunEpochMs", tNow}}},
+        });
+        ASSERT_TRUE(tools3000::common::atomicWriteFileWithFlush(
+            frecencyFile.wstring(), root.dump()));
+    }
+
+    store.recordRun("native-app", tNow + 10'000);
+    store.flush();
+    store.clearCache();
+
+    EXPECT_GT(store.lookup("plugin-app").runCount, 0u);
+    EXPECT_GE(store.lookup("native-app").runCount, 2u);
+
+    store.resetForTesting();
+    DeleteFileW(frecencyFile.c_str());
 }
 
 TEST(BrowserBookmarkIndexTest, MatchesPinyinWordBoundariesAndDynamicProfilesBeyondFive) {
@@ -5391,6 +5746,88 @@ TEST(InstalledAppIndexTest, LiveHostStartMenuAndAppsFolderAlignsWithWindowsSearc
     const auto settingsEn = idx.searchLocalApps("Settings", 5, false);
     const auto edgeHits = idx.searchLocalApps("msedge", 5, false);
     EXPECT_TRUE(!settingsZh.empty() || !settingsEn.empty() || !edgeHits.empty());
+
+    auto firstName = [](const nlohmann::json& hits) -> std::string {
+        if (!hits.is_array() || hits.empty()) return {};
+        return hits[0].value("name", "");
+    };
+    auto containsName = [](const nlohmann::json& hits, std::string_view name) {
+        if (!hits.is_array()) return false;
+        for (const auto& hit : hits) {
+            if (hit.value("name", "") == name) return true;
+        }
+        return false;
+    };
+
+    const auto wechatHits = idx.searchLocalApps("微信", 10, false);
+    if (containsName(wechatHits, "微信") ||
+        GetFileAttributesW(L"C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\微信\\微信.lnk") != INVALID_FILE_ATTRIBUTES) {
+        ASSERT_FALSE(wechatHits.empty());
+        EXPECT_EQ(firstName(wechatHits), "微信");
+        EXPECT_FALSE(containsName(wechatHits, "卸载微信"));
+    }
+
+    const bool hostHasWeType =
+        GetFileAttributesW(L"C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\微信输入法\\微信输入法.lnk") != INVALID_FILE_ATTRIBUTES;
+    if (hostHasWeType) {
+        for (const char* q : {"微信输入法", "wetype", "wechat input"}) {
+            const auto hits = idx.searchLocalApps(q, 10, false);
+            ASSERT_FALSE(hits.empty()) << "expected 微信输入法 for query: " << q;
+            EXPECT_EQ(firstName(hits), "微信输入法") << "query: " << q;
+        }
+        const auto recorder = idx.searchLocalApps("AI 录音笔", 5, false);
+        ASSERT_FALSE(recorder.empty());
+        EXPECT_EQ(firstName(recorder), "AI 录音笔");
+        const auto airDrop = idx.searchLocalApps("隔空传送", 5, false);
+        ASSERT_FALSE(airDrop.empty());
+        EXPECT_EQ(firstName(airDrop), "隔空传送");
+        const auto uninstallIme = idx.searchLocalApps("卸载微信输入法", 5, false);
+        ASSERT_FALSE(uninstallIme.empty());
+        EXPECT_EQ(firstName(uninstallIme), "卸载微信输入法");
+        const auto uninstallQuery = idx.searchLocalApps("卸载", 30, false);
+        EXPECT_TRUE(containsName(uninstallQuery, "卸载微信") ||
+                    containsName(uninstallQuery, "卸载微信输入法"));
+        const auto wegameHits = idx.searchLocalApps("WeGame", 10, false);
+        EXPECT_FALSE(containsName(wegameHits, "WeGame卸载"));
+        const auto deltaHits = idx.searchLocalApps("三角洲行动", 10, false);
+        EXPECT_FALSE(containsName(deltaHits, "三角洲行动卸载"));
+        const auto imeHits = idx.searchLocalApps("微信输入法", 10, false);
+        EXPECT_FALSE(containsName(imeHits, "卸载微信输入法"));
+    }
+
+    if (GetFileAttributesW(L"D:\\AI\\cursor\\Cursor.exe") != INVALID_FILE_ATTRIBUTES) {
+        const auto cursorHits = idx.searchLocalApps("Cursor", 5, false);
+        ASSERT_FALSE(cursorHits.empty());
+        EXPECT_EQ(firstName(cursorHits), "Cursor");
+        const auto grokHits = idx.searchLocalApps("Grok Build", 5, false);
+        ASSERT_FALSE(grokHits.empty());
+        EXPECT_EQ(firstName(grokHits), "Grok Build");
+    }
+
+    if (GetFileAttributesW(L"C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\LibreOffice\\LibreOffice.lnk") != INVALID_FILE_ATTRIBUTES) {
+        const auto officeHits = idx.searchLocalApps("LibreOffice", 10, false);
+        ASSERT_FALSE(officeHits.empty());
+        EXPECT_EQ(firstName(officeHits), "LibreOffice");
+        EXPECT_FALSE(containsName(officeHits, "LibreOffice (故障排查模式)"));
+    }
+
+    if (GetFileAttributesW(L"C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Visual Studio 2022\\Visual Studio Tools\\Developer Command Prompt for VS 2022.lnk") != INVALID_FILE_ATTRIBUTES) {
+        const auto vsCmd = idx.searchLocalApps("Developer Command Prompt", 5, false);
+        ASSERT_FALSE(vsCmd.empty());
+        EXPECT_EQ(firstName(vsCmd), "Developer Command Prompt for VS 2022");
+    }
+
+    if (GetFileAttributesW(L"C:\\Users\\Admin\\Desktop\\DSH Go.lnk") != INVALID_FILE_ATTRIBUTES) {
+        const auto dshHits = idx.searchLocalApps("DSH Go", 5, false);
+        ASSERT_FALSE(dshHits.empty());
+        EXPECT_EQ(firstName(dshHits), "DSH Go");
+    }
+
+    if (GetFileAttributesW(L"C:\\Program Files\\PowerShell\\7\\pwsh.exe") != INVALID_FILE_ATTRIBUTES) {
+        const auto pwshHits = idx.searchLocalApps("pwsh", 5, false);
+        ASSERT_FALSE(pwshHits.empty());
+        EXPECT_EQ(firstName(pwshHits), "PowerShell 7 (x64)");
+    }
 }
 
 TEST(FileIndexStoreMemoryTest, ShrinkExcessCapacityReclaimsHashAndVectorSlackWithoutDataLoss) {

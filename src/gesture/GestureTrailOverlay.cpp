@@ -270,7 +270,18 @@ void GestureTrailOverlay::shutdown() {
         CloseHandle(m_wakeEvent);
         m_wakeEvent = nullptr;
     }
-    releaseD2DResources();
+    // 渲染线程已退出，同步拆掉 SwapChain / DComp 表面，并丢掉上一笔的点。
+    // 否则下一次 initialize 会用残留轨迹把局部视口扩成整屏。
+    releaseIdleSurfacesNow();
+    m_pointQueue.clear();
+    {
+        std::lock_guard lock(m_trailMutex);
+        m_points.clear();
+        m_resultText.clear();
+    }
+    m_strokeSurfaceLive.store(false, std::memory_order_release);
+    m_virtualW = 0;
+    m_virtualH = 0;
     m_visible.store(false);
     m_pacer.shutdown();
     setHighResTimerPeriod(false);

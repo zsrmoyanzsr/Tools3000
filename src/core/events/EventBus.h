@@ -33,12 +33,14 @@
 #include <algorithm>
 #include <any>
 #include <atomic>
+#include <cstdint>
 #include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <typeindex>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -260,6 +262,9 @@ public:
             auto typeId = std::type_index(typeid(TEvent));
             m_subscribers[typeId].push_back(std::move(subscription));
             m_idToType.insert_or_assign(id, typeId);
+            if constexpr (std::is_same_v<TEvent, MouseActivityEvent>) {
+                m_mouseActivitySubs.fetch_add(1, std::memory_order_release);
+            }
         }
 
         LOG_TRACE("EventBus: 订阅事件 [{}], subId={}", typeid(TEvent).name(), id);
@@ -343,6 +348,10 @@ public:
         return (it != m_subscribers.end()) ? it->second.size() : 0;
     }
 
+    uint32_t mouseActivitySubscriberCount() const noexcept {
+        return m_mouseActivitySubs.load(std::memory_order_acquire);
+    }
+
     /// 移除所有订阅并等待排空
     /// @return true 表示所有订阅回调均干净排空
     bool clearAll();
@@ -371,6 +380,7 @@ private:
     std::unordered_map<SubscriptionId, std::type_index> m_idToType;
     std::atomic<SubscriptionId> m_nextId{1};
     std::atomic<bool> m_hasQuarantinedSubscriptions{false};
+    std::atomic<uint32_t> m_mouseActivitySubs{0};
 };
 
 // ─────────────────────────────────────────────────────────────────────────────

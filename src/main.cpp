@@ -64,6 +64,7 @@
 #include "core/hotkey/MouseHook.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/stats/StatsManager.h"
+#include "core/stats/FeatureUsage.h"
 #include "core/crash/CrashHandler.h"
 #include "core/audio/AppVolumeController.h"
 #include "core/commands/BuiltinCommandBus.h"
@@ -81,7 +82,9 @@
 #include "core/ipc/AutoStartPolicy.h"
 #include "tray/TrayIcon.h"
 #include "ui/SettingsWindow.h"
+#include "ui/NativeCommandWindow.h"
 #include "ui/SearchWindow.h"
+#include "search/InstalledAppIndex.h"
 #include "ui/ClipboardWindow.h"
 #include "ui/FileLocksmithWindow.h"
 #include "ui/QuickLookWindow.h"
@@ -97,7 +100,6 @@
 #include "ui/PasteQueueOverlay.h"
 #include "ui/CinemaZoomEngine.h"
 #include "ui/SpotlightOverlay.h"
-#include "ui/WebViewEnvironmentManager.h"
 #include "core/remote/RemoteMasterEngine.h"
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/ActiveFolderDetector.h"
@@ -145,6 +147,8 @@ static std::atomic<bool> g_restartLaunchStarted{false};
 static HPOWERNOTIFY g_powerNotify = nullptr;
 static HWINEVENTHOOK g_fullscreenWinEventHook = nullptr;
 static HWINEVENTHOOK g_fullscreenMoveSizeHook = nullptr;
+static HWINEVENTHOOK g_fullscreenMinimizeStartHook = nullptr;
+static HWINEVENTHOOK g_fullscreenMinimizeEndHook = nullptr;
 static tools3000::core::SubscriptionId g_hostThemeSubId = 0;
 static std::atomic<ULONGLONG> g_lastQuietIdleTrimTick{0};
 static uint32_t g_fullscreenGuardTickCounter = 0;
@@ -602,8 +606,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
         return exitCode;
     }
 
-    // 提升进程优先级为 HIGH_PRIORITY_CLASS，确保在高负荷系统下鼠标手势与全局热键调度不被饿死
-    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+    // 托盘常驻用 ABOVE_NORMAL。键盘钩子线程自己是 HIGHEST，不再把整个进程抬到 HIGH，
+    // 避免空闲时鼠标钩子和后台线程抢在前台程序前面。
+    SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
 
     // 独立短命零常驻 File Locksmith 文件占用解锁弹窗 (--unlock "<path>" 或 --unlock=<path>)
     // 跳过单实例互斥锁、全局钩子、托盘与 WebView2，退出即由 OS 100% 归零全部物理与虚拟内存。
@@ -769,6 +774,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
     tools3000::core::Logger::setRetentionDays(
         tools3000::core::ConfigManager::instance().get<uint32_t>("/general/logRetentionDays", 7)
     );
+    // 应用索引在 Search 插件装好便携目录后预热；仅原生启动器时则在首次 Alt+Space 预热。
     {
         const std::string configuredLogLevel =
             tools3000::core::ConfigManager::instance().get<std::string>(
@@ -919,9 +925,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
 
     // ── 7. 初始化其他子系统 ──────────────────────────────────────────────
     const auto cliLaunchWorkspace = extractLaunchWorkspaceArg();
-    const bool silentStart = hasCommandLineFlag(L"--silent") ||
-                             hasCommandLineFlag(L"--autostart") ||
-                             cliLaunchWorkspace.has_value();
     initializeSubsystems(hwndMessage, false);
     if (cliLaunchWorkspace.has_value() && !cliLaunchWorkspace->empty()) {
         const std::string wsIdUtf8 = tools3000::core::WinUtils::wstringToUtf8(*cliLaunchWorkspace);
@@ -945,11 +948,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
             PostQuitMessage(0);
         } else if (_wcsicmp(scenario->c_str(), L"search-first-open") == 0) {
             g_performanceScenarioOutput = *output;
-            tools3000::ui::SearchWindow::instance().show(hInstance);
-            // SearchWindow::show records search.hostShow synchronously. Keep
-            // the surface visible for one short message-pump turn so its real
-            // HWND/WebView creation work is not skipped, then cleanly hide and
-            // exit the benchmark-owned host.
+            tools3000::ui::NativeCommandWindow::instance().toggleSearch();
+            // Native launcher show path. Keep the surface visible for one short
+            // message-pump turn, then cleanly hide and exit the benchmark host.
             SetTimer(hwndMessage, TIMER_ID_PERFORMANCE_BASELINE, 250, nullptr);
         } else {
             LOG_ERROR("Unknown performance baseline scenario: {}",
@@ -958,15 +959,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
         }
     }
 
-    // 用户主动启动时直接呈现设置；开机自启动使用 --silent 静默驻留托盘。
-    if (!silentStart) {
-        showSettingsWindow();
-        // 仅用户主动启动时反馈成功；登录自启动的 --silent 必须真正安静。
-        tools3000::core::EventBus::instance().publish(
-            tools3000::core::ShowToastEvent{
-                tools3000::core::trWCstr(L"Tools3000 已启动", L"Tools3000 started")});
-    }
-
+    // 启动只驻留托盘，不弹设置窗口。设置仍可从托盘菜单打开；
+    // 程序已在运行时再次启动，会唤醒已有实例的设置窗口。
     LOG_INFO("程序启动完成，进入消息循环");
 
     // ── 8. 消息循环 ──────────────────────────────────────────────────────
@@ -981,7 +975,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
     // ── 9. 清理与退出 ────────────────────────────────────────────────────
     LOG_INFO("收到退出消息，准备清理");
     const int finalExitCode = (messageResult == -1) ? 1 : static_cast<int>(msg.wParam);
-    // 顶层退场熔断守卫：正常关闭仅需 ~200ms；若任意插件/COM 在卸载期间意外死锁超过 8000ms，强制终结避免永久驻留锁文件。
+    // 先落盘统计与配置，再进入可能阻塞数秒的插件卸载；熔断看门狗从这一刻起算 8 秒。
+    tools3000::core::FeatureUsage::flush(true);
+    (void)tools3000::core::ConfigManager::instance().flush();
     std::thread([finalExitCode]() {
         Sleep(8000);
         TerminateProcess(GetCurrentProcess(), static_cast<UINT>(finalExitCode));
@@ -1109,6 +1105,12 @@ bool checkSingleInstance() {
         } else if (msgLaunch != 0) {
             PostMessageW(HWND_BROADCAST, msgLaunch, 0, 0);
         }
+        return false;
+    }
+
+    // 开机时注册表和计划任务会各拉起一次。后启动的那个带着 --silent，
+    // 不能把已经在托盘里的实例再叫到前台。
+    if (hasCommandLineFlag(L"--silent") || hasCommandLineFlag(L"--autostart")) {
         return false;
     }
 
@@ -1277,12 +1279,10 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     tray.onScreenshot([]() { tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerScreenshotEvent{}); });
     tray.onRecording([]() { tools3000::core::EventBus::instance().publish(tools3000::core::ActionToggleRecordingEvent{}); });
     tray.onSearch([]() {
-        auto& searchWnd = tools3000::ui::SearchWindow::instance();
-        if (searchWnd.isForegroundActive()) searchWnd.minimize();
-        else searchWnd.show(GetModuleHandleW(nullptr));
+        tools3000::ui::NativeCommandWindow::instance().toggleSearch();
     });
     tray.onClipboard([]() {
-        tools3000::ui::ClipboardWindow::instance().show(GetModuleHandleW(nullptr));
+        tools3000::ui::ClipboardWindow::instance().toggle();
     });
     tray.onPauseGesture([]() { tools3000::core::EventBus::instance().publish(tools3000::core::ActionToggleGesturePauseEvent{}); });
     tray.onRestartElevated([hwnd]() {
@@ -1455,16 +1455,10 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             : tools3000::core::HotkeyDef::fromString(folderSearchText).value_or(tools3000::core::HotkeyDef{});
 
         auto openSearchWithScope = [](bool forceCurrentFolderScope) {
+            (void)forceCurrentFolderScope;
             if (!g_searchFeatureEnabled.load(std::memory_order_acquire)) {
                 return;
             }
-            auto& searchWnd = tools3000::ui::SearchWindow::instance();
-            if (!forceCurrentFolderScope && searchWnd.isForegroundActive()) {
-                // 搜索窗口当前已在最前台获焦：再次按快捷键优雅最小化到任务栏，完整保留搜索结果与滚动状态
-                searchWnd.minimize();
-                return;
-            }
-            // 必须在 show() 改变前台窗口之前捕获真实前台句柄，供全屏避让与活动文件夹探测使用
             HWND prevFg = GetForegroundWindow();
             auto& cfg = tools3000::core::ConfigManager::instance();
             if (cfg.get<bool>("/search/autoBypassFullscreen", true)) {
@@ -1473,20 +1467,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                     return;
                 }
             }
-            const bool autoScopeEnabled = cfg.get<bool>("/search/autoScopeActiveFolder", false);
-            const bool isSearchSelf = (prevFg && prevFg == searchWnd.getHwnd());
-            if (forceCurrentFolderScope || autoScopeEnabled) {
-                if (!isSearchSelf) {
-                    const std::string detectedFolder =
-                        tools3000::core::detectActiveFolderForWindow(prevFg, 80);
-                    searchWnd.applyFolderScope(detectedFolder);
-                }
-            } else if (!isSearchSelf) {
-                // 普通全局呼出且未开启自动限定：主动清零上次可能由专属热键注入的文件夹作用域，确保纯净全盘秒搜
-                searchWnd.applyFolderScope("");
-            }
-            // 无论窗口处于隐藏、最小化在任务栏还是被其他应用遮挡，一律毫秒还原并置前聚焦搜索框
-            searchWnd.show(GetModuleHandleW(nullptr));
+            tools3000::ui::NativeCommandWindow::instance().toggleSearch();
         };
         auto toggleSearchSafe = [openSearchWithScope]() {
             openSearchWithScope(false);
@@ -1650,18 +1631,14 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     // 独立初始化空格快速预览开关与事件订阅（绝不耦合 search 模块启停，防止关闭搜索后空格开关失效）
     {
         auto& cfg = tools3000::core::ConfigManager::instance();
-        const bool quickLookEnabled = cfg.has("/plugins/quick_look/enabled")
-            ? cfg.get<bool>("/plugins/quick_look/enabled", false)
-            : cfg.get<bool>("/quicklook/enabled", false);
-        g_quickLookEnabled.store(quickLookEnabled, std::memory_order_release);
+        (void)cfg;
+        g_quickLookEnabled.store(false, std::memory_order_release);
         tools3000::core::EventBus::instance().subscribe<tools3000::core::QuickLookStateChangedEvent>(
-            [](const tools3000::core::QuickLookStateChangedEvent& e) {
-                g_quickLookEnabled.store(e.enabled, std::memory_order_release);
-                if (!e.enabled) {
-                    tools3000::core::MainThreadDispatcher::instance().post([]() {
-                        tools3000::ui::QuickLookWindow::instance().destroy();
-                    });
-                }
+            [](const tools3000::core::QuickLookStateChangedEvent&) {
+                g_quickLookEnabled.store(false, std::memory_order_release);
+                tools3000::core::MainThreadDispatcher::instance().post([]() {
+                    tools3000::ui::QuickLookWindow::instance().destroy();
+                });
             });
     }
 
@@ -1685,7 +1662,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             "Mute Microphone",
             "Translate Selection",
         }, captureEnabledAtLaunch);
-        hm.setHotkeyFeatureEnabled("Pause Gestures", pm.isEnabledAtLaunch("gesture"));
+        hm.setHotkeyFeatureEnabled("Pause Gestures", false);
     }
     const tools3000::core::HotkeyDef translateFallback{tools3000::core::ModKey::Alt, 'X'};
     const auto translateText = tools3000::core::ConfigManager::instance().get<std::string>(
@@ -2190,6 +2167,11 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     });
 
     // 注册应用一键热重启 IPC 处理器
+    tools3000::core::MessageBridge::instance().registerHostHandler("app.quit", [hwnd](const nlohmann::json&) -> nlohmann::json {
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        return {{"success", true}};
+    });
+
     tools3000::core::MessageBridge::instance().registerHostHandler("app.restart", [hwnd](const nlohmann::json&) -> nlohmann::json {
         if (g_restartLaunchStarted.exchange(true, std::memory_order_acq_rel)) {
             return {{"success", true}, {"alreadyRestarting", true}};
@@ -2296,11 +2278,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             showSettingsWindow();
             tools3000::ui::SettingsWindow::instance().navigateTo("/about");
         } else if (action == "search") {
-            auto& searchWnd = tools3000::ui::SearchWindow::instance();
-            if (searchWnd.isForegroundActive()) searchWnd.minimize();
-            else searchWnd.show(GetModuleHandleW(nullptr));
+            tools3000::ui::NativeCommandWindow::instance().toggleSearch();
         } else if (action == "clipboard") {
-            tools3000::ui::ClipboardWindow::instance().show(GetModuleHandleW(nullptr));
+            tools3000::ui::ClipboardWindow::instance().toggle();
         } else if (action == "screenshot") {
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerScreenshotEvent{});
         } else if (action == "recording") {
@@ -2753,7 +2733,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             hm.registerHotkey("Toggle Clipboard", resolveDef(s.hotkey), []() {
                 if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().toggle(GetModuleHandleW(nullptr));
+                    tools3000::ui::ClipboardWindow::instance().toggle();
                 });
             });
 
@@ -3063,11 +3043,16 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                     tools3000::ui::ClipboardWindow::instance().markPasteKeepOpenSession();
                 });
             }
+            const bool oneShot = params.is_object() && params.value("oneShot", false);
             const bool ok = tools3000::clipboard::ClipboardManager::instance().activateItem(
                 id, plainTextOnly, autoPaste, prevHwnd);
-            LOG_INFO("Clipboard IPC pasteItem: id={}, plain={}, autoPaste={}, hideAfter={}, hasTarget={}, ok={}",
-                     id, plainTextOnly, autoPaste, hideAfter, prevHwnd != nullptr, ok);
-            return {{"success", ok}};
+            bool removed = false;
+            if (ok && oneShot) {
+                removed = tools3000::clipboard::ClipboardManager::instance().deleteItem(id);
+            }
+            LOG_INFO("Clipboard IPC pasteItem: id={}, plain={}, autoPaste={}, hideAfter={}, oneShot={}, hasTarget={}, ok={}",
+                     id, plainTextOnly, autoPaste, hideAfter, oneShot, prevHwnd != nullptr, ok);
+            return {{"success", ok}, {"removed", removed}};
         });
 
         auto extractIdList = [](const nlohmann::json& params) -> std::vector<uint64_t> {
@@ -3414,7 +3399,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
 
         mb.registerHostHandler("clipboard.showWindow", [](const nlohmann::json&) -> nlohmann::json {
             tools3000::core::MainThreadDispatcher::instance().post([]() {
-                tools3000::ui::ClipboardWindow::instance().show(GetModuleHandleW(nullptr));
+                tools3000::ui::ClipboardWindow::instance().toggle();
             });
             return {{"success", true}};
         });
@@ -3862,13 +3847,29 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     g_fullscreenMoveSizeHook = SetWinEventHook(
         EVENT_SYSTEM_MOVESIZEEND,
+        EVENT_SYSTEM_MOVESIZEEND,
+        nullptr,
+        FullscreenGuardWinEventProc,
+        0,
+        0,
+        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    g_fullscreenMinimizeStartHook = SetWinEventHook(
+        EVENT_SYSTEM_MINIMIZESTART,
+        EVENT_SYSTEM_MINIMIZESTART,
+        nullptr,
+        FullscreenGuardWinEventProc,
+        0,
+        0,
+        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    g_fullscreenMinimizeEndHook = SetWinEventHook(
+        EVENT_SYSTEM_MINIMIZEEND,
         EVENT_SYSTEM_MINIMIZEEND,
         nullptr,
         FullscreenGuardWinEventProc,
         0,
         0,
         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-    SetTimer(hwnd, TIMER_ID_FULLSCREEN_GUARD, 2000, nullptr);
+    SetTimer(hwnd, TIMER_ID_FULLSCREEN_GUARD, 15000, nullptr);
     syncForegroundFullscreenState(true);
 
     // 7. UI Overlay 初始化
@@ -3966,20 +3967,12 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     //    默认按需懒创建（结合 DWMWA_CLOAK 原子揭幕与原生背景），使静默冷启动与长闲置态保持 0 WebView2 进程 / 0 MB 占用，
     //    彻底消除开机 7 进程 ~359MB 常驻内存及机械硬盘开机 I/O 风暴。
     const auto& startupResBudgets = tools3000::core::currentAdaptiveResourceBudgets();
-    if (startupResBudgets.preloadTrayWebViewOnStartup) {
-        tools3000::ui::TrayWindow::instance().preload(GetModuleHandleW(nullptr));
-    }
+    (void)startupResBudgets;
+    // WebView2 已从产品入口移除：不预热托盘/搜索 WebView，--show-search 也走原生启动器。
+    (void)preloadSettings;
 
-    // 用户主动启动时预热设置页；开机静默驻留不额外预热完整设置页。
-    if (preloadSettings) preloadSettingsWindow(GetModuleHandleW(nullptr));
-
-    if (startupResBudgets.preloadSearchWebViewOnStartup) {
-        tools3000::ui::SearchWindow::instance().preload(GetModuleHandleW(nullptr));
-    }
-    // Debug/console startup still follows the on-demand service contract.
-    // Only an explicit request to open Search may count as user activation.
     if (hasCommandLineFlag(L"--show-search")) {
-        tools3000::ui::SearchWindow::instance().show(GetModuleHandleW(nullptr));
+        tools3000::ui::NativeCommandWindow::instance().toggleSearch();
     }
 
     // 9. 更新检查与升级后离线更新日志（What's New）状态初始化：
@@ -3999,11 +3992,16 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             }
         });
     });
-    tools3000::core::UpdateChecker::instance().checkAsync(false);
+    const bool quietBoot =
+        hasCommandLineFlag(L"--silent") || hasCommandLineFlag(L"--autostart");
+    if (!quietBoot) {
+        tools3000::core::UpdateChecker::instance().checkAsync(false);
+    }
     // 零额外线程的运行期周期更新检查（30 分钟轻触一次，由 UpdateChecker 统一执行“成功 6 小时 / 断网失败 30 分钟重试”门控）
     if (hwnd && IsWindow(hwnd)) {
-        SetTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK,
-                 tools3000::core::UpdateChecker::PeriodicCheckTickMs, nullptr);
+        const UINT firstUpdateTickMs = quietBoot ? (12u * 60u * 1000u)
+                                                 : tools3000::core::UpdateChecker::PeriodicCheckTickMs;
+        SetTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK, firstUpdateTickMs, nullptr);
     }
 
     // 重新锚定宿主崩溃处理器，防止 WebView2 Crashpad 在预热期间覆盖全局异常过滤器
@@ -4033,6 +4031,14 @@ void shutdownSubsystems() {
     if (g_fullscreenMoveSizeHook) {
         UnhookWinEvent(g_fullscreenMoveSizeHook);
         g_fullscreenMoveSizeHook = nullptr;
+    }
+    if (g_fullscreenMinimizeStartHook) {
+        UnhookWinEvent(g_fullscreenMinimizeStartHook);
+        g_fullscreenMinimizeStartHook = nullptr;
+    }
+    if (g_fullscreenMinimizeEndHook) {
+        UnhookWinEvent(g_fullscreenMinimizeEndHook);
+        g_fullscreenMinimizeEndHook = nullptr;
     }
     tools3000::core::HotkeyManager::instance().setFullscreenSuspended(false);
     tools3000::core::MouseHook::instance().setFullscreenSuspended(false);
@@ -4068,7 +4074,6 @@ void shutdownSubsystems() {
     tools3000::ui::PasteQueueOverlay::instance().shutdown();
     tools3000::ui::ToastOverlay::instance().shutdown();
     tools3000::ui::SpotlightOverlay::instance().shutdown();
-    tools3000::ui::WebViewEnvironmentManager::instance().shutdown();
     tools3000::core::RemoteMasterEngine::instance().shutdown();
     tools3000::core::WinUtils::emergencyFlushInputState();
     tools3000::core::StatsManager::instance().shutdown();
@@ -4080,7 +4085,9 @@ void shutdownSubsystems() {
 }
 
 void showSettingsWindow() {
-    tools3000::tray::TrayIcon::instance().ensureCreated();
+    if (!tools3000::tray::TrayIcon::isHiddenByConfig()) {
+        tools3000::tray::TrayIcon::instance().ensureCreated();
+    }
     auto& settingsWnd = tools3000::ui::SettingsWindow::instance();
     tools3000::ui::SettingsWindowConfig config;
     int wx = -1, wy = -1, ww = -1, wh = -1;
@@ -4098,20 +4105,7 @@ void showSettingsWindow() {
 }
 
 void preloadSettingsWindow(HINSTANCE hInstance) {
-    auto& settingsWnd = tools3000::ui::SettingsWindow::instance();
-    tools3000::ui::SettingsWindowConfig config;
-    int wx = -1, wy = -1, ww = -1, wh = -1;
-    if (parseWindowPos(wx, wy, ww, wh) && ww > 0 && wh > 0) {
-        config.posX = wx;
-        config.posY = wy;
-        config.width = ww;
-        config.height = wh;
-        config.hasCustomPlacement = true;
-        config.startCentered = false;
-    }
-    config.devServerUrl = "http://localhost:5173";
-    settingsWnd.setConfig(config);
-    settingsWnd.preload(hInstance);
+    (void)hInstance;
 }
 
 static bool isAnyHostSurfaceActive() noexcept {
@@ -4151,8 +4145,7 @@ static void cleanupQuietIdleWorkingSet(HWND hwnd) {
     const bool overlayBusy =
         tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible() ||
         tools3000::core::KeyboardHook::instance().isRecordingMode() ||
-        tools3000::ui::SpotlightOverlay::instance().isActive() ||
-        tools3000::ui::WebViewEnvironmentManager::instance().isInitializing();
+        tools3000::ui::SpotlightOverlay::instance().isActive();
     if (mousePressed || overlayBusy) {
         if (hwnd && IsWindow(hwnd)) {
             SetTimer(hwnd, TIMER_ID_QUIET_IDLE_CLEANUP, 3000, nullptr);
@@ -4173,12 +4166,6 @@ static void maybeRunIdleMemoryWatermarkTrim(HWND hwnd) {
     // 既根治后台长时间飘高，又在机械硬盘上防高频清页造成 pagefile 硬缺页卡顿。
     const auto& resBudgets = tools3000::core::currentAdaptiveResourceBudgets();
 
-    // 若全部 5 个 WebView2 窗口均已闲置销毁且静默超过硬件分级宽限期，释放共享环境以归零浏览器/GPU/Utility 进程群
-    if (!isAnyHostSurfaceActive()) {
-        (void)tools3000::ui::WebViewEnvironmentManager::instance().releaseEnvironmentIfIdle(
-            resBudgets.webViewEnvZeroRefReleaseMs);
-    }
-
     const ULONGLONG kWatermarkCooldownMs = resBudgets.idleTrimCooldownMs;
     const SIZE_T kPrivateWsWatermarkBytes = resBudgets.idlePrivateWsWatermarkBytes;
     const SIZE_T kTotalWsWatermarkBytes = resBudgets.idleTotalWsWatermarkBytes;
@@ -4188,8 +4175,7 @@ static void maybeRunIdleMemoryWatermarkTrim(HWND hwnd) {
     if (lastTrim != 0 && now >= lastTrim && (now - lastTrim) < kWatermarkCooldownMs) {
         return;
     }
-    if (tools3000::ui::WebViewEnvironmentManager::instance().isInitializing() ||
-        isAnyHostSurfaceActive()) {
+    if (isAnyHostSurfaceActive()) {
         return;
     }
 
@@ -4309,6 +4295,10 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             tools3000::tray::TrayIcon::instance().ensureCreated(hwnd);
             return 0;
         }
+        if (wParam == tools3000::tray::TrayIcon::TIMER_ID_TRAY_OVERFLOW) {
+            tools3000::tray::TrayIcon::instance().tuckIntoOverflow();
+            return 0;
+        }
     }
 
     if (msg == WM_HOTKEY) {
@@ -4325,7 +4315,9 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 
     static UINT msgShowBroadcast = RegisterWindowMessageW(L"Tools3000_ShowSettings_Broadcast");
     if (msg == msgShowBroadcast || msg == WM_TOOLS3000_SHOW_SETTINGS) {
-        tools3000::tray::TrayIcon::instance().ensureCreated(hwnd);
+        if (!tools3000::tray::TrayIcon::isHiddenByConfig()) {
+            tools3000::tray::TrayIcon::instance().ensureCreated(hwnd);
+        }
         showSettingsWindow();
         return 0;
     }
@@ -4459,6 +4451,18 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         if (g_fullscreenWinEventHook) {
             UnhookWinEvent(g_fullscreenWinEventHook);
             g_fullscreenWinEventHook = nullptr;
+        }
+        if (g_fullscreenMoveSizeHook) {
+            UnhookWinEvent(g_fullscreenMoveSizeHook);
+            g_fullscreenMoveSizeHook = nullptr;
+        }
+        if (g_fullscreenMinimizeStartHook) {
+            UnhookWinEvent(g_fullscreenMinimizeStartHook);
+            g_fullscreenMinimizeStartHook = nullptr;
+        }
+        if (g_fullscreenMinimizeEndHook) {
+            UnhookWinEvent(g_fullscreenMinimizeEndHook);
+            g_fullscreenMinimizeEndHook = nullptr;
         }
         if (g_powerNotify) {
             UnregisterSuspendResumeNotification(g_powerNotify);
