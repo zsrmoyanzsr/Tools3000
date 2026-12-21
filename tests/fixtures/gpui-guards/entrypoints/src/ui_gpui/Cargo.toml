@@ -1,0 +1,7 @@
+[package]
+name = "gpui_guard_entrypoints"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+webview2 = "0.1"
