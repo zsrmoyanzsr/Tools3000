@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "search/LauncherBackend.h"
+
 namespace tools3000::ui {
 
 class NativeCommandWindow {
@@ -25,6 +27,7 @@ public:
 
 private:
     struct CommandRow {
+        std::string id;
         std::wstring title;
         std::wstring subtitle;
         std::wstring iconPath;
@@ -85,6 +88,7 @@ private:
     bool m_dragSelecting = false;
     std::vector<std::pair<std::wstring, size_t>> m_undo;
     std::vector<CommandRow> m_rows;
+    tools3000::search::LauncherBackend m_launcher;
     int m_selected = 0;
     POINT m_hoverGateOrigin{};
     bool m_hoverArmed = false;

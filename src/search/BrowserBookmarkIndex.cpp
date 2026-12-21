@@ -621,7 +621,7 @@ nlohmann::json BrowserBookmarkIndex::searchEntriesToJson(
     size_t limit,
     int minScore) {
     const auto terms = splitTermsLower(query);
-    const size_t cap = limit == 0 ? 50u : (std::min<size_t>)(limit, 200u);
+    const size_t cap = limit == 0 ? 50u : limit;
 
     struct ScoredBookmark {
         const BookmarkEntry* entry;
