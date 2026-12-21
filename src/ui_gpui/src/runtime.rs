@@ -1,4 +1,5 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -7,6 +8,32 @@ use crate::bridge::{
     Bridge, HostCallbacks, HostMessage, HostResponse, ProtocolError, T3kGpuiHostV1, ABI_VERSION,
 };
 use async_channel::{Receiver, Sender};
+
+#[cfg(windows)]
+mod platform_wake {
+    pub const WM_QUIT: u32 = 0x0012;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn PostThreadMessageW(thread_id: u32, message: u32, wparam: usize, lparam: isize) -> i32;
+    }
+
+    pub fn current_thread_id() -> u32 {
+        // SAFETY: GetCurrentThreadId has no parameters and no return-value invariants.
+        unsafe { GetCurrentThreadId() }
+    }
+
+    pub fn post_quit(thread_id: u32) -> bool {
+        // SAFETY: the ID comes from the dedicated GPUI thread and remains valid
+        // until its lifecycle publishes a terminal state.
+        unsafe { PostThreadMessageW(thread_id, WM_QUIT, 0, 0) != 0 }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RuntimeError {
@@ -78,14 +105,18 @@ impl Lifecycle {
     }
 
     fn begin_stop(&self) -> Result<bool, RuntimeError> {
+        self.begin_stop_with(|| ()).map(|value| value.is_some())
+    }
+
+    fn begin_stop_with<T>(&self, action: impl FnOnce() -> T) -> Result<Option<T>, RuntimeError> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match *state {
             State::Created => Err(RuntimeError::NotStarted),
             State::Starting | State::Ready => {
                 *state = State::Stopping;
-                Ok(true)
+                Ok(Some(action()))
             }
-            State::Stopping | State::Stopped | State::Failed => Ok(false),
+            State::Stopping | State::Stopped | State::Failed => Ok(None),
         }
     }
 
@@ -151,6 +182,7 @@ pub(crate) struct RuntimeInner {
     command_rx: Receiver<RuntimeCommand>,
     lifecycle: Lifecycle,
     bridge: Bridge,
+    gpui_thread_id: AtomicU32,
 }
 
 impl RuntimeInner {
@@ -161,6 +193,7 @@ impl RuntimeInner {
             command_rx,
             lifecycle: Lifecycle::new(),
             bridge: Bridge::default(),
+            gpui_thread_id: AtomicU32::new(0),
         }
     }
 
@@ -212,14 +245,30 @@ impl RuntimeInner {
     }
 
     pub fn request_stop(&self) -> Result<(), RuntimeError> {
-        if self.lifecycle.begin_stop()? {
-            match self.command_tx.try_send(RuntimeCommand::Shutdown) {
-                Ok(()) => Ok(()),
-                Err(_) => Ok(()),
+        // GPUI's Windows quit path posts WM_QUIT. Post it directly to the
+        // dedicated thread so shutdown does not depend on an idle foreground
+        // command task being polled when no daily window exists.
+        let posted = self.lifecycle.begin_stop_with(|| {
+            #[cfg(windows)]
+            {
+                let thread_id = self.gpui_thread_id.load(Ordering::Acquire);
+                thread_id != 0 && platform_wake::post_quit(thread_id)
             }
-        } else {
-            Ok(())
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        })?;
+        let Some(posted) = posted else {
+            return Ok(());
+        };
+        if posted {
+            return Ok(());
         }
+        // Before the Windows message queue exists (and on other platforms),
+        // let the command pump perform the normal quit path.
+        let _ = self.command_tx.try_send(RuntimeCommand::Shutdown);
+        Ok(())
     }
 
     pub fn wait_stopped(&self, timeout: Duration) -> Result<(), RuntimeError> {
@@ -227,6 +276,9 @@ impl RuntimeInner {
     }
 
     fn run_thread(self: Arc<Self>) {
+        #[cfg(windows)]
+        self.gpui_thread_id
+            .store(platform_wake::current_thread_id(), Ordering::Release);
         let runtime_for_run = Arc::clone(&self);
         let result = catch_unwind(AssertUnwindSafe(|| {
             gpui_platform::application().run(move |cx| {
@@ -318,12 +370,17 @@ mod tests {
     use super::*;
     use crate::bridge::CAPABILITIES;
     use serde_json::json;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
 
     #[test]
     fn abi_version_and_capabilities_are_stable() {
         assert_eq!(ABI_VERSION, 1);
-        assert_eq!(CAPABILITIES, crate::launcher::CAPABILITY | crate::clipboard::CAPABILITY | crate::settings::CAPABILITY);
+        assert_eq!(
+            CAPABILITIES,
+            crate::launcher::CAPABILITY
+                | crate::clipboard::CAPABILITY
+                | crate::settings::CAPABILITY
+        );
         assert_eq!(CAPABILITIES & !0b111, 0);
     }
 
@@ -371,6 +428,23 @@ mod tests {
             lifecycle.wait_stopped(Duration::from_millis(1)),
             Err(RuntimeError::NotStarted)
         );
+    }
+
+    #[test]
+    fn stop_transition_runs_wake_action_only_once() {
+        let lifecycle = Lifecycle::new();
+        lifecycle.try_start().unwrap();
+        lifecycle.mark_ready();
+        let wake_count = Arc::new(AtomicU32::new(0));
+        let count_for_wake = Arc::clone(&wake_count);
+        assert_eq!(
+            lifecycle.begin_stop_with(|| {
+                count_for_wake.fetch_add(1, Ordering::SeqCst);
+            }),
+            Ok(Some(()))
+        );
+        assert_eq!(lifecycle.begin_stop_with(|| unreachable!()), Ok(None));
+        assert_eq!(wake_count.load(Ordering::SeqCst), 1);
     }
 
     #[test]

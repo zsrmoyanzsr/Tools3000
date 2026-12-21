@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -139,14 +140,22 @@ public:
         // terminal state: wait_stopped never calls host code, and the runtime
         // fails pending host requests before publishing on_stopped. The host
         // message loop has already ended, so no main-thread handler can be
-        // in flight here. The timeout bounds a stuck GPUI thread.
+        // in flight here. The runtime wakes the dedicated GPUI thread through
+        // the same Windows quit mechanism used by GPUI itself. Keep the wait
+        // bounded so a stuck GPUI thread still cannot block process exit.
+        constexpr std::int32_t shutdownTimeoutMs = 3'000;
+        const auto stopStarted = std::chrono::steady_clock::now();
         const int32_t requested = t3k_gpui_request_stop();
         if (requested != T3K_GPUI_OK && requested != T3K_GPUI_ALREADY_STOPPED) {
             LOG_ERROR("GPUI request_stop failed: {}", requested);
         }
-        const int32_t stopped = t3k_gpui_wait_stopped(3000);
+        const int32_t stopped = t3k_gpui_wait_stopped(shutdownTimeoutMs);
         if (stopped != T3K_GPUI_OK) {
-            LOG_ERROR("GPUI did not stop within 3000ms: {}", stopped);
+            LOG_ERROR("GPUI did not stop within {}ms: {}", shutdownTimeoutMs, stopped);
+        } else {
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - stopStarted).count();
+            LOG_INFO("GPUI stop completed in {}ms", elapsedMs);
         }
     }
 
