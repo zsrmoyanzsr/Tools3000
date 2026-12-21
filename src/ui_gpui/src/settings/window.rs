@@ -800,7 +800,8 @@ impl SettingsView {
             gpui::ScrollDelta::Pixels(delta) => delta.y,
             gpui::ScrollDelta::Lines(delta) => px(delta.y * SCROLL_STEP),
         };
-        let next = self.page_scroll + f32::from(delta);
+        // Positive GPUI deltas mean wheel-up; page_scroll grows downward.
+        let next = self.page_scroll - f32::from(delta);
         let status_banners = usize::from(self.error.is_some())
             + usize::from(self.hotkey_error.is_some())
             + usize::from(self.saving);

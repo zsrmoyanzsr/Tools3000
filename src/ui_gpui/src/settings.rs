@@ -75,6 +75,9 @@ fn show(bridge: &Bridge, cx: &mut AsyncApp, page: Option<SettingsPage>, reload: 
                     view.navigate_to(page, cx);
                 }
                 view.mark_shown();
+                // Geometry may have been applied through raw Win32 while the
+                // window was hidden; sync GPUI's viewport before the first paint.
+                window.bounds_changed(cx);
                 crate::window_shell::show_window(window);
                 window.activate_window();
                 emit_visibility(bridge, true);
@@ -145,7 +148,9 @@ fn show(bridge: &Bridge, cx: &mut AsyncApp, page: Option<SettingsPage>, reload: 
                 let visible = SETTINGS_VISIBLE.with(|visible| visible.get());
                 let pending_page = SETTINGS_PENDING_PAGE.with(|pending| pending.take());
                 let _ = handle.update(cx, |view, window, cx| {
-                    view.set_hwnd(crate::window_shell::window_hwnd(window));
+                    let hwnd = crate::window_shell::window_hwnd(window);
+                    view.set_hwnd(hwnd);
+                    crate::window_shell::force_dark_titlebar(hwnd);
                     if let Some(page) = pending_page {
                         view.navigate_to(page, cx);
                     }
@@ -193,6 +198,7 @@ pub(crate) fn show_loaded_window(bridge: &Bridge, cx: &mut AsyncApp) {
             if handle
                 .update(cx, |view, window, cx| {
                     view.mark_shown();
+                    window.bounds_changed(cx);
                     crate::window_shell::show_window(window);
                     cx.notify();
                 })
