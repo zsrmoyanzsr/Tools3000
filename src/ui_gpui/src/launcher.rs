@@ -525,6 +525,7 @@ struct Launcher {
     request_generation: u64,
     visibility_generation: u64,
     show_generation: u64,
+    results_generation: u64,
     hovered_row: Option<usize>,
     scrollbar_hovered: bool,
     scrollbar_drag: Option<f32>,
@@ -566,6 +567,7 @@ impl Launcher {
             request_generation: 0,
             visibility_generation: 0,
             show_generation: 0,
+            results_generation: 0,
             hovered_row: None,
             scrollbar_hovered: false,
             scrollbar_drag: None,
@@ -835,6 +837,7 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) {
         self.query_state.apply_result(result);
+        self.results_generation = self.results_generation.wrapping_add(1);
         self.query_status = LauncherQueryStatus::Ready;
         self.sync_window_height(window, cx);
         self.reset_hover_gate();
@@ -1965,6 +1968,7 @@ impl Render for Launcher {
         } else {
             let scroll_offset = self.query_state.list().scroll_offset();
             let selected = self.query_state.list().selected();
+            let results_generation = self.results_generation;
             let mut list = div()
                 .id("launcher-results")
                 .relative()
@@ -2015,106 +2019,116 @@ impl Render for Launcher {
                 } else {
                     String::new()
                 };
-                list = list.child(
-                    div()
-                        .id(ElementId::named_usize("launcher-row", absolute_index))
-                        .h(px(geometry::LAUNCHER_ROW_HEIGHT))
-                        .mx(px(geometry::SPACE_SM))
-                        .flex()
-                        .items_center()
-                        .pl(px(geometry::SPACE_MD))
-                        .pr(px(geometry::SPACE_MD))
-                        .gap(px(geometry::SPACE_MD))
-                        .relative()
-                        .rounded(px(10.0))
-                        .border_1()
-                        .border_color(rgba(0x00000000))
-                        .when(is_selected, |row| {
-                            row.bg(rgb(colors::LAUNCHER_SELECTION_FILL.to_rgb_u32()))
-                                .border_color(rgba(0x0A84FF66))
-                        })
-                        .when(
-                            !is_selected && self.hovered_row == Some(absolute_index),
-                            |row| row.bg(rgb(colors::HOVER.to_rgb_u32())),
-                        )
-                        .cursor(CursorStyle::PointingHand)
-                        .on_mouse_move(cx.listener(move |view, _, _, cx| {
-                            if view.scrollbar_drag.is_none() && view.hover_allowed() {
-                                if view.query_state.list().selected() != Some(absolute_index) {
-                                    view.query_state.list_mut().select(absolute_index);
-                                }
-                                if view.hovered_row != Some(absolute_index) {
-                                    view.hovered_row = Some(absolute_index);
-                                    cx.notify();
-                                }
+                let row_element = div()
+                    .id(ElementId::named_usize("launcher-row", absolute_index))
+                    .h(px(geometry::LAUNCHER_ROW_HEIGHT))
+                    .mx(px(geometry::SPACE_SM))
+                    .flex()
+                    .items_center()
+                    .pl(px(geometry::SPACE_MD))
+                    .pr(px(geometry::SPACE_MD))
+                    .gap(px(geometry::SPACE_MD))
+                    .relative()
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(rgba(0x00000000))
+                    .when(is_selected, |row| {
+                        row.bg(rgb(colors::LAUNCHER_SELECTION_FILL.to_rgb_u32()))
+                            .border_color(rgba(0x0A84FF66))
+                    })
+                    .when(
+                        !is_selected && self.hovered_row == Some(absolute_index),
+                        |row| row.bg(rgb(colors::HOVER.to_rgb_u32())),
+                    )
+                    .cursor(CursorStyle::PointingHand)
+                    .on_mouse_move(cx.listener(move |view, _, _, cx| {
+                        if view.scrollbar_drag.is_none() && view.hover_allowed() {
+                            if view.query_state.list().selected() != Some(absolute_index) {
+                                view.query_state.list_mut().select(absolute_index);
                             }
-                        }))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.query_state.list_mut().select(absolute_index);
-                            view.activate_index(absolute_index, cx);
-                        }))
-                        .when(is_selected, |row| {
-                            row.child(
+                            if view.hovered_row != Some(absolute_index) {
+                                view.hovered_row = Some(absolute_index);
+                                cx.notify();
+                            }
+                        }
+                    }))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.query_state.list_mut().select(absolute_index);
+                        view.activate_index(absolute_index, cx);
+                    }))
+                    .when(is_selected, |row| {
+                        row.child(ui_kit::animate_selection_bar(
+                            ui_kit::generated_id(
+                                "launcher-selection-bar",
+                                results_generation,
+                                absolute_index,
+                            ),
+                            8.0,
+                            10.0,
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(8.0))
+                                .bottom(px(8.0))
+                                .w(px(3.0))
+                                .rounded_full()
+                                .bg(rgb(colors::ACCENT.to_rgb_u32())),
+                        ))
+                    })
+                    .child(
+                        div()
+                            .size(px(36.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(8.0))
+                            .bg(rgb(colors::TILE.to_rgb_u32()))
+                            .border_1()
+                            .border_color(rgba(0xFFFFFF12))
+                            .child(launcher_icon(&row.icon_path, launcher_icon_glyph(row))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
                                 div()
-                                    .absolute()
-                                    .left_0()
-                                    .top(px(8.0))
-                                    .bottom(px(8.0))
-                                    .w(px(3.0))
-                                    .rounded_full()
-                                    .bg(rgb(colors::ACCENT.to_rgb_u32())),
+                                    .w_full()
+                                    .text_size(px(typography::LAUNCHER_TITLE_SIZE))
+                                    .line_height(px(typography::LAUNCHER_TITLE_LINE))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(row.title.clone()),
                             )
-                        })
-                        .child(
-                            div()
-                                .size(px(36.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(8.0))
-                                .bg(rgb(colors::TILE.to_rgb_u32()))
-                                .border_1()
-                                .border_color(rgba(0xFFFFFF12))
-                                .child(launcher_icon(&row.icon_path, launcher_icon_glyph(row))),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .text_size(px(typography::LAUNCHER_TITLE_SIZE))
-                                        .line_height(px(typography::LAUNCHER_TITLE_LINE))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .child(row.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
-                                        .line_height(px(typography::LAUNCHER_SUBTITLE_LINE))
-                                        .text_color(rgb(if is_selected {
-                                            colors::TEXT
-                                        } else {
-                                            colors::MUTED
-                                        }
-                                        .to_rgb_u32()))
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .child(subtitle.to_owned()),
-                                ),
-                        )
-                        .child(keycap(format!("Alt+{badge}"), is_selected)),
-                );
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
+                                    .line_height(px(typography::LAUNCHER_SUBTITLE_LINE))
+                                    .text_color(rgb(if is_selected {
+                                        colors::TEXT
+                                    } else {
+                                        colors::MUTED
+                                    }
+                                    .to_rgb_u32()))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(subtitle.to_owned()),
+                            ),
+                    )
+                    .child(keycap(format!("Alt+{badge}"), is_selected));
+                list = list.child(ui_kit::animate_row_enter(
+                    ui_kit::generated_id("launcher-row-enter", results_generation, absolute_index),
+                    visible_index,
+                    row_element,
+                ));
             }
             if let Some(geometry) = self.scrollbar_geometry() {
                 let (_, list_height) = self.list_geometry();
