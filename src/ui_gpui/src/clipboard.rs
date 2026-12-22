@@ -1373,10 +1373,11 @@ impl Render for ClipboardWindow {
             let range = visible_row_range(&geometry, self.list_scroll_pixels, viewport);
             let mut previous_group = None;
             let mut rows = Vec::new();
-            for row in geometry
+            for (visible_offset, row) in geometry
                 .into_iter()
                 .skip(range.start)
                 .take(range.end - range.start)
+                .enumerate()
             {
                 let item = visible[row.index];
                 let group = date_group(item, now);
@@ -1408,7 +1409,7 @@ impl Render for ClipboardWindow {
                         .top(px(row.top - self.list_scroll_pixels))
                         .h(px(layout::CLIPBOARD_ROW_HEIGHT))
                         .px(px(layout::SPACE_SM))
-                        .child(self.render_row(item, row.index, now, cx))
+                        .child(self.render_row(item, row.index, visible_offset, now, cx))
                         .into_any_element(),
                 );
             }
@@ -1614,6 +1615,7 @@ impl ClipboardWindow {
         &self,
         item: &ClipboardItem,
         index: usize,
+        visible_index: usize,
         now: u64,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1630,7 +1632,8 @@ impl ClipboardWindow {
         let title = row_title(item);
         let meta = row_meta(item, now);
         let tile = render_item_tile(item);
-        div()
+        let refresh_generation = self.refresh_generation;
+        let row_element = div()
             .id(("clipboard-row", item_id))
             .relative()
             .w_full()
@@ -1680,7 +1683,10 @@ impl ClipboardWindow {
                 }),
             )
             .when(is_selected, |this| {
-                this.child(
+                this.child(ui_kit::animate_selection_bar(
+                    ui_kit::generated_id("clipboard-selection-bar", refresh_generation, index),
+                    0.0,
+                    10.0,
                     div()
                         .absolute()
                         .left_0()
@@ -1688,7 +1694,7 @@ impl ClipboardWindow {
                         .bottom_0()
                         .w(px(3.0))
                         .bg(rgb(colors::ACCENT.to_rgb_u32())),
-                )
+                ))
             })
             .child(
                 div()
@@ -1749,7 +1755,12 @@ impl ClipboardWindow {
                                 .child("钉住"),
                         )
                     }),
-            )
+            );
+        ui_kit::animate_row_enter(
+            ui_kit::generated_id("clipboard-row-enter", refresh_generation, index),
+            visible_index,
+            row_element,
+        )
     }
 
     fn render_empty_state(&self, cx: &mut Context<Self>, error: bool) -> AnyElement {
@@ -2319,7 +2330,7 @@ impl Render for ClipboardPreview {
                     .child(body)
                     .into_any_element()
             });
-        ui_kit::animate_show_slide(self.show_generation, root)
+        ui_kit::animate_show_slide_x(self.show_generation, root)
     }
 }
 

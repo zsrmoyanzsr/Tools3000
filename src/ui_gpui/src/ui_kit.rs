@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::{
     div, ease_in_out, ease_out_quint, px, rgb, rgba, Animation, AnimationExt, AnyElement,
-    InteractiveElement, IntoElement, ParentElement, Styled,
+    ElementId, InteractiveElement, IntoElement, ParentElement, Styled,
 };
 
 use crate::theme::{colors, typography};
@@ -19,8 +19,13 @@ pub const SCROLLBAR_THUMB_INSET: f32 = 1.5;
 /// Pointer hit area (in DIP) measured from the right edge of a scrollable list.
 pub const SCROLLBAR_HIT_WIDTH: f32 = 18.0;
 
-pub const SHOW_ANIM_MS: u64 = 170;
+pub const SHOW_ANIM_MS: u64 = 220;
 pub const TOGGLE_ANIM_MS: u64 = 140;
+pub const STAGGER_ANIM_MS: u64 = 360;
+pub const STAGGER_STEP_MS: u64 = 28;
+pub const STAGGER_MAX_STEPS: usize = 6;
+pub const PAGE_ANIM_MS: u64 = 200;
+pub const POP_ANIM_MS: u64 = 180;
 pub const SPINNER_PERIOD_MS: u64 = 900;
 pub const SHIMMER_PERIOD_MS: u64 = 1300;
 
@@ -163,14 +168,27 @@ pub fn render_scrollbar(
         .into_any_element()
 }
 
+/// Slight overshoot ease-out for springy pop-in motion.
+pub fn ease_out_back(delta: f32) -> f32 {
+    const C1: f32 = 1.4;
+    const C3: f32 = C1 + 1.0;
+    let x = delta.clamp(0.0, 1.0) - 1.0;
+    1.0 + C3 * x * x * x + C1 * x * x
+}
+
+/// Builds a unique element id for generated lists (generation + row index).
+pub fn generated_id(prefix: &'static str, generation: u64, index: usize) -> ElementId {
+    ElementId::named_usize(format!("{prefix}-{generation}"), index)
+}
+
 /// Cubic ease-out show animation shared by the floating GPUI windows.
 pub fn show_animation() -> Animation {
     Animation::new(Duration::from_millis(SHOW_ANIM_MS)).with_easing(ease_out_quint())
 }
 
-/// Short ease-out transition used for toggle knobs and selection changes.
+/// Short springy transition used for toggle knobs and selection changes.
 pub fn toggle_animation() -> Animation {
-    Animation::new(Duration::from_millis(TOGGLE_ANIM_MS)).with_easing(ease_out_quint())
+    Animation::new(Duration::from_millis(TOGGLE_ANIM_MS)).with_easing(ease_out_back)
 }
 
 /// Looping ease-in-out animation used by spinners and shimmer bars.
@@ -197,7 +215,8 @@ where
         .into_any_element()
 }
 
-/// Like [`animate_show`] but also lifts the element by 8 DIP as it fades in.
+/// Like [`animate_show`] but also lifts the element as it fades in with a
+/// subtle springy overshoot.
 pub fn animate_show_slide<E>(generation: u64, element: E) -> AnyElement
 where
     E: IntoElement + Styled + 'static,
@@ -205,10 +224,127 @@ where
     element
         .with_animation(
             ("gpui-window-show-slide", generation),
-            show_animation(),
+            Animation::new(Duration::from_millis(SHOW_ANIM_MS)),
             |el, delta| {
-                let offset = (1.0 - delta) * 8.0;
-                el.opacity(delta).relative().top(px(offset))
+                let fade = (1.0 - (1.0 - delta).powi(3)).clamp(0.0, 1.0);
+                let settle = ease_out_back(delta);
+                let offset = (1.0 - settle) * 14.0;
+                el.opacity(fade).relative().top(px(offset))
+            },
+        )
+        .into_any_element()
+}
+
+/// Horizontal slide variant for side preview panels entering from the right.
+pub fn animate_show_slide_x<E>(generation: u64, element: E) -> AnyElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    element
+        .with_animation(
+            ("gpui-window-show-slide-x", generation),
+            Animation::new(Duration::from_millis(SHOW_ANIM_MS)),
+            |el, delta| {
+                let fade = (1.0 - (1.0 - delta).powi(3)).clamp(0.0, 1.0);
+                let settle = ease_out_back(delta);
+                let offset = (1.0 - settle) * 14.0;
+                el.opacity(fade).relative().left(px(offset))
+            },
+        )
+        .into_any_element()
+}
+
+/// Fraction of the stagger animation a row waits before starting.
+pub fn row_enter_delay_fraction(index: usize) -> f32 {
+    let steps = index.min(STAGGER_MAX_STEPS) as f32;
+    (steps * STAGGER_STEP_MS as f32 / STAGGER_ANIM_MS as f32).min(0.55)
+}
+
+/// Staggered fade + rise entrance for result/list rows.
+///
+/// Pass an id that includes the list generation so a fresh result set replays
+/// the cascade; later rows start slightly later and settle first.
+pub fn animate_row_enter<E>(id: impl Into<ElementId>, index: usize, element: E) -> AnyElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    let delay = row_enter_delay_fraction(index);
+    element
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(STAGGER_ANIM_MS)),
+            move |el, delta| {
+                let local = if delay >= 1.0 {
+                    1.0
+                } else {
+                    ((delta - delay) / (1.0 - delay)).clamp(0.0, 1.0)
+                };
+                let eased = 1.0 - (1.0 - local).powi(5);
+                el.opacity(eased).relative().top(px((1.0 - eased) * 10.0))
+            },
+        )
+        .into_any_element()
+}
+
+/// Grows an absolutely positioned selection accent bar from its centre.
+///
+/// `base_inset` is the resting top/bottom inset and `grow` the extra inset the
+/// bar starts from before settling.
+pub fn animate_selection_bar<E>(
+    id: impl Into<ElementId>,
+    base_inset: f32,
+    grow: f32,
+    element: E,
+) -> AnyElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    element
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(TOGGLE_ANIM_MS)).with_easing(ease_out_quint()),
+            move |el, delta| {
+                let eased = delta.clamp(0.0, 1.0);
+                let inset = (1.0 - eased) * grow;
+                el.opacity(eased)
+                    .top(px(base_inset + inset))
+                    .bottom(px(base_inset + inset))
+            },
+        )
+        .into_any_element()
+}
+
+/// Fade + lift for a page body when switching settings pages.
+pub fn animate_page_enter<E>(id: impl Into<ElementId>, element: E) -> AnyElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    element
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(PAGE_ANIM_MS)).with_easing(ease_out_quint()),
+            |el, delta| {
+                let eased = delta.clamp(0.0, 1.0);
+                el.opacity(eased).relative().top(px((1.0 - eased) * 10.0))
+            },
+        )
+        .into_any_element()
+}
+
+/// Fade + slight drop-in with overshoot for popovers and menus.
+pub fn animate_pop<E>(id: impl Into<ElementId>, element: E) -> AnyElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    element
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(POP_ANIM_MS)),
+            |el, delta| {
+                let fade = (1.0 - (1.0 - delta).powi(3)).clamp(0.0, 1.0);
+                let settle = ease_out_back(delta);
+                let offset = (1.0 - settle) * 8.0;
+                el.opacity(fade).relative().top(px(offset))
             },
         )
         .into_any_element()
@@ -331,8 +467,36 @@ mod tests {
 
     #[test]
     fn animation_durations_are_short_and_purposeful() {
-        assert!(SHOW_ANIM_MS >= 120 && SHOW_ANIM_MS <= 220);
+        assert!(SHOW_ANIM_MS >= 120 && SHOW_ANIM_MS <= 240);
         assert!(TOGGLE_ANIM_MS >= 100 && TOGGLE_ANIM_MS <= 180);
+        assert!(STAGGER_ANIM_MS >= 240 && STAGGER_ANIM_MS <= 480);
+        assert!(PAGE_ANIM_MS >= 120 && PAGE_ANIM_MS <= 280);
+        assert!(POP_ANIM_MS >= 120 && POP_ANIM_MS <= 240);
         assert!(SPINNER_PERIOD_MS >= 600 && SPINNER_PERIOD_MS <= 1500);
+    }
+
+    #[test]
+    fn ease_out_back_starts_and_ends_at_rest_with_slight_overshoot() {
+        assert!(ease_out_back(0.0).abs() < 1e-4);
+        assert!((ease_out_back(1.0) - 1.0).abs() < 1e-4);
+        let peak = (0..=100)
+            .map(|step| ease_out_back(step as f32 / 100.0))
+            .fold(0.0_f32, f32::max);
+        assert!(
+            peak > 1.02 && peak < 1.15,
+            "unexpected overshoot peak {peak}"
+        );
+    }
+
+    #[test]
+    fn row_enter_delays_are_staggered_and_capped() {
+        assert_eq!(row_enter_delay_fraction(0), 0.0);
+        assert!(row_enter_delay_fraction(1) > row_enter_delay_fraction(0));
+        assert!(row_enter_delay_fraction(3) > row_enter_delay_fraction(2));
+        assert_eq!(
+            row_enter_delay_fraction(STAGGER_MAX_STEPS),
+            row_enter_delay_fraction(50)
+        );
+        assert!(row_enter_delay_fraction(50) <= 0.55);
     }
 }

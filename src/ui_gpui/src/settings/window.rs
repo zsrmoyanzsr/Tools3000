@@ -77,6 +77,7 @@ pub(super) struct SettingsView {
     scroll_drag: Option<f32>,
     choice_popup: Option<ChoicePopupState>,
     show_generation: u64,
+    page_generation: u64,
 }
 
 impl SettingsView {
@@ -110,6 +111,7 @@ impl SettingsView {
             scroll_drag: None,
             choice_popup: None,
             show_generation: 0,
+            page_generation: 0,
         }
     }
 
@@ -141,6 +143,7 @@ impl SettingsView {
             self.commit_hotkey(cx);
             self.field = None;
             self.page = page;
+            self.page_generation = self.page_generation.wrapping_add(1);
             self.text = hotkey_for_page(page, &self.draft.hotkeys).to_owned();
             self.selection = 0..0;
             self.marked = None;
@@ -577,7 +580,10 @@ impl Render for SettingsView {
                         this.hover(|style| style.bg(rgb(colors::HOVER.to_rgb_u32())))
                     })
                     .when(selected, |this| {
-                        this.child(
+                        this.child(ui_kit::animate_selection_bar(
+                            ui_kit::generated_id("settings-nav-bar", page.index() as u64, 0),
+                            10.0,
+                            8.0,
                             div()
                                 .absolute()
                                 .left(px(-1.))
@@ -586,7 +592,7 @@ impl Render for SettingsView {
                                 .h(px(24.))
                                 .rounded_r(px(2.))
                                 .bg(rgb(colors::ACCENT.to_rgb_u32())),
-                        )
+                        ))
                     })
                     .child(ui_kit::icon(
                         page_icon(page),
@@ -653,6 +659,25 @@ impl Render for SettingsView {
                 }))
                 .child("退出 Tools3000"),
         );
+        let page_generation = self.page_generation;
+        let header = div()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(typography::SETTINGS_TITLE_SIZE))
+                    .line_height(px(typography::SETTINGS_TITLE_LINE))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                    .child(self.page.label()),
+            )
+            .child(
+                div()
+                    .text_size(px(typography::SETTINGS_SUBTITLE_SIZE))
+                    .line_height(px(typography::SETTINGS_SUBTITLE_LINE))
+                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .child(page_description(self.page)),
+            );
         let mut content = div()
             .flex_1()
             .min_w_0()
@@ -660,26 +685,10 @@ impl Render for SettingsView {
             .flex_col()
             .p(px(CONTENT_PADDING))
             .gap_3()
-            .child(
-                div()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(typography::SETTINGS_TITLE_SIZE))
-                            .line_height(px(typography::SETTINGS_TITLE_LINE))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(colors::TEXT.to_rgb_u32()))
-                            .child(self.page.label()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(typography::SETTINGS_SUBTITLE_SIZE))
-                            .line_height(px(typography::SETTINGS_SUBTITLE_LINE))
-                            .text_color(rgb(colors::MUTED.to_rgb_u32()))
-                            .child(page_description(self.page)),
-                    ),
-            );
+            .child(ui_kit::animate_page_enter(
+                ui_kit::generated_id("settings-page-header", page_generation, 0),
+                header,
+            ));
         if let Some(error) = &self.error {
             content = content.child(error_banner(error));
         }
@@ -708,7 +717,10 @@ impl Render for SettingsView {
             .flex_col()
             .gap_4()
             .top(px(-self.page_scroll))
-            .child(page_body);
+            .child(ui_kit::animate_page_enter(
+                ui_kit::generated_id("settings-page-body", page_generation, 0),
+                page_body,
+            ));
         let mut body = div()
             .id("settings-page-viewport")
             .relative()
@@ -2181,7 +2193,13 @@ where
                     .position_mode(AnchoredPositionMode::Local)
                     .snap_to_window_with_margin(px(8.))
                     .offset(point(px(0.), px(42.)))
-                    .child(popup),
+                    .child(ui_kit::animate_pop(
+                        (
+                            "settings-choice-popup-enter",
+                            view.page.index() * 100 + control_index,
+                        ),
+                        popup,
+                    )),
             )
             .with_priority(1),
         );
