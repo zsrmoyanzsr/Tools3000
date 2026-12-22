@@ -689,6 +689,7 @@ void SettingsWindow::refreshLabels() {
     SetWindowTextW(m_navClipboard, zh ? L"剪贴板" : L"Clipboard");
     SetWindowTextW(m_navSearch, zh ? L"搜索" : L"Search");
     SetWindowTextW(m_navCapture, zh ? L"截图" : L"Capture");
+    invalidateNavButtons();
     SetWindowTextW(m_langLabel, zh ? L"语言" : L"Language");
     SetWindowTextW(m_autoStart, zh ? L"开机自动启动" : L"Start with Windows");
     SetWindowTextW(m_hideTray, zh ? L"隐藏托盘图标" : L"Hide tray icon");
@@ -776,13 +777,23 @@ void SettingsWindow::refreshLabels() {
     if (catSel >= 0) SendMessageW(m_searchCategory, CB_SETCURSEL, catSel, 0);
 }
 
+void SettingsWindow::invalidateNavButtons() {
+    if (!m_hwnd) return;
+    for (HWND nav : {m_navGeneral, m_navClipboard, m_navSearch, m_navCapture}) {
+        if (nav) InvalidateRect(nav, nullptr, FALSE);
+    }
+}
+
 void SettingsWindow::showTab(int tab) {
     m_tab = tab;
     showGroup(m_generalCtrls, tab == 0);
     showGroup(m_clipboardCtrls, tab == 1);
     showGroup(m_searchCtrls, tab == 2);
     showGroup(m_captureCtrls, tab == 3);
-    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+    if (m_hwnd) {
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        invalidateNavButtons();
+    }
 }
 
 void SettingsWindow::loadFromConfig() {
