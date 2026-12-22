@@ -70,6 +70,7 @@ private:
     void quitApp();
     void refreshLabels();
     void showTab(int tab);
+    void invalidateNavButtons();
     void applyPersistedPlacementIfAny();
     void persistGeometry();
     bool preferChinese() const;
