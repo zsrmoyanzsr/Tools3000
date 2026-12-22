@@ -555,7 +555,7 @@ set(SEARCH_OBJECT_SOURCES
 add_library(search_objects OBJECT ${SEARCH_OBJECT_SOURCES})
 target_include_directories(search_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(search_objects PUBLIC Tools3000Core
-    nlohmann_json::nlohmann_json spdlog::spdlog advapi32 shell32 bcrypt version windowscodecs propsys ole32 oleaut32
+    nlohmann_json::nlohmann_json spdlog::spdlog advapi32 shell32 shlwapi bcrypt version windowscodecs propsys ole32 oleaut32
 )
 
 # ── 2. Plugin_Gesture (动态库) ────────────────────────────────────────────────
@@ -660,13 +660,14 @@ set_target_properties(Plugin_Keycast PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAK
 set(SEARCH_PLUGIN_OTHER_SOURCES
     src/search/SearchPlugin.cpp
     src/search/SearchInteractionHandlers.cpp
+    src/service/PinyinEngine.cpp
 )
 add_library(Plugin_Search SHARED ${SEARCH_PLUGIN_OTHER_SOURCES} $<TARGET_OBJECTS:search_objects>)
 tools3000_add_version_resource(Plugin_Search "Tools3000 Search Plugin" "Plugin_Search.dll" VFT_DLL)
 tools3000_add_plugin_manifest(Plugin_Search)
 target_compile_definitions(Plugin_Search PRIVATE PLUGIN_EXPORTS)
 target_include_directories(Plugin_Search PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(Plugin_Search PRIVATE Tools3000Core nlohmann_json::nlohmann_json spdlog::spdlog advapi32 shell32 bcrypt version windowscodecs propsys ole32 oleaut32)
+target_link_libraries(Plugin_Search PRIVATE Tools3000Core nlohmann_json::nlohmann_json spdlog::spdlog advapi32 shell32 shlwapi bcrypt version windowscodecs propsys ole32 oleaut32)
 set_target_properties(Plugin_Search PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/plugins")
 
 # ── 3.7. Plugin_DialogEnhancer (动态库) ────────────────────────────────────────
@@ -688,6 +689,7 @@ set_target_properties(Plugin_DialogEnhancer PROPERTIES RUNTIME_OUTPUT_DIRECTORY 
 # ── 4. Tools3000 Host (可执行文件) ─────────────────────────────────────────────
 set(HOST_OTHER_SOURCES
     src/main.cpp
+    src/service/PinyinEngine.cpp
     src/ui/ClipboardWindow.cpp
     src/ui/FileLocksmithWindow.cpp
     src/ui/KeyboardPipeline.cpp

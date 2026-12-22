@@ -47,6 +47,17 @@ TEST(PinyinEngineTest, FuzzyAndInitialMatching) {
     EXPECT_EQ(PinyinEngine::GetFullPinyin(L"Tools3000"), L"tools3000");
 }
 
+TEST(PinyinEngineTest, CommonSystemTermsUseCorrectSyllables) {
+    EXPECT_EQ(PinyinEngine::GetFullPinyin(L"本地安全策略"), L"bendianquancelue");
+    EXPECT_EQ(PinyinEngine::GetFullPinyin(L"计算机管理"), L"jisuanjiguanli");
+    EXPECT_EQ(PinyinEngine::GetFullPinyin(L"任务管理器"), L"renwuguanliqi");
+    EXPECT_EQ(PinyinEngine::GetFullPinyin(L"性能监视器"), L"xingnengjianshiqi");
+    EXPECT_EQ(PinyinEngine::GetFullPinyin(L"远程桌面连接"), L"yuanchengzhuomianlianjie");
+    EXPECT_EQ(PinyinEngine::GetFullPinyin(L"网易云音乐"), L"wangyiyunyinyue");
+    EXPECT_EQ(PinyinEngine::GetFullPinyin(L"日期和时间"), L"riqiheshijian");
+    EXPECT_EQ(PinyinEngine::GetFullPinyin(L"声音"), L"shengyin");
+}
+
 TEST(PinyinEngineTest, PreservesUnsupportedUnicodeAndSurrogatePairs) {
     const std::wstring supplementary{static_cast<wchar_t>(0xD840),
                                      static_cast<wchar_t>(0xDC00)};
@@ -5879,6 +5890,88 @@ TEST(InstalledAppIndexTest, LiveHostStartMenuAndAppsFolderAlignsWithWindowsSearc
         }
         return false;
     };
+    auto indexOfName = [](const nlohmann::json& hits, std::string_view name) -> int {
+        if (!hits.is_array()) return -1;
+        for (size_t i = 0; i < hits.size(); ++i) {
+            if (hits[i].value("name", "") == name) return static_cast<int>(i);
+        }
+        return -1;
+    };
+    auto countName = [](const nlohmann::json& hits, std::string_view name) -> int {
+        if (!hits.is_array()) return 0;
+        int count = 0;
+        for (const auto& hit : hits) {
+            if (hit.value("name", "") == name) ++count;
+        }
+        return count;
+    };
+
+    // 实机校验：中英文/拼音映射、跨源去重、维护项降权与泛化 config 排序
+    {
+        const auto allAppsAll = idx.searchLocalApps("", 2048, true);
+        const bool hasSystemConfig =
+            containsName(allAppsAll, "系统配置") || containsName(allAppsAll, "System Configuration");
+        if (hasSystemConfig) {
+            const std::string systemName = containsName(allAppsAll, "系统配置")
+                ? "系统配置" : "System Configuration";
+            const auto configHits = idx.searchLocalApps("config", 20, false);
+            EXPECT_EQ(countName(configHits, "系统配置"), containsName(allAppsAll, "系统配置") ? 1 : 0);
+            EXPECT_EQ(countName(configHits, "System Configuration"),
+                      containsName(allAppsAll, "System Configuration") ? 1 : 0);
+            EXPECT_EQ(firstName(configHits), systemName);
+            const int systemIdx = indexOfName(configHits, systemName);
+            const int reloadIdx = indexOfName(configHits, "Reload Configuration");
+            const int silverlightIdx = indexOfName(configHits, "Microsoft Silverlight");
+            EXPECT_TRUE(reloadIdx < 0 || systemIdx < reloadIdx);
+            EXPECT_TRUE(silverlightIdx < 0 || systemIdx < silverlightIdx);
+            for (const char* q : {"system configuration", "msconfig", "系统配置",
+                                  "xitongpeizhi", "xtpz"}) {
+                const auto hits = idx.searchLocalApps(q, 10, false);
+                EXPECT_TRUE(containsName(hits, systemName)) << "query: " << q;
+            }
+            // 之前 Reload Configuration 规则过宽，PostGIS / Docs API 曾因 PostgreSQL 字样被误加别名
+            for (const char* unrelated : {
+                     "PostGIS PostGIS Bundle 3 for PostgreSQL x64 18 Shapefile and DBF Loader Exporter",
+                     "Docs API"}) {
+                if (containsName(allAppsAll, unrelated)) {
+                    EXPECT_FALSE(containsName(configHits, unrelated)) << "unrelated: " << unrelated;
+                }
+            }
+        }
+
+        const bool hasSecurityPolicy =
+            containsName(allAppsAll, "本地安全策略") ||
+            containsName(allAppsAll, "Security Configuration Management") ||
+            containsName(allAppsAll, "Local Security Policy");
+        if (hasSecurityPolicy) {
+            const std::string policyName = containsName(allAppsAll, "本地安全策略")
+                ? "本地安全策略"
+                : (containsName(allAppsAll, "Local Security Policy")
+                       ? "Local Security Policy"
+                       : "Security Configuration Management");
+            for (const char* q : {"secpol", "local security policy",
+                                  "security configuration management", "本地安全策略",
+                                  "bendianquancelue", "bdaqcl"}) {
+                const auto hits = idx.searchLocalApps(q, 10, false);
+                EXPECT_TRUE(containsName(hits, policyName)) << "query: " << q;
+            }
+        }
+
+        if (containsName(allAppsAll, "Reload Configuration")) {
+            for (const char* q : {"reload configuration", "postgresql", "重新加载配置",
+                                  "chongxinjiazaipeizhi", "cxjzpz"}) {
+                const auto hits = idx.searchLocalApps(q, 10, false);
+                EXPECT_TRUE(containsName(hits, "Reload Configuration")) << "query: " << q;
+            }
+        }
+
+        if (containsName(allAppsAll, "服务")) {
+            for (const char* q : {"服务", "fuwu", "fw"}) {
+                const auto hits = idx.searchLocalApps(q, 10, false);
+                EXPECT_TRUE(containsName(hits, "服务")) << "query: " << q;
+            }
+        }
+    }
 
     const auto wechatHits = idx.searchLocalApps("微信", 10, false);
     if (containsName(wechatHits, "微信") ||
@@ -5949,6 +6042,118 @@ TEST(InstalledAppIndexTest, LiveHostStartMenuAndAppsFolderAlignsWithWindowsSearc
         ASSERT_FALSE(pwshHits.empty());
         EXPECT_EQ(firstName(pwshHits), "PowerShell 7 (x64)");
     }
+}
+
+TEST(InstalledAppIndexTest, MapsSystemToolsAcrossEnglishChineseAndPinyin) {
+    using namespace tools3000::search;
+
+    const std::vector<InstalledAppEntry> entries = {
+        InstalledAppIndex::buildEntryForMatching(
+            "系统配置",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Administrative Tools\\System Configuration.lnk",
+            "start_menu",
+            "C:\\Windows\\System32\\msconfig.exe",
+            {"System Configuration"}),
+        InstalledAppIndex::buildEntryForMatching(
+            "本地安全策略",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Administrative Tools\\Security Configuration Management.lnk",
+            "start_menu",
+            "C:\\Windows\\System32\\secpol.msc",
+            {"Security Configuration Management", "Local Security Policy"}),
+        InstalledAppIndex::buildEntryForMatching(
+            "Reload Configuration",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\PostgreSQL 18\\Reload Configuration.lnk",
+            "start_menu",
+            "C:\\Program Files\\PostgreSQL\\18\\bin\\pg_ctl.exe"),
+        InstalledAppIndex::buildEntryForMatching(
+            "Microsoft Silverlight",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Microsoft Silverlight\\Microsoft Silverlight.lnk",
+            "start_menu",
+            "C:\\Program Files\\Microsoft Silverlight\\5.1.50918.0\\Silverlight.Configuration.exe"),
+        InstalledAppIndex::buildEntryForMatching(
+            "服务",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Administrative Tools\\services.lnk",
+            "start_menu",
+            "C:\\Windows\\System32\\services.msc"),
+        InstalledAppIndex::buildEntryForMatching(
+            "配置工具",
+            "D:\\app\\WPS Office\\12.1.0.30321\\office6\\ksomisc.exe",
+            "app_paths",
+            "D:\\app\\WPS Office\\12.1.0.30321\\office6\\ksomisc.exe"),
+        InstalledAppIndex::buildEntryForMatching(
+            "SQL Server 2019 配置管理器",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Microsoft SQL Server Tools 18\\SQL Server 2019 Configuration Manager.lnk",
+            "start_menu",
+            "C:\\Program Files\\Microsoft SQL Server\\180\\Tools\\Binn\\SQLServerManager18.msc")
+    };
+
+    auto findHit = [](const nlohmann::json& hits, std::string_view name) -> const nlohmann::json* {
+        if (!hits.is_array()) return nullptr;
+        for (const auto& hit : hits) {
+            if (hit.value("name", "") == name) return &hit;
+        }
+        return nullptr;
+    };
+    auto expectQueryHits = [&](std::string_view query, std::string_view expected,
+                               bool pinyinEnabled = true) {
+        const auto hits = InstalledAppIndex::searchEntriesToJson(
+            entries, query, 10, false, pinyinEnabled);
+        EXPECT_NE(findHit(hits, expected), nullptr)
+            << "query=" << query << " expected=" << expected
+            << " pinyinEnabled=" << pinyinEnabled;
+    };
+
+    // 中英文主名、人工别名、全拼与首字母互相映射
+    for (const char* q : {"config", "system configuration", "msconfig", "系统配置",
+                          "xitongpeizhi", "xtpz", "peizhi"}) {
+        expectQueryHits(q, "系统配置");
+    }
+    for (const char* q : {"secpol", "local security policy", "security configuration management",
+                          "本地安全策略", "bendianquancelue", "bdaqcl", "安全配置管理"}) {
+        expectQueryHits(q, "本地安全策略");
+    }
+    for (const char* q : {"reload configuration", "postgresql", "重新加载配置",
+                          "chongxinjiazaipeizhi", "cxjzpz", "重载配置"}) {
+        expectQueryHits(q, "Reload Configuration");
+    }
+    for (const char* q : {"服务", "fuwu", "fw", "services"}) {
+        expectQueryHits(q, "服务");
+    }
+    for (const char* q : {"配置工具", "peizhigongju", "pzgj"}) {
+        expectQueryHits(q, "配置工具");
+    }
+    for (const char* q : {"配置管理器", "peizhiguanliqi", "pzglq"}) {
+        expectQueryHits(q, "SQL Server 2019 配置管理器");
+    }
+
+    // 泛化 config 查询：系统工具优先，维护命令与第三方配置程序排在后面
+    const auto configHits = InstalledAppIndex::searchEntriesToJson(entries, "config", 10, false, true);
+    ASSERT_FALSE(configHits.empty());
+    EXPECT_EQ(configHits[0].value("name", ""), "系统配置");
+    int systemIdx = -1;
+    int silverlightIdx = -1;
+    int reloadIdx = -1;
+    for (size_t i = 0; i < configHits.size(); ++i) {
+        const std::string name = configHits[i].value("name", "");
+        if (name == "系统配置") systemIdx = static_cast<int>(i);
+        if (name == "Microsoft Silverlight") silverlightIdx = static_cast<int>(i);
+        if (name == "Reload Configuration") reloadIdx = static_cast<int>(i);
+    }
+    ASSERT_GE(systemIdx, 0);
+    EXPECT_TRUE(silverlightIdx < 0 || systemIdx < silverlightIdx);
+    EXPECT_TRUE(reloadIdx < 0 || systemIdx < reloadIdx);
+
+    // 关闭拼音搜索时，拼音别名不应生效；中文名/英文别名仍应生效
+    EXPECT_EQ(findHit(InstalledAppIndex::searchEntriesToJson(entries, "xitongpeizhi", 10, false, false),
+                      "系统配置"), nullptr);
+    EXPECT_EQ(findHit(InstalledAppIndex::searchEntriesToJson(entries, "xtpz", 10, false, false),
+                      "系统配置"), nullptr);
+    EXPECT_EQ(findHit(InstalledAppIndex::searchEntriesToJson(entries, "msconfig xtpz", 10, false, false),
+                      "系统配置"), nullptr);
+    EXPECT_NE(findHit(InstalledAppIndex::searchEntriesToJson(entries, "msconfig xtpz", 10, false, true),
+                      "系统配置"), nullptr);
+    expectQueryHits("系统配置", "系统配置", false);
+    expectQueryHits("msconfig", "系统配置", false);
 }
 
 TEST(FileIndexStoreMemoryTest, ShrinkExcessCapacityReclaimsHashAndVectorSlackWithoutDataLoss) {

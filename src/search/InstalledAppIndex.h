@@ -46,6 +46,9 @@ struct InstalledAppEntry {
     std::vector<std::string> nameWordsLower; // 主名称词边界词元列表（用于有序词边界前缀匹配）
     std::vector<std::string> aliasesLower;   // 多源附加搜索别名（目标 exe/目录/AUMID/Keywords/ProductName/跨语种简称）
     std::vector<std::string> aliasesCompact; // 与 aliasesLower 一一对应的 compact 缓存
+    std::vector<std::string> pinyinAliasesLower;   // 中文名/中文别名的全拼与首字母（受 pinyinEnabled 门控）
+    std::vector<std::string> pinyinAliasesCompact; // 与 pinyinAliasesLower 一一对应的 compact 缓存
+    bool isSystemTool = false; // 命中的是 Windows 内置管理工具（用于压过维护脚本/普通应用）
 };
 
 enum class RankingProfile {

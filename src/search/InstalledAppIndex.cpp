@@ -5,6 +5,7 @@
 #include "search/SearchTextMatcher.h"
 #include "search/SearchQueryConfigUtils.h"
 #include "search/SystemCommandCatalog.h"
+#include "service/PinyinEngine.h"
 
 #include "common/AtomicFile.h"
 #include "core/config/ConfigManager.h"
@@ -13,6 +14,7 @@
 
 #include <windows.h>
 #include <shellapi.h>
+#include <shlwapi.h>
 #include <knownfolders.h>
 #include <propidl.h>
 #include <shlobj.h>
@@ -42,6 +44,7 @@ constexpr int kMaxPortableScanDepth = 2;
 constexpr size_t kMaxFrecencyRecords = 2000;
 constexpr size_t kMaxFrecencyFileBytes = 4 * 1024 * 1024;
 constexpr size_t kMaxAliasesPerApp = 16;
+constexpr size_t kMaxPinyinAliasesPerApp = 16;
 
 inline constexpr GUID kFolderIdAppsFolder = {
     0x1e87508d, 0x89c2, 0x42f0, {0x8a, 0x7e, 0x64, 0x5a, 0x0f, 0x50, 0xca, 0x58}
@@ -337,6 +340,123 @@ void refreshCompactCaches(InstalledAppEntry& entry) {
     }
 }
 
+struct PinyinVariant {
+    std::string full;
+    std::string initials;
+};
+
+struct PolyphoneAlt {
+    wchar_t ch;
+    const char* alt;
+};
+
+// PinyinEngine 单字表只保留一个常用读音；为桌面软件/系统工具常见多音字补一份备选读音。
+constexpr std::array<PolyphoneAlt, 12> kPolyphoneAlts = {{
+    {L'重', "chong"}, {L'行', "hang"}, {L'长', "zhang"}, {L'乐', "le"},
+    {L'调', "tiao"}, {L'校', "jiao"}, {L'传', "zhuan"}, {L'系', "ji"},
+    {L'藏', "zang"}, {L'解', "xie"}, {L'会', "kuai"}, {L'便', "pian"},
+}};
+
+/// 生成一份文本的纯 ASCII 全拼/首字母变体（含多音字备选），最多 4 组，避免别名爆炸。
+void collectPinyinVariants(std::wstring_view wide, std::vector<PinyinVariant>& out) {
+    out.clear();
+    if (wide.empty()) return;
+    std::string full;
+    std::string initials;
+    auto dfs = [&](auto&& self, size_t index) -> void {
+        if (out.size() >= 4) return;
+        if (index >= wide.size()) {
+            if (full.empty()) return;
+            for (const auto& existing : out) {
+                if (existing.full == full) return;
+            }
+            out.push_back({full, initials});
+            return;
+        }
+        const wchar_t ch = wide[index];
+        if (ch <= 0x7F) {
+            const char low = (ch >= L'A' && ch <= L'Z')
+                ? static_cast<char>(ch - L'A' + 'a')
+                : static_cast<char>(ch);
+            full.push_back(low);
+            initials.push_back(low);
+            self(self, index + 1);
+            full.pop_back();
+            initials.pop_back();
+            return;
+        }
+        const char* py = PinyinEngine::LookupSyllableAscii(ch);
+        if (!py || !*py) return;
+        auto pushOption = [&](const char* syllable) {
+            const size_t fullSize = full.size();
+            const size_t initialsSize = initials.size();
+            full.append(syllable);
+            initials.push_back(syllable[0]);
+            self(self, index + 1);
+            full.resize(fullSize);
+            initials.resize(initialsSize);
+        };
+        pushOption(py);
+        for (const auto& alt : kPolyphoneAlts) {
+            if (alt.ch == ch && std::string_view(py) != std::string_view(alt.alt)) {
+                pushOption(alt.alt);
+                break;
+            }
+        }
+    };
+    dfs(dfs, 0);
+}
+
+/// 为中文主名/中文别名补充全拼与拼音首字母别名；与显式别名分开存放，确保受 pinyinEnabled 开关门控。
+void appendPinyinAliasesInternal(InstalledAppEntry& entry) {
+    entry.pinyinAliasesLower.clear();
+    entry.pinyinAliasesCompact.clear();
+
+    auto addForText = [&](std::string_view raw) {
+        if (raw.empty() || entry.pinyinAliasesLower.size() >= kMaxPinyinAliasesPerApp) return;
+        bool hasNonAscii = false;
+        for (unsigned char ch : raw) {
+            if (ch >= 0x80) {
+                hasNonAscii = true;
+                break;
+            }
+        }
+        if (!hasNonAscii) return;
+
+        const std::wstring wide = tools3000::core::WinUtils::utf8ToWstring(std::string(raw));
+        if (wide.empty()) return;
+        std::vector<PinyinVariant> variants;
+        collectPinyinVariants(wide, variants);
+        for (const auto& variant : variants) {
+            auto pushAscii = [&](std::string_view rawAscii) {
+                if (rawAscii.empty() || entry.pinyinAliasesLower.size() >= kMaxPinyinAliasesPerApp) return;
+                std::string ascii = toLowerAsciiAndUtf8(rawAscii);
+                if (ascii.size() < 2 || ascii.size() > 64 || !text_match::isPureAscii(ascii)) return;
+                if (ascii == entry.stemLower || ascii == entry.nameLower) return;
+                for (const auto& existing : entry.pinyinAliasesLower) {
+                    if (existing == ascii) return;
+                }
+                for (const auto& existing : entry.aliasesLower) {
+                    if (existing == ascii) return;
+                }
+                entry.pinyinAliasesLower.push_back(std::move(ascii));
+            };
+            pushAscii(variant.full);
+            pushAscii(variant.initials);
+        }
+    };
+
+    addForText(entry.nameLower);
+    const size_t aliasCount = entry.aliasesLower.size();
+    for (size_t i = 0; i < aliasCount; ++i) {
+        addForText(entry.aliasesLower[i]);
+    }
+    entry.pinyinAliasesCompact.resize(entry.pinyinAliasesLower.size());
+    for (size_t i = 0; i < entry.pinyinAliasesLower.size(); ++i) {
+        entry.pinyinAliasesCompact[i] = compactAlphaNumLower(entry.pinyinAliasesLower[i]);
+    }
+}
+
 void extractTargetPathAliases(std::string_view targetUtf8, std::vector<std::string>& outAliases) {
     if (targetUtf8.empty()) return;
     const std::filesystem::path targetPath = tools3000::core::WinUtils::utf8ToPath(std::string(targetUtf8));
@@ -430,8 +550,9 @@ void extractAumidAliases(std::string_view aumidUtf8, std::vector<std::string>& o
 }
 
 struct CuratedAliasRule {
-    std::array<std::string_view, 4> matchAny;
-    std::array<std::string_view, 4> addAliases;
+    std::array<std::string_view, 6> matchAny;
+    std::array<std::string_view, 6> addAliases;
+    bool systemTool = false;
 };
 
 bool isAsciiPunctuationByte(unsigned char ch) noexcept {
@@ -458,7 +579,7 @@ bool containsNeedleOutsideAsciiPunct(std::string_view hay, std::string_view need
 
 /// 极精简跨语种/行业习惯简称映射：仅当目标应用真实存在于本机时附加，绝不凭空生成虚拟条目
 void appendCuratedAliasesInternal(InstalledAppEntry& entry) {
-    static constexpr std::array<CuratedAliasRule, 33> kRules = {{
+    static constexpr std::array<CuratedAliasRule, 58> kRules = {{
         {{"visual studio code", "microsoft vs code", "code"}, {"vscode", "vs code", "code"}},
         {{"microsoft edge", "msedge"}, {"edge", "msedge"}},
         {{"google chrome", "chrome"}, {"chrome"}},
@@ -491,7 +612,32 @@ void appendCuratedAliasesInternal(InstalledAppEntry& entry) {
         {{"网易云音乐", "cloudmusic"}, {"cloudmusic", "wyy", "netease"}},
         {{"qq音乐", "qqmusic"}, {"qqmusic", "qqyy"}},
         {{"telegram"}, {"tg", "telegram"}},
-        {{"obs studio", "obs64"}, {"obs"}}
+        {{"obs studio", "obs64"}, {"obs"}},
+        {{"system configuration", "system config", "msconfig", "系统配置", "系统配置工具"}, {"system configuration", "system config", "msconfig", "系统配置", "系统配置工具"}, true},
+        {{"security configuration management", "secpol", "本地安全策略", "local security policy", "安全配置管理"}, {"security configuration management", "local security policy", "secpol", "本地安全策略", "安全配置管理"}, true},
+        {{"event viewer", "eventvwr", "事件查看器", "eventvwr.msc"}, {"event viewer", "eventvwr", "事件查看器", "eventvwr.msc"}, true},
+        {{"task scheduler", "taskschd", "任务计划程序", "taskschd.msc"}, {"task scheduler", "taskschd", "任务计划程序", "taskschd.msc"}, true},
+        {{"registry editor", "regedit", "注册表编辑器", "regedit.exe"}, {"registry editor", "regedit", "注册表编辑器", "regedit.exe"}, true},
+        {{"computer management", "compmgmt", "计算机管理", "compmgmt.msc"}, {"computer management", "compmgmt", "计算机管理", "compmgmt.msc"}, true},
+        {{"component services", "comexp", "组件服务", "comexp.msc"}, {"component services", "comexp", "组件服务", "comexp.msc"}, true},
+        {{"print management", "printmanagement", "打印管理", "printmanagement.msc"}, {"print management", "printmanagement", "打印管理", "printmanagement.msc"}, true},
+        {{"disk cleanup", "cleanmgr", "磁盘清理", "cleanmgr.exe"}, {"disk cleanup", "cleanmgr", "磁盘清理", "cleanmgr.exe"}, true},
+        {{"character map", "charmap", "字符映射表", "charmap.exe"}, {"character map", "charmap", "字符映射表", "charmap.exe"}, true},
+        {{"windows defender firewall with advanced security", "wf.msc", "高级安全 windows defender 防火墙", "高级安全windows defender防火墙"}, {"windows defender firewall with advanced security", "wf.msc", "高级安全 windows defender 防火墙", "高级安全windows defender防火墙"}, true},
+        {{"memory diagnostics tool", "mdsched", "windows 内存诊断", "mdsched.exe"}, {"memory diagnostics tool", "mdsched", "windows 内存诊断", "mdsched.exe"}, true},
+        {{"task manager", "taskmgr", "任务管理器", "taskmgr.exe"}, {"task manager", "taskmgr", "任务管理器", "taskmgr.exe"}, true},
+        {{"device manager", "devmgmt", "设备管理器", "devmgmt.msc"}, {"device manager", "devmgmt", "设备管理器", "devmgmt.msc"}, true},
+        {{"control panel", "控制面板", "control.exe"}, {"control panel", "control", "控制面板", "control.exe"}, true},
+        {{"file explorer", "文件资源管理器", "explorer.exe"}, {"file explorer", "explorer", "文件资源管理器", "explorer.exe"}, true},
+        {{"设置", "windows 设置", "windows settings", "immersivecontrolpanel"}, {"settings", "windows settings", "设置", "windows 设置"}, true},
+        {{"services.msc", "服务", "服务管理"}, {"services", "services.msc", "服务", "服务管理"}, true},
+        {{"reload configuration", "pg_ctl", "重新加载配置", "重载配置"}, {"postgresql", "postgres", "pgsql", "reload configuration", "重新加载配置", "重载配置"}},
+        {{"performance monitor", "perfmon", "性能监视器", "perfmon.msc"}, {"performance monitor", "perfmon", "性能监视器", "perfmon.msc"}, true},
+        {{"resource monitor", "resmon", "资源监视器", "resmon.exe"}, {"resource monitor", "resmon", "资源监视器", "resmon.exe"}, true},
+        {{"system information", "msinfo32", "系统信息", "msinfo32.exe"}, {"system information", "msinfo32", "系统信息", "msinfo32.exe"}, true},
+        {{"iscsi initiator", "iscsicpl", "iscsi 发起程序", "iscsicpl.exe"}, {"iscsi initiator", "iscsicpl", "iscsi 发起程序", "iscsicpl.exe"}, true},
+        {{"recovery drive", "recoverydrive", "恢复驱动器", "recoverydrive.exe"}, {"recovery drive", "recoverydrive", "恢复驱动器", "recoverydrive.exe"}, true},
+        {{"microsoft silverlight", "silverlight.configuration", "silverlight"}, {"silverlight", "microsoft silverlight"}}
     }};
 
     auto entryHasToken = [&](std::string_view needle) -> bool {
@@ -523,6 +669,9 @@ void appendCuratedAliasesInternal(InstalledAppEntry& entry) {
             }
         }
         if (hit) {
+            if (rule.systemTool) {
+                entry.isSystemTool = true;
+            }
             for (const auto a : rule.addAliases) {
                 if (!a.empty()) {
                     pushUniqueAlias(entry, a);
@@ -543,6 +692,7 @@ void mergeAliasesIntoEntry(
         pushUniqueAlias(existing, a);
     }
     appendCuratedAliasesInternal(existing);
+    appendPinyinAliasesInternal(existing);
     refreshCompactCaches(existing);
 }
 
@@ -579,6 +729,9 @@ void addOrMergeEntry(
 
     // 1. 若同物理路径已索引：仅补充归并元数据，绝不重复建项
     if (auto it = seenPaths.find(pathLower); it != seenPaths.end()) {
+        if (out[it->second].stemLower != stemLower) {
+            extraAliases.push_back(stemLower);
+        }
         mergeAliasesIntoEntry(out[it->second], targetLower, extraAliases);
         return;
     }
@@ -616,8 +769,26 @@ void addOrMergeEntry(
             const bool crossSource = existing.source != source;
             const bool exeNameBridge =
                 stemLower == targetExeStem || existing.stemLower == targetExeStem;
-            if (sameStem || (crossSource && exeNameBridge)) {
-                extraAliases.push_back(stemLower);
+            // 跨语种同名工具（如 System Configuration / 系统配置）在本地化名称或人工别名
+            // 一侧已收录对方名称时也视为同一启动项，避免同一 msconfig 出现两条结果。
+            bool aliasBridge = false;
+            if (crossSource && !sameStem && !exeNameBridge) {
+                if (std::find(existing.aliasesLower.begin(), existing.aliasesLower.end(), stemLower) !=
+                    existing.aliasesLower.end()) {
+                    aliasBridge = true;
+                } else {
+                    for (const auto& alias : extraAliases) {
+                        if (toLowerAsciiAndUtf8(alias) == existing.stemLower) {
+                            aliasBridge = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (sameStem || (crossSource && (exeNameBridge || aliasBridge))) {
+                if (existing.stemLower != stemLower) {
+                    extraAliases.push_back(stemLower);
+                }
                 mergeAliasesIntoEntry(existing, targetLower, extraAliases);
                 rememberPrimaryTarget(it->second);
                 return;
@@ -712,6 +883,79 @@ struct ShortcutInspector {
     }
 };
 
+std::wstring trimWideWhitespace(std::wstring_view text) {
+    while (!text.empty() && (text.front() == L' ' || text.front() == L'\t' ||
+                             text.front() == L'\r' || text.front() == L'\n')) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && (text.back() == L' ' || text.back() == L'\t' ||
+                             text.back() == L'\r' || text.back() == L'\n')) {
+        text.remove_suffix(1);
+    }
+    return std::wstring(text);
+}
+
+/// 读取目录 desktop.ini 的 [LocalizedFileNames] 段（如 System Configuration.lnk -> @...msconfig.exe,-5006），
+/// 避免为每个快捷方式调用 SHGetFileInfo（实测 239 条 .lnk 约 0.7s，会拖慢 Phase 1 冷加载）。
+std::unordered_map<std::wstring, std::wstring> readLocalizedFileNamesMap(
+    const std::filesystem::path& dirPath) {
+    std::unordered_map<std::wstring, std::wstring> map;
+    const std::filesystem::path iniPath = dirPath / L"desktop.ini";
+    std::error_code ec;
+    if (!std::filesystem::exists(iniPath, ec) || !std::filesystem::is_regular_file(iniPath, ec)) {
+        return map;
+    }
+
+    std::vector<wchar_t> buf(8192, L'\0');
+    DWORD copied = GetPrivateProfileSectionW(
+        L"LocalizedFileNames", buf.data(), static_cast<DWORD>(buf.size()), iniPath.c_str());
+    if (copied == 0) return map;
+    if (copied >= buf.size() - 2) {
+        buf.assign(65536, L'\0');
+        copied = GetPrivateProfileSectionW(
+            L"LocalizedFileNames", buf.data(), static_cast<DWORD>(buf.size()), iniPath.c_str());
+        if (copied == 0) return map;
+    }
+
+    const wchar_t* cursor = buf.data();
+    while (*cursor) {
+        std::wstring_view line(cursor);
+        const size_t eq = line.find(L'=');
+        if (eq != std::wstring_view::npos && eq > 0) {
+            std::wstring key = trimWideWhitespace(line.substr(0, eq));
+            std::wstring value = trimWideWhitespace(line.substr(eq + 1));
+            if (!key.empty() && !value.empty()) {
+                map.emplace(tools3000::core::WinUtils::toLower(std::move(key)), std::move(value));
+            }
+        }
+        cursor += line.size() + 1;
+    }
+    return map;
+}
+
+std::string resolveLocalizedFileName(
+    const std::unordered_map<std::wstring, std::wstring>& map,
+    const std::filesystem::path& filePath) {
+    if (map.empty()) return {};
+    const std::wstring key = tools3000::core::WinUtils::toLower(filePath.filename().wstring());
+    const auto it = map.find(key);
+    if (it == map.end()) return {};
+    const std::wstring& raw = it->second;
+    std::wstring resolved;
+    if (!raw.empty() && raw[0] == L'@') {
+        wchar_t out[512] = {};
+        if (SUCCEEDED(SHLoadIndirectString(
+                raw.c_str(), out, static_cast<UINT>(std::size(out)), nullptr)) &&
+            out[0] != L'\0') {
+            resolved = out;
+        }
+    } else {
+        resolved = raw;
+    }
+    if (resolved.empty()) return {};
+    return trimAsciiCopy(tools3000::core::WinUtils::wstringToUtf8(resolved));
+}
+
 void scanDirectoryRecursive(
     const std::filesystem::path& root,
     int depth,
@@ -735,6 +979,9 @@ void scanDirectoryRecursive(
     if (ec) {
         return;
     }
+    const auto localizedNames = portableMode
+        ? std::unordered_map<std::wstring, std::wstring>{}
+        : readLocalizedFileNamesMap(root);
     for (const auto& entry : it) {
         if (out.size() >= kMaxIndexedApps) {
             break;
@@ -762,14 +1009,23 @@ void scanDirectoryRecursive(
         if (!allowed) {
             continue;
         }
-        const std::string displayName = tools3000::core::WinUtils::pathToUtf8(entry.path().stem());
+        const std::string fileStem = tools3000::core::WinUtils::pathToUtf8(entry.path().stem());
+        std::string displayName = fileStem;
+        std::vector<std::string> extraAliases;
+        if (!portableMode && extLower == L".lnk") {
+            const std::string localized = resolveLocalizedFileName(localizedNames, entry.path());
+            if (!localized.empty() &&
+                toLowerAsciiAndUtf8(localized) != toLowerAsciiAndUtf8(fileStem)) {
+                displayName = localized;
+                extraAliases.push_back(fileStem);
+            }
+        }
         const std::string stemLower = toLowerAsciiAndUtf8(displayName);
         if (portableMode && extLower == L".exe" && shouldSkipPortableExeLower(stemLower)) {
             continue;
         }
         const std::string utf8Path = tools3000::core::WinUtils::pathToUtf8(entry.path());
         std::string targetUtf8;
-        std::vector<std::string> extraAliases;
         if (extLower == L".lnk" && shortcutInspector) {
             shortcutInspector->inspect(entry.path(), targetUtf8, extraAliases);
         } else if (extLower == L".exe") {
@@ -873,11 +1129,19 @@ struct ScoredApp {
     bool exactMatch = false;
 };
 
+bool utf8HasNonAscii(std::string_view text) noexcept {
+    for (unsigned char ch : text) {
+        if (ch >= 0x80) return true;
+    }
+    return false;
+}
+
 int scoreAliasMatch(
     std::string_view aliasLower,
     std::string_view aliasCompact,
     const std::string& fullLower,
     const std::string& fullCompact,
+    bool pinyinEnabled,
     bool& outExactAlias) {
     outExactAlias = false;
     if (aliasLower == fullLower) {
@@ -893,14 +1157,22 @@ int scoreAliasMatch(
         return 900;
     }
     const auto aliasWords = text_match::extractBoundaryWordsLower(aliasLower);
-    if (!fullCompact.empty() && text_match::isPureAscii(fullCompact)) {
+    if ((pinyinEnabled || !utf8HasNonAscii(aliasLower)) &&
+        !fullCompact.empty() && text_match::isPureAscii(fullCompact)) {
         const auto wb = text_match::matchWordBoundaryPrefix(aliasWords, fullCompact);
         if (wb.matched) {
             const int wbScore = text_match::scoreWordBoundaryMatch(wb);
             if (wbScore >= 900 && wb.coversAllWords && wb.fullLastWord && wb.matchedWords >= 2) {
                 outExactAlias = true;
             }
-            return (std::max)(0, wbScore - 15);
+            int adjusted = wbScore - 15;
+            if (wb.matchedWords == 1 && aliasWords.size() > 1) {
+                // 仅命中长别名中间某个词（如 config -> security configuration management）时，
+                // 比从首词开始的命中略弱，避免多词系统工具压过更直接的应用名。
+                const size_t extraWords = (std::min)(aliasWords.size(), size_t{4}) - 1;
+                adjusted -= static_cast<int>(extraWords) * 4;
+            }
+            return (std::max)(0, adjusted);
         }
     }
     if (aliasLower.starts_with(fullLower) ||
@@ -915,11 +1187,17 @@ int scoreAliasMatch(
     return 0;
 }
 
-bool utf8HasNonAscii(std::string_view text) noexcept {
-    for (unsigned char ch : text) {
-        if (ch >= 0x80) return true;
+std::string_view maintenanceVerbForLower(std::string_view lowerName) noexcept {
+    static constexpr std::array<std::string_view, 4> kVerbs = {
+        "reload", "restart", "rebuild", "reindex"
+    };
+    for (const auto verb : kVerbs) {
+        if (lowerName.size() > verb.size() && lowerName.starts_with(verb) &&
+            (lowerName[verb.size()] == ' ' || lowerName[verb.size()] == '-')) {
+            return verb;
+        }
     }
-    return false;
+    return {};
 }
 
 ScoredApp evaluateAppEntry(
@@ -1001,14 +1279,32 @@ ScoredApp evaluateAppEntry(
             ? std::string_view(entry.aliasesCompact[aliasIndex])
             : std::string_view{};
         bool aliasExact = false;
-        const int aliasScore = scoreAliasMatch(alias, aliasCompact, fullLower, fullCompact, aliasExact);
+        const int aliasScore = scoreAliasMatch(
+            alias, aliasCompact, fullLower, fullCompact, pinyinEnabled, aliasExact);
         if (aliasScore > 0) {
             consider(aliasScore, aliasExact);
         }
     }
 
+    // 2b. 中文全拼 / 拼音首字母别名（仅在拼音搜索开启时生效）
+    if (pinyinEnabled) {
+        for (size_t aliasIndex = 0; aliasIndex < entry.pinyinAliasesLower.size(); ++aliasIndex) {
+            const auto& alias = entry.pinyinAliasesLower[aliasIndex];
+            const std::string_view aliasCompact = aliasIndex < entry.pinyinAliasesCompact.size()
+                ? std::string_view(entry.pinyinAliasesCompact[aliasIndex])
+                : std::string_view{};
+            bool aliasExact = false;
+            const int aliasScore = scoreAliasMatch(
+                alias, aliasCompact, fullLower, fullCompact, true, aliasExact);
+            if (aliasScore > 0) {
+                consider(aliasScore, aliasExact);
+            }
+        }
+    }
+
     // 3. 多词查询（如 "vs code"、"visual code"、"微信 电脑"）：每词均可命中主名或任一别名
     if (tokens.size() > 1) {
+        const bool allowNamePinyin = pinyinEnabled || !utf8HasNonAscii(entry.nameLower);
         bool allMatched = true;
         int tokenScore = 690;
         for (size_t tokIndex = 0; tokIndex < tokens.size(); ++tokIndex) {
@@ -1020,9 +1316,10 @@ ScoredApp evaluateAppEntry(
             if (entry.stemLower.find(tok) != std::string::npos ||
                 (!tokCompact.empty() && stemKey.find(tokCompact) != std::string_view::npos)) {
                 tokBest = 45;
-            } else if (!entry.acronymLower.empty() && entry.acronymLower.find(tok) != std::string::npos) {
+            } else if (allowNamePinyin && !entry.acronymLower.empty() &&
+                       entry.acronymLower.find(tok) != std::string::npos) {
                 tokBest = 35;
-            } else if (!tokCompact.empty() && text_match::isPureAscii(tokCompact) &&
+            } else if (allowNamePinyin && !tokCompact.empty() && text_match::isPureAscii(tokCompact) &&
                        text_match::matchWordBoundaryPrefix(entry.nameWordsLower, tokCompact).matched) {
                 tokBest = 40;
             } else {
@@ -1038,6 +1335,22 @@ ScoredApp evaluateAppEntry(
                     if (!tokCompact.empty() && ac.find(tokCompact) != std::string_view::npos) {
                         tokBest = 30;
                         break;
+                    }
+                }
+                if (tokBest == 0 && pinyinEnabled) {
+                    for (size_t aliasIndex = 0; aliasIndex < entry.pinyinAliasesLower.size(); ++aliasIndex) {
+                        const auto& alias = entry.pinyinAliasesLower[aliasIndex];
+                        if (alias.find(tok) != std::string::npos) {
+                            tokBest = 35;
+                            break;
+                        }
+                        const std::string_view ac = aliasIndex < entry.pinyinAliasesCompact.size()
+                            ? std::string_view(entry.pinyinAliasesCompact[aliasIndex])
+                            : std::string_view{};
+                        if (!tokCompact.empty() && ac.find(tokCompact) != std::string_view::npos) {
+                            tokBest = 30;
+                            break;
+                        }
                     }
                 }
             }
@@ -1059,6 +1372,15 @@ ScoredApp evaluateAppEntry(
             best.score += 15;
         } else if (entry.source == "app_paths") {
             best.score += 5;
+        }
+        if (entry.isSystemTool) {
+            best.score += 20;
+        }
+        const std::string_view maintenanceVerb = maintenanceVerbForLower(entry.nameLower);
+        if (!maintenanceVerb.empty() && !fullLower.starts_with(maintenanceVerb)) {
+            // 维护/命令行快捷方式（如 PostgreSQL Reload Configuration）仍可被精确搜索，
+            // 但不要在泛化查询（如 config）里压过真正的应用与系统工具。
+            best.score = (std::max)(1, best.score - 90);
         }
     }
     return best;
@@ -1213,6 +1535,7 @@ InstalledAppEntry InstalledAppIndex::buildEntryForMatching(
         pushUniqueAlias(entry, a);
     }
     appendCuratedAliasesInternal(entry);
+    appendPinyinAliasesInternal(entry);
     refreshCompactCaches(entry);
     return entry;
 }
