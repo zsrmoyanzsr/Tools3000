@@ -1,6 +1,8 @@
 # 当前状态
 
-核对时间：2026-12-21 21:40（UTC+8）。日常进程仍是今晚 20:22 部署的原生 Win32 版本。WebView 已从产品和部署目录拿掉。Rust + GPUI 只做到草稿，还没进这个进程。
+核对时间：2026-12-23（Asia/Shanghai）。生产已从旧 Win32 部署切换到 **GPUI v2**（PR #59–#65），当前以 `--silent` 运行。
+
+> 本文记录生产部署与代码状态。生产实例当前仍是 `--silent`，没有逐项打开窗口做交互验收；所有动态未验证项见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)。旧版 2026-12-21/22 的 Win32 生产快照已不再代表当前部署。
 
 ## 正在跑的程序
 
@@ -8,142 +10,69 @@
 | --- | --- |
 | 可执行文件 | `D:\project\grok\tools3000\deploy_dist\Tools3000.exe` |
 | 参数 | `--silent` |
-| PID | 25528 |
-| 启动时间 | 2026-12-21 20:22:46 |
-| 提升 | 启动日志 `elevated=true` |
-| exe 时间戳 | 2026-12-21 20:22:40 |
-| exe 大小 | 2928128 字节 |
-| Core DLL | `deploy_dist\Tools3000Core.dll`，2026-12-21 20:21:53，4298752 字节 |
-| Search 插件 | `deploy_dist\plugins\Plugin_Search.dll`，2026-12-21 20:22:25，1012224 字节 |
-| Capture 插件 | `deploy_dist\plugins\Plugin_Capture.dll`，2026-12-21 20:22:31，5966848 字节 |
-| DialogEnhancer 插件 | `deploy_dist\plugins\Plugin_DialogEnhancer.dll`，2026-12-21 20:22:25，623104 字节 |
-| Keycast 插件 | `deploy_dist\plugins\Plugin_Keycast.dll`，2026-12-21 20:12:58，208384 字节。配置关闭，当前进程未加载 |
-| Service | `deploy_dist\Tools3000_Service.exe`，仍是 2026-12-20 21:45:12。本轮没重编 Service |
-| WindowKit | `deploy_dist\Tools3000_WindowKit.exe`，仍是 2026-12-06 20:25:53，本轮没重编 |
-| 同次构建目录 | `D:\project\grok\tools3000\build\bin\Release\` |
-| 工作集 / 私有字节 | 21:40 闲置约 16 MB / 104 MB。工作集会被修剪，不能当成打开窗口后的占用 |
+| PID | **26952** |
+| 启动时间 | 2026-12-23 21:51:07（UTC+8） |
+| 启动方式 | 计划任务 `\Tools3000\Autorun for Admin` |
+| GPUI 模式 | 日志 `GPUI host runtime starting: mode=auto, generation=1` |
+| GPUI 就绪 | 日志 `GPUI ready: capabilities=0x7` |
+| 已注册热键 | `Toggle Search = Alt+Space`、`Toggle Clipboard = Win+V` |
+| `Tools3000.exe` | SHA-256 前缀 `EAD83B75A924`，与最终构建一致 |
+| `Tools3000Core.dll` | SHA-256 前缀 `01F1EC520D63`，与最终构建一致 |
+| 部署包 | `deploy_dist` 共 **52 个文件** |
+| 插件 | 仅 `capture` / `search` / `dialogenhancer` 3 个插件；无 Keycast / WindowKit 残留 |
+| 真实配置 SHA-256 | `9360DA4C87E662DD85C2092BEE354894A278ADF1AFEBF11631A9BD1318A079A6`（部署期间保持不变） |
+| 旧部署备份 | `D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\v2-20261223-215037\deploy_dist`（52 个文件） |
 
-同目录还有 `build\bin\Release\Tools3000.exe`，时间戳和大小与 `deploy_dist` 一致。
-
-`dumpbin /DEPENDENTS` 看过当前 `Tools3000.exe`：依赖 `Tools3000Core.dll`、D2D、DirectWrite 和系统 DLL，没有 `WebView2Loader.dll`。
-
-开机计划任务：`\Tools3000\Autorun for Admin`，状态 Ready，命令：
-
-`D:\project\grok\tools3000\deploy_dist\Tools3000.exe --silent`
-
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 里没有 Tools3000。
+旧 PID 26544 已通过 `WM_CLOSE` 优雅停止，日志为 `GPUI stop completed in 16ms`。本次不触碰 PID 26952；重新部署前先确认授权与回退备份。
 
 ## `--silent`
 
-`src\main.cpp`：
+- `src\main.cpp` 带 `--silent` 或 `--autostart` 启动时，`quietBoot` 为真，启动阶段不弹设置。
+- 程序已经在跑时，第二个实例带 `--silent` / `--autostart` 会直接退出，不再广播“把设置叫到前台”。
+- 不带 `--silent` 的第二实例会向已有实例请求显示设置；不要为了验收对生产实例执行这一步。
+- GPUI `mode=auto` 下，本次生产启动日志确认已进入 GPUI runtime 并注册热键。
 
-- 带 `--silent` 或 `--autostart` 启动时，`quietBoot` 为真，启动阶段不弹设置。
-- 程序已经在跑时，第二个实例如果带 `--silent` 或 `--autostart`，直接退出，不再广播“把设置叫到前台”。
-- 程序已经在跑时，第二个实例**不带** `--silent`，会给已有实例发 `WM_TOOLS3000_SHOW_SETTINGS`，把设置叫出来。这是故意留下的入口。
+## 日常窗口（GPUI v2）
 
-写本文时设置窗口没有创建。启动器窗已创建但隐藏。剪贴板窗在这次 20:22 启动后还没有创建。不要为了核对去启动第二个不带 `--silent` 的实例。
+- 三窗 capability 为 `0x7` / `0b111`：启动器 bit 0、剪贴板 bit 1、设置 bit 2。
+- 启动器：640 dip 宽、最多 8 行、可滚动；分类 chips（全部/应用/文件/书签）、固定置顶、上下文菜单、内联计算与单位换算、`?query` 网页搜索、选中行详情条。文件查询与 `Ctrl+Enter` 的 Everything 语义不变。
+- 剪贴板：440×560；外侧预览 292 dip 宽（图片高 328、其它 180）；`Alt+1..9` 快捷粘贴、收藏与来源筛选、OCR、历史导出/导入。
+- 设置：7 页（常规 / 剪贴板 / 搜索 / 截图 / 外观 / 快捷键 / 关于）+ 退出。
+- 外观：深色/浅色/跟随系统 × 蓝/紫/翠绿/琥珀/玫红 × 舒适/紧凑；外观变更广播 `appearance.changed` 并刷新已打开的启动器/剪贴板及预览窗；原生标题栏跟随主题。
+- 原生 Win32 窗口仍保留为回退路径，但不再是当前生产日常入口。
 
-## 托盘与溢出
+完整功能与模块见 [04-ui.md](04-ui.md) 与 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)。
 
-- 配置里没有 `/general/hideTrayIcon`，代码默认 `false`，托盘图标显示。
-- `HKCU\Control Panel\NotifyIconSettings` 里，`deploy_dist\Tools3000.exe` 对应项的 `IsPromoted = 0`。用户要图标待在通知区 `^` 溢出里。
-- `src\tray\TrayIcon.cpp` 的 `tuckIntoOverflow()` 会把 `IsPromoted` 写回 0。资源管理器有时会先写成 1，稍后定时器再收回。
-- 托盘右键：`TrayWindow::canUseWebViewMenu()` 固定返回 `false`，所以走 `showNativeContextMenu`。按住 Shift 也会走原生菜单。
-- 托盘左键默认动作来自 `/general/trayLeftClickAction`，代码默认值是 `"screenshot"`。当前配置没有这个键，所以左键单击会走截图。打开设置用右键菜单「设置」，或双击（仅当左键动作是 `double_click` 时）。
-- 托盘菜单里是「搜索」，没有「暂停手势」。
+## 设置与关于
 
-## 剪贴板 440×560 与外侧预览
+- 快捷键页支持总表过滤、冲突检测、重绑、恢复默认与清空禁用。
+- 关于页显示版本/通道/路径，提供检查更新、打开配置/日志目录、立即备份和备份列表恢复。
+- 配置恢复后需重启生效；真实生产点击验收未执行。
+- 设置页 Spotlight 开关走 `spotlight.updateSettings`（#63），仅接受 `{enabled:bool}`。
 
-源码默认：
+## 托盘
 
-- `ClipboardWindow` / `ClipboardManager`：宽 440 dip，高 560 dip。宽被夹在 360–480。
-- 当前 `config.json` 的 `clipboard` 只有 `enabled` 和 `singleClickPaste`，没有自定义宽高，所以用默认 440×560。
-- 预览窗类名 `Tools3000_ClipboardPreview`。宽 292 dip；图片高 328 dip，其它 180 dip。
-- 预览出现在剪贴板窗口**右侧外侧**，间距 8 dip。右侧放不下时改到左侧。悬停优先，否则跟选中行。预览不压列表。
-- 窗口类名：`Tools3000_ClipboardWindow`。
+- 托盘显示当前热键，并新增“检查更新”入口。
+- 保留托盘左键动作配置、`IsPromoted = 0` 溢出区策略与关闭设置只隐藏的既有约束；2026-12-23 新实例未逐项点击托盘，动态项仍为 NOT RUN。
 
-本轮实拍是 `ui-review\native-launcher.png`、`native-clipboard.png`、`native-preview.png`、`native-settings.png`（2026-12-21 20:13–20:14）。剪贴板实测 440×560，预览在列表外侧。21:40 没有重新打开这些窗去量像素。
+## 插件加载与舍去功能
 
-## 原生 Win32 界面
+- 部署目录仅保留 Capture、DialogEnhancer、Search 三个插件；已无 Keycast / WindowKit 残留。
+- 手势 / 热角、QuickLook、Text Expander、Keyboard Remapper、Window Manager、File Locksmith、Picasa、Remote 等仍不暴露、不默认启用。
+- 旧 WebView 窗口、`ui/` 前端与 `WebView2Loader` 未恢复。
 
-日常窗口都是原生 Win32，不创建 WebView2：
+## 配置与日志
 
-| 窗口 | 类名 | 源文件 |
-| --- | --- | --- |
-| 启动器 | `Tools3000_NativeCommand` | `src\ui\NativeCommandWindow.cpp` |
-| 剪贴板 | `Tools3000_ClipboardWindow` | `src\ui\ClipboardWindow.cpp` |
-| 剪贴板预览 | `Tools3000_ClipboardPreview` | 同上 |
-| 设置 | `Tools3000_SettingsWindow` | `src\ui\SettingsWindow.cpp` |
-| 托盘菜单 | 原生 `TrackPopupMenuEx` | `src\tray\TrayIcon.cpp` |
+- 真实配置：`C:\Users\Admin\AppData\Local\Tools3000\config\config.json`。
+- 日志目录：`C:\Users\Admin\AppData\Local\Tools3000\logs\`（文件 `tools3000.log`）。
+- 本次部署未改写真实配置；生产日志确认 GPUI 启动、ready 与两条热键注册。
 
-`SettingsWindow.cpp` 开头写明不创建 WebView2。`navigateTo` 会按路径跳到常规 / 剪贴板 / 搜索 / 截图四页之一。
+## 当前验证边界
 
-旧 WebView 窗口实现已换成空壳，产品不再链接 WebView2Loader：
+本机已验证最终树 Rust 测试、GPUI ON CMake Release 构建、Search 过滤测试与隔离 staging 实窗；生产部署已核对二进制哈希、插件清单、启动日志与配置哈希。
 
-- `SearchWindow::show` 改开原生启动器。
-- `QuickLookWindow` 全部空操作。
-- `TrayWindow` 不再创建菜单窗，右键继续走原生菜单。
-- `ui/` 前端、`deploy_dist\ui`、`webview2_data`、`packages\Microsoft.Web.WebView2.*` 已删除。
-- `src\ui` 里还留着测试用的 `WebViewEnvironmentManager` / `WebViewSuspend` / `WebViewOriginPolicy.h` 等文件，产品路径不再创建 WebView。
-
-当前进程模块列表里没有 WebView2 / msedge / EmbeddedBrowser。
-
-用户最新要求是把日常界面改成 Rust + GPUI。这件事还没做完，见 [13-gpui-migration.md](13-gpui-migration.md)。在 GPUI 窗真正接上之前，Alt+Space / Win+V / 设置继续走上面这些 Win32 窗。
-
-## DirectWrite 与字体
-
-- 文字绘制：`src\ui\UiTextDraw.h`。DirectWrite + D2D，`D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE`，不用 ClearType。
-- 字体名：`HarmonyOS Sans SC`。本机 `C:\Windows\Fonts\` 有 `HarmonyOS_Sans_SC_Regular.ttf`、`Medium`、`Bold`。
-- 设置页 GDI 字体若实际 face 不是 HarmonyOS Sans SC，会退到 `Microsoft YaHei UI`。
-- 启动器 `MixedText` 仍用 GDI 字体对象做分段，但真正画字走 `uiText().draw`（DirectWrite）。测量走 `uiText().caretEdges`。
-- `UiTextDraw` 会缓存 `IDWriteTextFormat`。
-
-## UiGlass
-
-- 文件：`src\ui\UiGlass.h`（头文件，不要再拆 `.cpp`）。
-- 剪贴板、启动器、设置、预览都走它：纵向渐变、圆角玻璃、搜索胶囊、选中行、两端淡出的 `hairlineH` / `hairlineV`。
-- D2D 失败时 GDI 兜底。发丝线不要改回满宽实心 `MoveToEx` / `LineTo` 灰线。
-- 窗口圆角和深色标题栏：`applyLiquidGlassChrome`。
-
-当前色板（`UiGlassTokens`）：
-
-| 名字 | RGB | 约 hex |
-| --- | --- | --- |
-| BgTop | 44,44,48 | `#2C2C30` |
-| BgBottom | 32,32,36 | `#202024` |
-| Bg | 36,36,40 | `#242428` |
-| Sidebar | 28,28,32 | `#1C1C20` |
-| Card | 52,52,58 | `#34343A` |
-| Tile（设置卡片实际用这个） | 50,50,56 | `#323238` |
-| Field | 58,58,64 | `#3A3A40` |
-| Selected | 64,64,72 | `#404048` |
-| ChipOn | 72,72,80 | `#484850` |
-| Text | 245,245,247 | `#F5F5F7` |
-| Muted | 174,174,180 | `#AEAEB4` |
-| Accent | 10,132,255 | `#0A84FF` |
-| Danger | 255,69,58 | `#FF453A` |
-
-旧交接写过设置背景 `#26262A`、搜索条 `#3A3A40`。以当前 `UiGlassTokens` 和各窗口实际调用为准。
-
-## 插件加载（当前进程）
-
-已加载：Capture、DialogEnhancer、Search。  
-磁盘上有但未加载：Keycast。Gesture 插件已从 `deploy_dist\plugins` 拿掉。
-
-`/gesture/enabled` 与 `/plugins/gesture/enabled` 都是 false。即使配置被改 true，`PluginManager` 也不加载手势插件。
-
-## Everything
-
-- 使用中的安装：`C:\Program Files (x86)\Everything\Everything.exe`（存在）。
-- `C:\Program Files\Everything\Everything.exe` 不存在。
-- 2026-12-21 21:40 仍是两个 Everything 进程：PID 3120（`Everything.exe -svc`，8:45:41 起）和 PID 11248（10:59:55 起）。没有动它们。
-
-## 日志
-
-本次启动日志级别是 **info**。日志文件：`C:\Users\Admin\AppData\Local\Tools3000\logs\tools3000.log`。
+仍未验证（NOT RUN）：生产窗口逐项交互、真实 IME、多显示器/多 DPI、Everything 路由、托盘“检查更新”点击、OCR 真实识别、导出/导入原生对话框、配置备份恢复、交互式截图/长截图、捕获插件在部署实例中的实际行为、`launcher.action` 的 UAC/属性/网页搜索、外部进程改配置触发外观刷新、ARM64/签名/安装包/干净 CI。
 
 ## 源码与部署是否一致
 
-写本文时，20:22 那次清理已经编进 `deploy_dist\Tools3000.exe`。之后只做了 GPUI 草稿和交接文档，没有重新链接日常 exe。
-
-若之后有人改了源码但没重新链接，以文件时间戳为准，不要假设 exe 已包含新改动。
+部署的 `Tools3000.exe`、`Tools3000Core.dll` 与 3 个插件 DLL 已按最终构建校验一致；最终构建树对应本地 `feat/gpui-v2-final`（`90ee82ced2acd5a4f8a2edc47576c7cc3fe6c3fc`），其 tree `2d9555ab86934462241a3a1fca93fd9f936c52ba` 与 GitHub `integration/gpui` 的 `7186f15c2f2c35c77a150494502e07a0ae90b6b9` 一致。后续若改源码但未重新构建/部署，以部署文件哈希与实际日志为准。

@@ -1,10 +1,10 @@
 # GPUI 宿主集成方案（第一波）
 
-写于 2026-12-21（UTC+8），2026-12-22 更新到 PR #46 之后。本文保留 `tools3000_ui_gpui` 接入 `Tools3000.exe` 的设计依据；runtime/C ABI、三窗、宿主适配、CMake target、strict 启动竞态与启动器图标已实现，生产部署切换与真实动态验收尚未完成。
+写于 2026-12-21（UTC+8），2026-12-23 更新到 PR #65 与 GPUI v2 生产部署之后。本文保留 `tools3000_ui_gpui` 接入 `Tools3000.exe` 的设计依据；runtime/C ABI、三窗、宿主适配、v2 后端扩展、设置/主题与部署均已实现。真实生产动态验收仍有 NOT RUN 项。
 
-当前生产基线仍是 PID 25528 运行的旧 `deploy_dist\Tools3000.exe --silent` 和 Win32 日常界面。集成代码已通过 #23 接入宿主适配，三窗 capability 为 `0b111`，但生产部署尚未切换。
+当前生产基线是 PID **26952** 运行的 GPUI v2 `deploy_dist\Tools3000.exe --silent`，日志为 `mode=auto, generation=1`、`ready capabilities=0x7`，`Alt+Space` / `Win+V` 已注册。生产部署详情与备份见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)。
 
-## 实施状态（截至 2026-12-22）
+## 实施状态（截至 2026-12-23）
 
 | 项目 | 状态 | 证据 / 边界 |
 | --- | --- | --- |
@@ -21,14 +21,17 @@
 | 字体回退 | 已合入 | #42 实际应用 HarmonyOS Sans SC → Microsoft YaHei UI → Segoe UI，Consolas 也有 CJK 回退；119 lib 测试 |
 | Shutdown | 已修复 | #44 在无窗口 runtime 直接 `PostThreadMessageW(WM_QUIT)` 唤醒；stop 0 ms |
 | 隔离验收 | 已执行 / 部分 NOT RUN | #25/#32/#33/#39/#41 提供脚本、host-smoke 与补跑；可见设置/剪贴板交互仍 NOT RUN |
-| 生产部署 | 未切换 | PID 25528 仍是旧 Win32 部署实例；`deploy_dist` 50 文件，仍有 3 个舍去残留 |
+| 生产部署 | 已切换 | 2026-12-23 21:51 启动 PID 26952；`deploy_dist` 52 文件、仅 3 个插件；真实配置哈希未变；备份 `deploy-backups\v2-20261223-215037\deploy_dist` |
 | #45 启动竞态 | 已合入 | strict `--show-search` 在 runtime ready 前排队，`onReady` 后显示可见 `Zed::Window`；strict show-search/silent 隔离验收均 `EXIT=0` |
 | #46 启动器图标 | 已合入 | 优先加载本地图片 `icon_path`；EXE/LNK/无效路径仍回退字形占位；123 lib 测试通过，真实渲染待验收 |
-| 端到端验收 | 未验证 / 待验收 | IME、多 DPI、真实粘贴/托盘/热键、完整生产部署与签名仍未完成 |
+| v2 宿主/后端 | 已合入并部署 | #61：`settings.get` 全量扩展、新方法、`__deferred` 延迟应答、pins 持久化、`sourceApp`、热更新、托盘更新入口 |
+| v2 设置/主题 | 已合入并部署 | #62/#63/#65：7 页设置、外观模式/强调色/密度、快捷键/关于、Spotlight 路由、多窗 `palette()` 与 `appearance.changed` 刷新 |
+| v2 性能 | 已合入并部署 | #64：共享 `InstalledAppIndex`、非阻塞卸载查找、FIFO 异步截图复制 |
+| 端到端验收 | 部分 NOT RUN | 隔离 staging 与构建/测试通过；真实生产逐项交互、IME、多 DPI、Everything、OCR、原生对话框与签名仍未完成 |
 
-PR #1–#46 中除 #22 外均已合并；当前仅 #22（文档自身）OPEN。任何 CI 通过都不替代合并结论或动态验收。
+PR #1–#46 的历史合入状态见下文；PR **#59–#65 已全部合并到 `integration/gpui`**。当前仓库 GitHub Actions 已禁用/不触发，PR 无 checks 报告；验证以本地构建/测试与隔离 staging 为准，CI 空列表不能当作通过。历史文档 PR #22 的远端状态本次未重新核对。
 
-### 当前宿主集成状态（2026-12-22）
+### 当前宿主集成状态（2026-12-23）
 
 - **#36 → #38 → #43 imagePath**：#36 为剪贴板图片增加宿主校验后的绝对 `imagePath`；#38 修改设置几何时误回退了 `src/main.cpp` 与 `PROTOCOL.md` 的相关改动；#43 重新注入路径，并要求 canonical 文件仍位于 clipboard blob 目录、扩展名为 PNG、不是 reparse/stale 路径。
 - **#38/#43 设置几何**：设置窗保存/恢复物理像素几何并按保存 DPI 与目标 DPI 缩放；#43 修复窄工作区下 `right - width` 早于 clamp 导致的 panic，现在先夹紧尺寸再夹紧位置。
@@ -37,9 +40,12 @@ PR #1–#46 中除 #22 外均已合并；当前仅 #22（文档自身）OPEN。�
 - **#41 验收脚本**：host-smoke 支持单窗口参数；严重日志断言覆盖 `GPUI did not stop within`；`-ShowLauncher` 追加 `--show-search`，禁止与 `-Silent` 组合。
 - **#45 strict 启动竞态**：strict GPUI 下 `--show-search` 在 runtime ready 前排队，`onReady` 后显示可见 `Zed::Window`；本地隔离验收 `--gpui=gpui --show-search` 为 `EXIT=0`，`--gpui=gpui --silent` 无可见日常窗口且 `EXIT=0`，无 strict-mode launcher 错误。
 - **#46 启动器图标**：优先使用 `row.icon_path` 的本地图片；仅接受绝对磁盘路径、支持的图片扩展名和已存在的常规文件，拒绝相对路径、UNC、目录、缺失文件及 EXE/LNK。加载中/解码失败仍显示字形占位；123 个 lib 测试通过，真实渲染与多 DPI 仍待实窗验收。
-- **生产/数据边界**：PID 25528 仍运行旧 Win32 `deploy_dist\Tools3000.exe --silent`；`deploy_dist` 50 文件，仍有 `Plugin_Keycast.dll`、`Plugin_Keycast.plugin.json`、`Tools3000_WindowKit.exe`。真实 `config.json`/`.bak` 于 2026-12-22 01:34:46 由生产更新检查写入，SHA-256 均为 `3494DC60AC3020CAFC5ED78641730DE75924675B86FB9F0887617D9904E012D8`，不要回滚。
+- **v2 宿主后端（#61）**：`settings.get` 全量扩展；新增 `hotkey.*`、`plugins.*`、`dialog.updateConfig`、`appearance.update`、`app.*`、`config.*`、`launcher.pin/action`、`clipboard.ocr/exportHistory/importHistory`；`GpuiHostAdapter` 支持 `{"__deferred":true}` 延迟应答；pins 持久化与 `pinned` / `sourceApp` 行字段生效。
+- **v2 设置与主题（#62/#63/#65）**：7 页设置、快捷键/关于、Spotlight `spotlight.updateSettings` 路由；`theme::palette()` 与密度应用到启动器/剪贴板/预览；`appearance.changed` 触发刷新；原生标题栏跟随主题。
+- **v2 性能（#64）**：`InstalledAppIndex` 移入 `Tools3000Core` 共享实例；卸载查询只读快照 + 后台 worker（5 分钟 TTL）；截图剪贴板复制 FIFO 异步 worker（epoch 校验、shutdown 排空 join）。
+- **生产/数据边界**：旧 PID 26544 已优雅停止，当前 PID **26952** 自 2026-12-23 21:51:07 运行 GPUI v2 `--silent`；`deploy_dist` 52 文件、仅 Capture/Search/DialogEnhancer 3 插件，无 Keycast/WindowKit 残留；真实 `config.json` SHA-256 保持 `9360DA4C87E662DD85C2092BEE354894A278ADF1AFEBF11631A9BD1318A079A6`。
 
-下面第 1–9 节保留原方案。凡与上表不一致的“空壳 / 缺 vendor / 尚未编出 / 尚未接入”表述，均以原始设计时点为历史背景，不代表 2026-12-22 的代码状态。
+下面第 1–9 节保留原方案。凡与上表不一致的“空壳 / 缺 vendor / 尚未编出 / 尚未接入”表述，均以原始设计时点为历史背景，不代表 2026-12-23 的代码状态。
 
 ## 1. 结论与当前事实
 
@@ -415,7 +421,7 @@ Created -> Starting -> Ready -> Stopping -> Stopped
 3. C ABI 状态机、命令队列、停止协议已由 PR #10 实现；#23/#32/#33/#39/#44 已完成宿主联调、host-smoke 与隔离停止验收，生产部署切换仍待完成。
 4. `TOOLS3000_ENABLE_GPUI=OFF` 的构建仍能编出纯 Win32 `Tools3000.exe`。
 5. 已有已知良好的 exe/Core/Service/插件备份，回退不需要重新编译。
-6. 验收使用隔离数据目录和隔离实例，不触碰 PID 25528。
+6. 验收使用隔离数据目录和隔离实例，不触碰当前生产 PID 26952。
 
 ### 4.2 推荐逐窗顺序
 
@@ -484,8 +490,8 @@ staticlib 已在 exe 内，单改一个 DLL 不能移除 GPUI。若新 exe 在�
 
 ### 5.2 现有 deploy/lifecycle 脚本的特殊风险
 
-- `deploy.ps1` 会优雅等待后强制结束 `Tools3000*`，并可能整体替换 `deploy_dist`（`deploy.ps1:1165-1217`）。PID 25528 仍在时禁止运行。
-- `scripts/verify_lifecycle.ps1` 会按 exe 路径清理“本轮 harness 进程”（`scripts/verify_lifecycle.ps1:197-205`、`:302-305`）。若把 `-BinDirectory` 指向正在运行的 `deploy_dist`，它也会强杀 PID 25528。
+- `deploy.ps1` 会优雅等待后强制结束 `Tools3000*`，并可能整体替换 `deploy_dist`（`deploy.ps1:1165-1217`）。当前生产 PID 26952 仍在时禁止运行。
+- `scripts/verify_lifecycle.ps1` 会按 exe 路径清理“本轮 harness 进程”（`scripts/verify_lifecycle.ps1:197-205`、`:302-305`）。若把 `-BinDirectory` 指向正在运行的 `deploy_dist`，它也会强杀当前生产 PID 26952。
 - 该脚本当前查找 `Tools3000_NativeCommand` / `Tools3000_SearchWindow` 并向 HWND 投递 Esc（`:551-575`），不能原样验证 GPUI 窗口。
 - 该脚本启动参数没有 `--silent`（`:308`、`:357`），且包含旧搜索服务生命周期断言；GPUI 验收需要单独脚本或后续适配，不能把旧脚本失败误判为 GPUI 回归。
 - 后续 GPUI 自动化应使用 `build/gpui-test` 下的隔离副本、`TOOLS3000_DATA_ROOT` 和 `--lifecycle-test-instance`，并通过 ABI 状态/可见性事件或 UI Automation 验收，不依赖 Win32 窗口类名。
@@ -544,7 +550,7 @@ staticlib 已在 exe 内，单改一个 DLL 不能移除 GPUI。若新 exe 在�
 - 不修改 `src/ui/NativeCommandWindow.*`、`src/ui/ClipboardWindow.*`、`src/ui/SettingsWindow.*`、`src/tray/TrayIcon.*`；它们继续是 fallback 和原生能力。
 - 不修改 `ClipboardManager` 的存储格式、400ms 合并策略或数据目录。
 - 不改用户 `config.json`，不新增后端配置键，不用 PowerShell 重写整份配置。
-- 不停止 PID 25528，不启动第二个生产实例，不弹设置做验收。
+- 不停止当前生产 PID 26952，不启动第二个生产实例，不弹设置做验收。
 - 不恢复 WebView2、React `ui/`、`WebView2Loader`，不恢复已舍去功能，不加载 `Plugin_Gesture`。
 - 不把 nightly 设为机器默认工具链，不改系统代理，不安装 VPN/代理。
 - 不新增 `.cpp`；宿主适配优先放现有 `src/main.cpp` 和新头文件，避免触发 `GLOB_RECURSE` 全量重配置。
@@ -596,7 +602,7 @@ staticlib 已在 exe 内，单改一个 DLL 不能移除 GPUI。若新 exe 在�
 
 - [ ] GPUI fatal 后托盘仍在，后续请求可走 Win32。
 - [ ] 已知良好部署备份可在不重新编译的情况下恢复。
-- [ ] 验收未触碰 PID 25528，未修改用户配置，未加载 WebView2 或已舍去插件。
+- [ ] 验收未触碰当前生产 PID 26952，未修改用户配置，未加载 WebView2 或已舍去插件。
 
 ## 9. 待落地时确认的开放项
 
@@ -608,3 +614,49 @@ staticlib 已在 exe 内，单改一个 DLL 不能移除 GPUI。若新 exe 在�
 6. GPUI 窗口句柄/显示事件是否足以安全排除自身作为粘贴目标；若不足，由宿主在显示前保存前台目标并用 generation 校验。
 
 在这些项目有实测证据前，不应把本文的候选链接库、线程初始化方式或性能数字写成已验证事实。
+
+## 10. GPUI v2 宿主扩展与延迟应答（2026-12-23，PR #61–#65）
+
+> 本节记录已合入并部署的 v2 宿主协议。具体请求/响应 JSON schema 以 `src/ui_gpui/PROTOCOL.md` 与 [15-gpui-contracts.md](15-gpui-contracts.md) 为准；验证与部署证据见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)。
+
+### 10.1 `settings.get` 全量读取
+
+- 剪贴板：补齐 v2 全部新字段。
+- 系统：`hotkeys`、`spotlight`、`dialogEnhancer`、`pluginList`、`appearance`、`about`。
+- `pluginList` 仅包含 `capture` / `search` / `clipboard` / `dialogenhancer` / `spotlight`，不暴露 dropped 功能。
+
+### 10.2 新增宿主方法
+
+| 类别 | 方法 | 行为 / 边界 |
+| --- | --- | --- |
+| 快捷键 | `hotkey.getAll` / `hotkey.check` / `hotkey.rebind` | 读取总表、检测冲突、重绑；供 #62 设置页使用 |
+| 插件 | `plugins.getAll` / `plugins.setEnabled` | 仅允许列表内插件 id；不重新暴露已舍去功能 |
+| 对话框增强 | `dialog.updateConfig` | 持久化并热更新对话框增强配置 |
+| 外观 | `appearance.update` | 持久化 `/ui/appearance/*`，广播 `appearance.changed`；runtime ready 时推送当前外观 |
+| 应用/关于 | `app.about` / `app.openConfigDir` / `app.openLogDir` / `app.checkUpdate` | 关于页信息、打开目录与本地更新检查入口 |
+| 配置备份 | `config.listBackups` / `config.createBackup` / `config.restoreBackup` | 备份列表、立即备份、恢复；恢复后需重启生效 |
+| 启动器 | `launcher.pin` / `launcher.action` | 固定状态持久化到 `/search/launcherPins`；action 支持 `runAsAdmin` / `openLocation` / `properties` / `webSearch` / `openUrl`，在后台线程执行 |
+| 启动器行数据 | `launcher.query` | 行 JSON 增加 `pinned`；应用查询置顶去重；空查询为 pinned + 最近；file/bookmark 查询不受影响 |
+| 剪贴板设置 | `clipboard.updateSettings` | 全字段热更新 |
+| OCR | `clipboard.ocr` | 在后台线程使用 `Windows.Media.Ocr`，通过异步应答返回；客户端加载/失败/重试并丢弃过期响应 |
+| 历史传输 | `clipboard.exportHistory` / `clipboard.importHistory` | 默认打开原生对话框；导入做 JSON 校验；取消不算失败，导入后刷新；图片以 PNG base64 保存 |
+| 剪贴板行数据 | `clipboard.query` / `clipboard.getItem` | 恒含 `sourceApp`，用于来源筛选与展示 |
+| 托盘 | 托盘热键与“检查更新” | 托盘显示当前热键，并新增检查更新入口 |
+
+### 10.3 `GpuiHostAdapter` 延迟应答
+
+- 宿主可返回 `{"__deferred":true}`，表示该请求的最终响应稍后通过异步路径返回，而不是立即完成。
+- 延迟响应绑定 generation，并核对 started / exiting 状态；runtime 已开始停止或代次变化时，旧响应必须丢弃，不能落入新会话。
+- `clipboard.ocr`、`launcher.action` 等后台线程工作依赖此机制；`launcher.action` 仍由后台线程执行后回传结果。
+
+### 10.4 PR #63 / #64 / #65 的宿主契约影响
+
+- #63 补上 `spotlight.updateSettings` 路由，仅接受 `{enabled:bool}`，修复设置页 Spotlight 开关报 unknown method。
+- #64 让 `Tools3000.exe` 与 `Plugin_Search.dll` 共享 `Tools3000Core` 中的 `InstalledAppIndex`；`UninstallCommandCache` 以只读快照 + 后台 worker（5 分钟 TTL）避免查询阻塞；`ScreenCapture` 使用 FIFO 异步剪贴板 worker，continuation 以 epoch 校验，保持保存 → 复制 → toast → 历史 → OCR 顺序，`copyToClipboard=false` 不入队，shutdown 排空并 join。
+- #65 让宿主处理 `appearance.changed` 并刷新启动器、剪贴板及预览窗；`theme::appearance_revision()` 用于触发刷新；原生标题栏跟随主题（浅色关闭 DWM dark titlebar，属性 20 不可用时回退 19）。
+
+### 10.5 验证边界
+
+本批已通过 Rust 模型/主题/设置测试、host_smoke 26、GPUI ON Release 构建、Search 过滤 16/16 及隔离 staging 实窗验证；生产部署日志确认 `mode=auto, generation=1`、`capabilities=0x7` 与两条热键注册。
+
+以下仍 **NOT RUN**：生产实例窗口逐项交互、真实 IME、多显示器/多 DPI、Everything 路由、托盘“检查更新”点击、OCR 真实结果、导出/导入原生对话框、配置备份恢复（及恢复后重启）、交互式截图/长截图与捕获插件实际行为、`launcher.action` 的 UAC/属性/网页搜索、外部进程改配置时 appearance 刷新、多 DPI/ARM64/签名/安装包/干净 CI。

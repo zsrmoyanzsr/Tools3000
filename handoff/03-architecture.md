@@ -112,7 +112,7 @@ Rust 快照：连续写入 400ms 内合并；`Drop` / 正常退出再 `flush_dur
 | `src\cli` | CLI / MCP |
 | `src\ui_gpui` | 日常界面改 GPUI 的草稿 crate。还没被 CMake 或 `Tools3000.exe` 引用 |
 
-日常改启动器、剪贴板 UI、设置，在 GPUI 接上之前仍改 Win32 窗。改剪贴板落盘策略时才动 `store.rs`。GPUI 草稿见 [13-gpui-migration.md](13-gpui-migration.md)。
+日常启动器、剪贴板与设置已切到 GPUI v2（见 [04-ui.md](04-ui.md) 与 [13-gpui-migration.md](13-gpui-migration.md)）；Win32 窗仅保留回退。改剪贴板落盘策略时才动 `store.rs`。
 
 ## 配置与数据根
 

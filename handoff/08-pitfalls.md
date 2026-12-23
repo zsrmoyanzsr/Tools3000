@@ -65,7 +65,7 @@
 
 ## 进程
 
-- 写本文时不要动正在跑的 PID 25528，除非要重新链接。
+- 写本文时不要动正在跑的生产 PID 26952（GPUI v2，`--silent`），除非获授权重新部署或回退。
 - Everything 当前有两个进程。不要为了“清理”去杀用户的 Everything。
 - 不要启动第二个 Tools3000 实例来做健康检查。
 
@@ -77,4 +77,4 @@
 - `cx.open_window` 返回 `Task`，不要对它 `.expect()`。当前 `smoke.rs` 已改成 `.detach_and_log_err(cx)`。
 - `Cargo.lock` 已有 `gpui_platform*`，但 `vendor\` 和本机 cargo registry 都还没有这些 crate。不要假设 `--offline` 能编过。
 - 不要把机器默认工具链改成 nightly。现有剪贴板 Rust 静态库仍走 CMake 调默认 `rustc`。
-- GPUI 草稿的 `target\` 大约 1.8 GB，不要误删正在用的 `build\` 树来“腾地方”，除非用户要求清理。
+- GPUI 构建缓存 `target\` 可能较大，不要误删正在用的 `build\` 树来“腾地方”，除非用户要求清理。

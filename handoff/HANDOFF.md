@@ -8,6 +8,6 @@
 
 `D:\project\grok\tools3000\deploy_dist\Tools3000.exe --silent`
 
-PID 25528，2026-12-21 20:22:46 起。日常界面仍是原生 Win32。用户最新要求是改成 Rust + GPUI，进度见 [13-gpui-migration.md](13-gpui-migration.md)。
+PID 26952，2026-12-23 21:51:07 起。日常界面已是 GPUI v2（PR #59–#65），生产部署与验证边界见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)，迁移状态见 [13-gpui-migration.md](13-gpui-migration.md)。
 
-写于 2026-12-21 21:40。细节、约束、构建命令、坑和待办都以 `INDEX.md` 及其分册为准。
+写于 2026-12-21 21:40，2026-12-23 更新当前进程。细节、约束、构建命令、坑和待办都以 `INDEX.md` 及其分册为准。
