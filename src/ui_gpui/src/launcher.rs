@@ -22,8 +22,9 @@ use serde_json::{json, Value};
 
 use crate::bridge::{Bridge, HostMessage, HostResponse};
 use crate::launcher_model::{
-    parse_activation_result, should_hide_after_activation, LauncherActivationResult,
-    LauncherCategory, LauncherEmptyHint, LauncherQueryResult, LauncherQueryState, LauncherRow,
+    evaluate_local_query, parse_activation_result, should_hide_after_activation,
+    LauncherActivationResult, LauncherCategory, LauncherEmptyHint, LauncherQueryResult,
+    LauncherQueryState, LauncherRow, LOCAL_CALC_ACTION, LOCAL_WEB_ACTION,
 };
 use crate::theme::{
     colors, layout as geometry,
@@ -133,6 +134,277 @@ fn activation_response_is_current(
 
 fn response_json(response: &HostResponse) -> Option<Value> {
     (response.status == 0).then(|| response.body.clone())
+}
+
+const CONTEXT_MENU_WIDTH: f32 = 236.0;
+const CONTEXT_MENU_ITEM_HEIGHT: f32 = 34.0;
+const CONTEXT_MENU_PADDING: f32 = 4.0;
+const CONTEXT_MENU_MARGIN: f32 = 8.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LauncherContextMenuAction {
+    Open,
+    RunAsAdmin,
+    OpenLocation,
+    CopyPath,
+    CopyName,
+    TogglePin,
+    Properties,
+}
+
+impl LauncherContextMenuAction {
+    fn label(self, pinned: bool) -> &'static str {
+        match self {
+            Self::Open => "打开",
+            Self::RunAsAdmin => "以管理员身份运行",
+            Self::OpenLocation => "打开所在位置",
+            Self::CopyPath => "复制路径",
+            Self::CopyName => "复制名称",
+            Self::TogglePin => {
+                if pinned {
+                    "取消固定"
+                } else {
+                    "固定到顶部"
+                }
+            }
+            Self::Properties => "属性",
+        }
+    }
+
+    fn glyph(self) -> &'static str {
+        match self {
+            Self::Open => icons::APP,
+            Self::RunAsAdmin => icons::SETTINGS,
+            Self::OpenLocation => icons::OPEN_LOCATION,
+            Self::CopyPath | Self::CopyName => icons::COPY,
+            Self::TogglePin => icons::PIN,
+            Self::Properties => icons::INFO,
+        }
+    }
+
+    fn shortcut(self) -> &'static str {
+        match self {
+            Self::Open => "Enter",
+            Self::TogglePin => "Ctrl+P",
+            _ => "",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct LauncherContextMenuState {
+    row_index: usize,
+    row: LauncherRow,
+    actions: Vec<LauncherContextMenuAction>,
+    pointer: (f32, f32),
+    selected: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContextMenuKeyAction {
+    Move(usize),
+    Activate,
+    Close,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LauncherNotice {
+    text: String,
+    is_error: bool,
+}
+
+fn context_menu_height(item_count: usize) -> f32 {
+    item_count as f32 * CONTEXT_MENU_ITEM_HEIGHT + CONTEXT_MENU_PADDING * 2.0
+}
+
+fn launcher_context_menu_position(
+    pointer: (f32, f32),
+    window_width: f32,
+    window_height: f32,
+    item_count: usize,
+) -> (f32, f32) {
+    let height = context_menu_height(item_count);
+    let max_x = (window_width - CONTEXT_MENU_WIDTH - CONTEXT_MENU_MARGIN).max(CONTEXT_MENU_MARGIN);
+    let max_y = (window_height - height - CONTEXT_MENU_MARGIN).max(CONTEXT_MENU_MARGIN);
+    (
+        (pointer.0 - geometry::SPACE_SM).clamp(CONTEXT_MENU_MARGIN, max_x),
+        (pointer.1 - geometry::SPACE_SM).clamp(CONTEXT_MENU_MARGIN, max_y),
+    )
+}
+
+fn keyboard_context_menu_pointer(row_index: usize, scroll_offset: usize) -> (f32, f32) {
+    let visible = row_index.saturating_sub(scroll_offset);
+    (
+        geometry::LAUNCHER_WIDTH * 0.5,
+        geometry::LAUNCHER_QUERY_HEIGHT
+            + visible as f32 * geometry::LAUNCHER_ROW_HEIGHT
+            + geometry::LAUNCHER_ROW_HEIGHT * 0.5,
+    )
+}
+
+fn context_menu_key_action(
+    key: &str,
+    selected: usize,
+    count: usize,
+) -> Option<ContextMenuKeyAction> {
+    if key == "escape" {
+        return Some(ContextMenuKeyAction::Close);
+    }
+    if count == 0 {
+        return None;
+    }
+    let selected = selected.min(count - 1);
+    match key {
+        "up" => Some(ContextMenuKeyAction::Move(if selected == 0 {
+            count - 1
+        } else {
+            selected - 1
+        })),
+        "down" => Some(ContextMenuKeyAction::Move((selected + 1) % count)),
+        "home" => Some(ContextMenuKeyAction::Move(0)),
+        "end" => Some(ContextMenuKeyAction::Move(count - 1)),
+        "enter" | "space" => Some(ContextMenuKeyAction::Activate),
+        _ => None,
+    }
+}
+
+fn can_run_as_admin(row: &LauncherRow) -> bool {
+    let path = row.path.trim().trim_matches('"').to_ascii_lowercase();
+    let extension = Path::new(&path).extension().and_then(|ext| ext.to_str());
+    matches!(extension, Some("exe" | "lnk" | "msi" | "bat" | "cmd"))
+}
+
+fn context_menu_actions(row: &LauncherRow) -> Vec<LauncherContextMenuAction> {
+    if matches!(row.action.as_str(), LOCAL_CALC_ACTION | LOCAL_WEB_ACTION) {
+        return vec![
+            LauncherContextMenuAction::Open,
+            LauncherContextMenuAction::CopyPath,
+            LauncherContextMenuAction::CopyName,
+        ];
+    }
+    let mut actions = vec![LauncherContextMenuAction::Open];
+    if can_run_as_admin(row) {
+        actions.push(LauncherContextMenuAction::RunAsAdmin);
+    }
+    actions.extend([
+        LauncherContextMenuAction::OpenLocation,
+        LauncherContextMenuAction::CopyPath,
+        LauncherContextMenuAction::CopyName,
+        LauncherContextMenuAction::TogglePin,
+        LauncherContextMenuAction::Properties,
+    ]);
+    actions
+}
+
+fn row_action_params(action: &str, row: &LauncherRow) -> Value {
+    json!({ "action": action, "row": row })
+}
+
+fn web_search_params(query: &str) -> Value {
+    json!({ "action": "webSearch", "query": query })
+}
+
+fn pin_params(row: &LauncherRow, pinned: bool) -> Value {
+    json!({ "row": row, "pinned": pinned })
+}
+
+fn host_failure(response: &HostResponse, fallback: &str) -> Option<String> {
+    let detail = response
+        .body
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|detail| !detail.is_empty());
+    if response.status != 0 {
+        return Some(match detail {
+            Some(detail) => format!("{fallback}：{detail}（错误码 {}）", response.status),
+            None => format!("{fallback}（错误码 {}）", response.status),
+        });
+    }
+    match response.body.get("success").and_then(Value::as_bool) {
+        Some(false) => Some(match detail {
+            Some(detail) => format!("{fallback}：{detail}"),
+            None => fallback.to_owned(),
+        }),
+        Some(true) => None,
+        None => Some(format!("{fallback}：返回了无法识别的数据")),
+    }
+}
+
+fn parse_pin_response(response: &HostResponse) -> Result<bool, String> {
+    if let Some(error) = host_failure(response, "固定失败") {
+        return Err(error);
+    }
+    response
+        .body
+        .get("pinned")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "固定失败：返回了无法识别的数据".to_owned())
+}
+
+fn parse_action_response(response: &HostResponse) -> Result<Option<String>, String> {
+    if let Some(error) = host_failure(response, "操作失败") {
+        return Err(error);
+    }
+    Ok(response
+        .body
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .map(str::to_owned))
+}
+
+fn launcher_row_type_label(row: &LauncherRow) -> String {
+    let kind = format!("{} {}", row.result_type, row.action).to_ascii_lowercase();
+    if kind.contains("calculator") || kind.contains("calc") {
+        return "计算".into();
+    }
+    if kind.contains("web") || kind.contains("url") || kind.contains("bookmark") {
+        return "网页".into();
+    }
+    if kind.contains("folder") || kind.contains("directory") {
+        return "文件夹".into();
+    }
+    if kind.contains("file") {
+        return "文件".into();
+    }
+    if kind.contains("app") {
+        return "应用".into();
+    }
+    if let Some(extension) = Path::new(&row.path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| !ext.is_empty())
+    {
+        return extension.to_ascii_uppercase();
+    }
+    if !row.result_type.is_empty() {
+        return row.result_type.to_ascii_uppercase();
+    }
+    "项目".into()
+}
+
+fn launcher_row_detail_path(row: &LauncherRow) -> &str {
+    if !row.path.is_empty() {
+        &row.path
+    } else if !row.subtitle.is_empty() {
+        &row.subtitle
+    } else {
+        &row.title
+    }
+}
+
+fn launcher_row_action_hint(row: &LauncherRow) -> String {
+    if row.action == LOCAL_CALC_ACTION {
+        "Enter 复制结果".into()
+    } else if row.action == LOCAL_WEB_ACTION {
+        "Enter 搜索网页".into()
+    } else if row.pinned {
+        "Enter 打开 · Ctrl+P 取消固定 · Shift+F10 菜单".into()
+    } else {
+        "Enter 打开 · Ctrl+P 固定 · Shift+F10 菜单".into()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -355,6 +627,36 @@ fn footer_keycap(text: &'static str) -> AnyElement {
         .into_any_element()
 }
 
+fn launcher_footer_hints() -> AnyElement {
+    div()
+        .h(px(geometry::LAUNCHER_FOOTER_HEIGHT))
+        .w_full()
+        .flex_shrink_0()
+        .px(px(20.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .border_t_1()
+        .border_color(rgba(0xFFFFFF12))
+        .bg(rgba(0x00000012))
+        .text_size(px(typography::LAUNCHER_FOOTER_SIZE))
+        .line_height(px(typography::LAUNCHER_FOOTER_LINE))
+        .text_color(rgb(colors::MUTED.to_rgb_u32()))
+        .child(footer_keycap("↑↓"))
+        .child("选择")
+        .child("·")
+        .child(footer_keycap("Enter"))
+        .child("打开")
+        .child("·")
+        .child(footer_keycap("Ctrl+Enter"))
+        .child("Everything")
+        .child("·")
+        .child(footer_keycap("Esc"))
+        .child("关闭")
+        .into_any_element()
+}
+
 fn empty_state_glyph(hint: LauncherEmptyHint) -> &'static str {
     match hint {
         LauncherEmptyHint::RecentApps => icons::HISTORY,
@@ -530,6 +832,9 @@ struct Launcher {
     scrollbar_hovered: bool,
     scrollbar_drag: Option<f32>,
     latest_request_id: Option<u64>,
+    notice: Option<LauncherNotice>,
+    context_menu: Option<LauncherContextMenuState>,
+    local_query: bool,
     _activation_subscription: Option<gpui::Subscription>,
 }
 
@@ -572,6 +877,9 @@ impl Launcher {
             scrollbar_hovered: false,
             scrollbar_drag: None,
             latest_request_id: None,
+            notice: None,
+            context_menu: None,
+            local_query: false,
             _activation_subscription: Some(subscription),
         }
     }
@@ -590,6 +898,9 @@ impl Launcher {
         self.input_scroll_x = 0.0;
         self.query_status = LauncherQueryStatus::Loading;
         self.latest_request_id = None;
+        self.notice = None;
+        self.context_menu = None;
+        self.local_query = false;
         self.last_input_bounds = None;
         self.last_input_layout = None;
         self.visible = true;
@@ -629,7 +940,7 @@ impl Launcher {
             "window.visibility",
             json!({ "kind": 0, "windowId": WINDOW_ID, "visible": true }),
         );
-        self.load_settings(cx);
+        self.load_settings(window, cx);
         if let Some(window_handle) = LAUNCHER_WINDOW.with(|slot| *slot.borrow()) {
             cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(SHOW_GRACE_PERIOD).await;
@@ -656,6 +967,9 @@ impl Launcher {
         self.latest_request_id = None;
         self.marked_range = None;
         self.query_status = LauncherQueryStatus::Idle;
+        self.notice = None;
+        self.context_menu = None;
+        self.local_query = false;
         hide_window(window);
         if was_visible {
             let _ = self.bridge.emit_event(
@@ -714,16 +1028,20 @@ impl Launcher {
         resize_launcher_window(window, launcher_height(rows), cx);
     }
 
-    fn load_settings(&mut self, cx: &mut Context<Self>) {
+    fn load_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let generation = self.request_generation;
         let Ok((_, receiver)) = self.bridge.request("search.getSettings", json!({})) else {
-            self.start_query(cx);
+            self.start_query(window, cx);
             return;
         };
-        cx.spawn(async move |handle, cx| {
+        let window_handle = LAUNCHER_WINDOW.with(|slot| *slot.borrow());
+        cx.spawn(async move |_, cx| {
             let response = receiver.recv().await.ok();
             {
-                let _ = handle.update(cx, |view, cx| {
+                let Some(window_handle) = window_handle else {
+                    return;
+                };
+                let _ = window_handle.update(cx, |view, window, cx| {
                     if !view.visible || view.request_generation != generation {
                         return;
                     }
@@ -739,24 +1057,25 @@ impl Launcher {
                             view.hide_on_blur = hide_on_blur;
                         }
                     }
-                    view.start_query(cx);
+                    view.start_query(window, cx);
                 });
             }
         })
         .detach();
     }
 
-    fn start_query(&mut self, cx: &mut Context<Self>) {
+    fn start_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.visible {
             return;
         }
         let query = self.query_state.query().to_owned();
         let category = self.query_state.category();
-        self.start_query_with(cx, &query, category);
+        self.start_query_with(window, cx, &query, category);
     }
 
     fn start_query_with(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
         query: &str,
         category: LauncherCategory,
@@ -768,7 +1087,20 @@ impl Launcher {
         let generation = self.request_generation;
         self.latest_request_id = None;
         self.query_status = LauncherQueryStatus::Loading;
+        self.notice = None;
+        self.context_menu = None;
+        self.local_query = false;
         self.reset_hover_gate();
+        if let Some(local) = evaluate_local_query(query) {
+            self.local_query = true;
+            let result = LauncherQueryResult {
+                rows: vec![local.row],
+                category: category.as_str().to_owned(),
+                ..Default::default()
+            };
+            self.apply_result(result, window, cx);
+            return;
+        }
         let Ok((request_id, receiver)) = self
             .bridge
             .request("launcher.query", query_params(query, category))
@@ -806,6 +1138,9 @@ impl Launcher {
         if !self.visible {
             return;
         }
+        if self.local_query {
+            return;
+        }
         if let Some(request_id) = params.get("requestId").and_then(Value::as_u64) {
             if self.latest_request_id != Some(request_id) {
                 return;
@@ -825,6 +1160,7 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) {
         self.query_status = LauncherQueryStatus::Error(error);
+        self.context_menu = None;
         self.sync_window_height(window, cx);
         self.reset_hover_gate();
         cx.notify();
@@ -839,6 +1175,7 @@ impl Launcher {
         self.query_state.apply_result(result);
         self.results_generation = self.results_generation.wrapping_add(1);
         self.query_status = LauncherQueryStatus::Ready;
+        self.context_menu = None;
         self.sync_window_height(window, cx);
         self.reset_hover_gate();
         cx.notify();
@@ -887,6 +1224,39 @@ impl Launcher {
         let Some(row) = self.query_state.list().rows().get(index).cloned() else {
             return;
         };
+        match row.action.as_str() {
+            LOCAL_CALC_ACTION => {
+                let value = row
+                    .action_data
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| row.title.clone());
+                if value.is_empty() {
+                    self.set_notice("没有可复制的结果", true, cx);
+                    return;
+                }
+                cx.write_to_clipboard(ClipboardItem::new_string(value));
+                self.set_notice("已复制计算结果", false, cx);
+                return;
+            }
+            LOCAL_WEB_ACTION => {
+                let query = row
+                    .action_data
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                if query.is_empty() {
+                    self.set_notice("搜索关键词为空", true, cx);
+                    return;
+                }
+                self.request_launcher_action(web_search_params(&query), Some("已打开网页搜索"), cx);
+                return;
+            }
+            _ => {}
+        }
         self.request_activation(activation_params(&row), cx);
     }
 
@@ -902,6 +1272,7 @@ impl Launcher {
     }
 
     fn move_selection(&mut self, action: SelectionAction, cx: &mut Context<Self>) {
+        self.notice = None;
         match action {
             SelectionAction::Up => self.query_state.list_mut().move_up(),
             SelectionAction::Down => self.query_state.list_mut().move_down(),
@@ -913,7 +1284,262 @@ impl Launcher {
         cx.notify();
     }
 
+    fn set_notice(&mut self, message: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
+        self.notice = Some(LauncherNotice {
+            text: message.into(),
+            is_error,
+        });
+        cx.notify();
+    }
+
+    fn set_category(
+        &mut self,
+        category: LauncherCategory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.query_state.category() == category {
+            window.focus(&self.focus_handle, cx);
+            return;
+        }
+        self.query_state.set_category(category);
+        self.context_menu = None;
+        window.focus(&self.focus_handle, cx);
+        self.start_query(window, cx);
+        cx.notify();
+    }
+
+    fn cycle_category(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.query_state.category();
+        let next = if forward {
+            current.next()
+        } else {
+            current.previous()
+        };
+        self.set_category(next, window, cx);
+    }
+
+    fn toggle_pin_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.query_status.is_error() {
+            return;
+        }
+        let Some(row) = self.query_state.list().rows().get(index).cloned() else {
+            return;
+        };
+        if matches!(row.action.as_str(), LOCAL_CALC_ACTION | LOCAL_WEB_ACTION) {
+            self.set_notice("该结果不支持固定", true, cx);
+            return;
+        }
+        let pinned = !row.pinned;
+        let generation = self.request_generation;
+        let row_id = row.id.clone();
+        let row_path = row.path.clone();
+        let Ok((_, receiver)) = self
+            .bridge
+            .request("launcher.pin", pin_params(&row, pinned))
+        else {
+            self.set_notice("无法连接搜索服务，请重试", true, cx);
+            return;
+        };
+        let window_handle = LAUNCHER_WINDOW.with(|slot| *slot.borrow());
+        cx.spawn(async move |_, cx| {
+            let result = match receiver.recv().await {
+                Ok(response) => parse_pin_response(&response),
+                Err(_) => Err("与搜索服务的连接已断开，请重试".to_owned()),
+            };
+            let Some(window_handle) = window_handle else {
+                return;
+            };
+            let _ = window_handle.update(cx, |view, _window, cx| {
+                if !view.visible || view.request_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(pinned) => {
+                        let index = view
+                            .query_state
+                            .list()
+                            .rows()
+                            .iter()
+                            .position(|candidate| {
+                                (!row_id.is_empty() && candidate.id == row_id)
+                                    || (!row_path.is_empty() && candidate.path == row_path)
+                            })
+                            .unwrap_or(index);
+                        view.query_state.set_row_pinned(index, pinned);
+                        view.set_notice(
+                            if pinned {
+                                "已固定到顶部"
+                            } else {
+                                "已取消固定"
+                            },
+                            false,
+                            cx,
+                        );
+                    }
+                    Err(message) => view.set_notice(message, true, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn request_launcher_action(
+        &mut self,
+        params: Value,
+        success_message: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.visible {
+            return;
+        }
+        let visibility_generation = self.visibility_generation;
+        let Ok((_, receiver)) = self.bridge.request("launcher.action", params) else {
+            self.set_notice("无法连接搜索服务，请重试", true, cx);
+            return;
+        };
+        let window_handle = LAUNCHER_WINDOW.with(|slot| *slot.borrow());
+        cx.spawn(async move |_, cx| {
+            let result = match receiver.recv().await {
+                Ok(response) => parse_action_response(&response),
+                Err(_) => Err("与搜索服务的连接已断开，请重试".to_owned()),
+            };
+            let Some(window_handle) = window_handle else {
+                return;
+            };
+            let _ = window_handle.update(cx, |view, _window, cx| {
+                if !view.visible || view.visibility_generation != visibility_generation {
+                    return;
+                }
+                match result {
+                    Ok(message) => {
+                        if let Some(message) =
+                            message.or_else(|| success_message.map(str::to_owned))
+                        {
+                            view.set_notice(message, false, cx);
+                        }
+                    }
+                    Err(message) => view.set_notice(message, true, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_context_menu(&mut self, index: usize, pointer: (f32, f32), cx: &mut Context<Self>) {
+        if self.query_status.is_error() {
+            return;
+        }
+        let Some(row) = self.query_state.list().rows().get(index).cloned() else {
+            return;
+        };
+        let actions = context_menu_actions(&row);
+        if actions.is_empty() {
+            return;
+        }
+        self.query_state.list_mut().select(index);
+        self.notice = None;
+        self.context_menu = Some(LauncherContextMenuState {
+            row_index: index,
+            row,
+            actions,
+            pointer,
+            selected: 0,
+        });
+        cx.notify();
+    }
+
+    fn handle_context_menu_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some((selected, action)) = self.context_menu.as_ref().and_then(|menu| {
+            context_menu_key_action(key, menu.selected, menu.actions.len())
+                .map(|action| (menu.selected, action))
+        }) else {
+            return;
+        };
+        match action {
+            ContextMenuKeyAction::Move(index) => {
+                if let Some(menu) = self.context_menu.as_mut() {
+                    menu.selected = index;
+                }
+                cx.notify();
+            }
+            ContextMenuKeyAction::Activate => self.activate_context_menu_index(selected, cx),
+            ContextMenuKeyAction::Close => {
+                self.context_menu = None;
+                cx.notify();
+            }
+        }
+    }
+
+    fn activate_context_menu_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(menu) = self.context_menu.as_mut() {
+            if index < menu.actions.len() {
+                menu.selected = index;
+            }
+        }
+        self.activate_context_menu_selected(cx);
+    }
+
+    fn activate_context_menu_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = self.context_menu.take() else {
+            return;
+        };
+        let Some(action) = menu.actions.get(menu.selected).copied() else {
+            return;
+        };
+        self.perform_context_menu_action(action, &menu.row, menu.row_index, cx);
+        cx.notify();
+    }
+
+    fn perform_context_menu_action(
+        &mut self,
+        action: LauncherContextMenuAction,
+        row: &LauncherRow,
+        row_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            LauncherContextMenuAction::Open => self.activate_index(row_index, cx),
+            LauncherContextMenuAction::RunAsAdmin => self.request_launcher_action(
+                row_action_params("runAsAdmin", row),
+                Some("已请求以管理员身份运行"),
+                cx,
+            ),
+            LauncherContextMenuAction::OpenLocation => self.request_launcher_action(
+                row_action_params("openLocation", row),
+                Some("已打开所在位置"),
+                cx,
+            ),
+            LauncherContextMenuAction::CopyPath => {
+                if row.path.trim().is_empty() {
+                    self.set_notice("该结果没有可复制的路径", true, cx);
+                } else {
+                    cx.write_to_clipboard(ClipboardItem::new_string(row.path.clone()));
+                    self.set_notice("已复制路径", false, cx);
+                }
+            }
+            LauncherContextMenuAction::CopyName => {
+                let name = if row.title.trim().is_empty() {
+                    row.id.as_str()
+                } else {
+                    row.title.as_str()
+                };
+                if name.trim().is_empty() {
+                    self.set_notice("该结果没有可复制的名称", true, cx);
+                } else {
+                    cx.write_to_clipboard(ClipboardItem::new_string(name.to_owned()));
+                    self.set_notice("已复制名称", false, cx);
+                }
+            }
+            LauncherContextMenuAction::TogglePin => self.toggle_pin_index(row_index, cx),
+            LauncherContextMenuAction::Properties => {
+                self.request_launcher_action(row_action_params("properties", row), None, cx)
+            }
+        }
+    }
+
     fn scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.notice = None;
         // GPUI reports positive deltas when the wheel is rolled up. This list
         // uses positive step counts for moving toward later rows, so flip it.
         let lines = -match event.delta {
@@ -1035,7 +1661,7 @@ impl Launcher {
         self.selection = normalized_range(self.query_state.query(), entry.selection);
         self.selection_reversed = entry.selection_reversed;
         self.marked_range = None;
-        self.start_query(cx);
+        self.start_query(window, cx);
         window.notify_text_input_changed(&self.focus_handle);
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
@@ -1166,7 +1792,7 @@ impl Launcher {
                     self.replace_utf8_range(range.clone(), "");
                     self.selection = range.start..range.start;
                     self.selection_reversed = false;
-                    self.start_query(cx);
+                    self.start_query(window, cx);
                     window.notify_text_input_changed(&self.focus_handle);
                     window.notify_text_selection_changed(&self.focus_handle);
                     cx.notify();
@@ -1194,7 +1820,7 @@ impl Launcher {
                     self.replace_utf8_range(start..end, "");
                     self.selection = start..start;
                     self.selection_reversed = false;
-                    self.start_query(cx);
+                    self.start_query(window, cx);
                     window.notify_text_input_changed(&self.focus_handle);
                     window.notify_text_selection_changed(&self.focus_handle);
                     cx.notify();
@@ -1210,7 +1836,7 @@ impl Launcher {
                     if !pasted.is_empty() {
                         self.record_undo();
                         self.replace_utf8_range(start..end, &pasted);
-                        self.start_query(cx);
+                        self.start_query(window, cx);
                         window.notify_text_input_changed(&self.focus_handle);
                         window.notify_text_selection_changed(&self.focus_handle);
                         cx.notify();
@@ -1258,7 +1884,7 @@ impl Launcher {
             self.record_undo();
         }
         self.replace_utf8_range(range, text);
-        self.start_query(cx);
+        self.start_query(window, cx);
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -1523,7 +2149,7 @@ impl EntityInputHandler for Launcher {
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.marked_range.take().is_some() {
             window.notify_text_input_changed(&self.focus_handle);
-            self.start_query(cx);
+            self.start_query(window, cx);
         }
     }
 
@@ -1684,8 +2310,9 @@ impl EntityInputHandler for Launcher {
 }
 
 impl Render for Launcher {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (glass_top, glass_bottom) = crate::theme::glass_gradient();
+        let selected_category = self.query_state.category();
         let mut root = div()
             .size_full()
             .flex()
@@ -1718,8 +2345,53 @@ impl Render for Launcher {
                 if view.marked_range.is_some() && !modifiers.control {
                     return;
                 }
+                if view.context_menu.is_some() {
+                    view.handle_context_menu_key(key, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if key == "escape" {
                     view.hide(window, cx);
+                    return;
+                }
+                if modifiers.control && key == "tab" && view.marked_range.is_none() {
+                    view.cycle_category(!modifiers.shift, window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                if modifiers.control
+                    && !modifiers.shift
+                    && !modifiers.alt
+                    && view.marked_range.is_none()
+                    && key.eq_ignore_ascii_case("p")
+                {
+                    if let Some(selected) = view.query_state.list().selected() {
+                        view.toggle_pin_index(selected, cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                if (key.eq_ignore_ascii_case("f10") && modifiers.shift)
+                    || matches!(
+                        key,
+                        "menu" | "contextmenu" | "context_menu" | "apps" | "application"
+                    )
+                {
+                    if let Some(selected) = view.query_state.list().selected() {
+                        if !view.query_status.is_error() {
+                            let pointer = keyboard_context_menu_pointer(
+                                selected,
+                                view.query_state.list().scroll_offset(),
+                            );
+                            window.focus(&view.focus_handle, cx);
+                            view.open_context_menu(selected, pointer, cx);
+                        }
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
                     return;
                 }
                 if modifiers.control && key == "enter" {
@@ -1851,6 +2523,61 @@ impl Render for Launcher {
                             .child(LauncherInputElement {
                                 entity: cx.weak_entity(),
                             }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(4.0))
+                            .children(LauncherCategory::CHIPS.into_iter().enumerate().map(
+                                |(index, category)| {
+                                    let selected = selected_category == category;
+                                    let chip = div()
+                                        .id(ElementId::named_usize("launcher-chip", index))
+                                        .h(px(24.0))
+                                        .px(px(8.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(6.0))
+                                        .border_1()
+                                        .border_color(if selected {
+                                            rgba(0x0A84FF66)
+                                        } else {
+                                            rgba(0x00000000)
+                                        })
+                                        .bg(if selected {
+                                            rgb(colors::CHIP_ON.to_rgb_u32())
+                                        } else {
+                                            rgba(0x00000000)
+                                        })
+                                        .text_size(px(12.0))
+                                        .line_height(px(16.0))
+                                        .text_color(rgb(if selected {
+                                            colors::CHIP_ON_TEXT
+                                        } else {
+                                            colors::MUTED
+                                        }
+                                        .to_rgb_u32()))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(cx.listener(move |view, _, window, cx| {
+                                            cx.stop_propagation();
+                                            view.set_category(category, window, cx);
+                                        }));
+                                    let chip = if selected {
+                                        chip
+                                    } else {
+                                        chip.hover(|style| {
+                                            style.bg(rgb(colors::HOVER.to_rgb_u32()))
+                                        })
+                                    };
+                                    chip.child(category.label())
+                                },
+                            )),
                     ),
             );
 
@@ -1909,7 +2636,7 @@ impl Render for Launcher {
                                     .hover(|style| style.bg(rgba(0x0A84FF33)))
                                     .on_click(cx.listener(|view, _, window, cx| {
                                         window.focus(&view.focus_handle, cx);
-                                        view.start_query(cx);
+                                        view.start_query(window, cx);
                                         view.sync_window_height(window, cx);
                                     }))
                                     .child("重试"),
@@ -2056,6 +2783,18 @@ impl Render for Launcher {
                         view.query_state.list_mut().select(absolute_index);
                         view.activate_index(absolute_index, cx);
                     }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&view.focus_handle, cx);
+                            view.open_context_menu(
+                                absolute_index,
+                                (f32::from(event.position.x), f32::from(event.position.y)),
+                                cx,
+                            );
+                        }),
+                    )
                     .when(is_selected, |row| {
                         row.child(ui_kit::animate_selection_bar(
                             ui_kit::generated_id(
@@ -2098,13 +2837,50 @@ impl Render for Launcher {
                             .child(
                                 div()
                                     .w_full()
-                                    .text_size(px(typography::LAUNCHER_TITLE_SIZE))
-                                    .line_height(px(typography::LAUNCHER_TITLE_LINE))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(row.title.clone()),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(typography::LAUNCHER_TITLE_SIZE))
+                                            .line_height(px(typography::LAUNCHER_TITLE_LINE))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(row.title.clone()),
+                                    )
+                                    .when(row.pinned, |title_row| {
+                                        title_row.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .h(px(18.0))
+                                                .px(px(6.0))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(3.0))
+                                                .rounded(px(5.0))
+                                                .bg(rgb(colors::ACCENT_SOFT.to_rgb_u32()))
+                                                .border_1()
+                                                .border_color(rgba(0x0A84FF55))
+                                                .child(ui_kit::icon(
+                                                    icons::PIN,
+                                                    10.0,
+                                                    rgb(colors::ACCENT_TEXT.to_rgb_u32()).into(),
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.0))
+                                                        .line_height(px(14.0))
+                                                        .text_color(rgb(
+                                                            colors::ACCENT_TEXT.to_rgb_u32()
+                                                        ))
+                                                        .child("已固定"),
+                                                ),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -2141,8 +2917,49 @@ impl Render for Launcher {
             }
             root = root.child(list);
         }
-        root = root
-            .child(
+        let footer: AnyElement = if let Some(notice) = self.notice.clone() {
+            let color = if notice.is_error {
+                colors::DANGER_TEXT
+            } else {
+                colors::SUCCESS
+            };
+            div()
+                .h(px(geometry::LAUNCHER_FOOTER_HEIGHT))
+                .w_full()
+                .flex_shrink_0()
+                .px(px(20.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .border_t_1()
+                .border_color(rgba(0xFFFFFF12))
+                .bg(rgba(0x00000012))
+                .text_size(px(typography::LAUNCHER_FOOTER_SIZE))
+                .line_height(px(typography::LAUNCHER_FOOTER_LINE))
+                .text_color(rgb(color.to_rgb_u32()))
+                .child(ui_kit::icon(
+                    if notice.is_error {
+                        icons::WARNING
+                    } else {
+                        icons::CHECK
+                    },
+                    13.0,
+                    rgb(color.to_rgb_u32()).into(),
+                ))
+                .child(
+                    div()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(notice.text),
+                )
+                .into_any_element()
+        } else if !self.query_status.is_error() {
+            if let Some(row) = self.query_state.list().selected_row().cloned() {
+                let type_label = launcher_row_type_label(&row);
+                let path = launcher_row_detail_path(&row).to_owned();
+                let hint = launcher_row_action_hint(&row);
                 div()
                     .h(px(geometry::LAUNCHER_FOOTER_HEIGHT))
                     .w_full()
@@ -2150,28 +2967,153 @@ impl Render for Launcher {
                     .px(px(20.0))
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
                     .border_t_1()
                     .border_color(rgba(0xFFFFFF12))
                     .bg(rgba(0x00000012))
                     .text_size(px(typography::LAUNCHER_FOOTER_SIZE))
                     .line_height(px(typography::LAUNCHER_FOOTER_LINE))
                     .text_color(rgb(colors::MUTED.to_rgb_u32()))
-                    .child(footer_keycap("↑↓"))
-                    .child("选择")
-                    .child("·")
-                    .child(footer_keycap("Enter"))
-                    .child("打开")
-                    .child("·")
-                    .child(footer_keycap("Ctrl+Enter"))
-                    .child("Everything")
-                    .child("·")
-                    .child(footer_keycap("Esc"))
-                    .child("关闭"),
-            )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .h(px(18.0))
+                            .px(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .bg(rgb(colors::CHIP_ON.to_rgb_u32()))
+                            .text_color(rgb(colors::CHIP_ON_TEXT.to_rgb_u32()))
+                            .child(type_label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                            .child(path),
+                    )
+                    .child(div().flex_shrink_0().child(hint))
+                    .into_any_element()
+            } else {
+                launcher_footer_hints()
+            }
+        } else {
+            launcher_footer_hints()
+        };
+        root = root
+            .child(footer)
             .child(div().h(px(geometry::LAUNCHER_BOTTOM_GAP)).w_full());
+
+        if let Some(menu) = self.context_menu.clone() {
+            let (menu_x, menu_y) = launcher_context_menu_position(
+                menu.pointer,
+                window.bounds().size.width.as_f32(),
+                window.bounds().size.height.as_f32(),
+                menu.actions.len(),
+            );
+            root = root.child(
+                div()
+                    .id("launcher-menu-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.context_menu = None;
+                        window.focus(&view.focus_handle, cx);
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(|view, _, window, cx| {
+                            view.context_menu = None;
+                            window.focus(&view.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    ),
+            );
+            root = root.child(self.render_context_menu(menu, menu_x, menu_y, cx));
+        }
         ui_kit::animate_show_slide(self.show_generation, root)
+    }
+}
+
+impl Launcher {
+    fn render_context_menu(
+        &self,
+        menu: LauncherContextMenuState,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let pinned = menu.row.pinned;
+        div()
+            .id("launcher-context-menu")
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(CONTEXT_MENU_WIDTH))
+            .h(px(context_menu_height(menu.actions.len())))
+            .p(px(CONTEXT_MENU_PADDING))
+            .rounded(px(geometry::RADIUS_MEDIUM))
+            .bg(rgb(colors::SIDEBAR.to_rgb_u32()))
+            .border_1()
+            .border_color(rgb(colors::HAIRLINE_STRONG.to_rgb_u32()))
+            .shadow(vec![gpui::BoxShadow {
+                color: rgba(0x00000066).into(),
+                offset: point(px(0.0), px(8.0)),
+                blur_radius: px(24.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(menu.actions.iter().enumerate().map(|(index, action)| {
+                let selected = index == menu.selected;
+                let label = action.label(pinned);
+                div()
+                    .id(ElementId::named_usize("launcher-menu-item", index))
+                    .h(px(CONTEXT_MENU_ITEM_HEIGHT))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .px(px(geometry::SPACE_SM))
+                    .gap(px(geometry::SPACE_SM))
+                    .rounded(px(geometry::RADIUS_SMALL))
+                    .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
+                    .line_height(px(typography::LAUNCHER_SUBTITLE_LINE))
+                    .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                    .border_1()
+                    .border_color(if selected {
+                        rgba(0x0A84FF66)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .when(selected, |item| item.bg(rgb(colors::SELECTED.to_rgb_u32())))
+                    .hover(|style| style.bg(rgb(colors::HOVER.to_rgb_u32())))
+                    .cursor(CursorStyle::PointingHand)
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation();
+                        view.activate_context_menu_index(index, cx);
+                    }))
+                    .child(ui_kit::icon(
+                        action.glyph(),
+                        14.0,
+                        rgb(colors::MUTED.to_rgb_u32()).into(),
+                    ))
+                    .child(div().flex_1().min_w_0().child(label))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(typography::LAUNCHER_FOOTER_SIZE))
+                            .line_height(px(typography::LAUNCHER_FOOTER_LINE))
+                            .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                            .child(action.shortcut()),
+                    )
+            }))
     }
 }
 
@@ -2881,5 +3823,240 @@ mod tests {
         assert_eq!(previous_char_boundary("a😀b", 5), 1);
         assert_eq!(previous_char_boundary("a😀b", 2), 0);
         assert_eq!(word_left("a😀b", 5), 0);
+    }
+
+    #[test]
+    fn category_chips_change_query_params_and_cycle_keyboard_order() {
+        let mut state = LauncherQueryState::new();
+        state.set_query("notes");
+        state.set_category(LauncherCategory::File);
+        assert_eq!(
+            query_params(state.query(), state.category()),
+            json!({ "query": "notes", "category": "file" })
+        );
+        state.set_category(LauncherCategory::Bookmark);
+        assert_eq!(
+            query_params(state.query(), state.category()),
+            json!({ "query": "notes", "category": "bookmark" })
+        );
+        assert_eq!(
+            LauncherCategory::CHIPS.map(LauncherCategory::label),
+            ["全部", "应用", "文件", "书签"]
+        );
+        assert_eq!(LauncherCategory::All.next(), LauncherCategory::App);
+        assert_eq!(LauncherCategory::All.previous(), LauncherCategory::Bookmark);
+    }
+
+    #[test]
+    fn pin_response_updates_local_row_and_reports_host_errors() {
+        let response = |status, body| HostResponse {
+            request_id: 1,
+            status,
+            body,
+        };
+        assert_eq!(
+            parse_pin_response(&response(0, json!({ "success": true, "pinned": true }))),
+            Ok(true)
+        );
+        assert_eq!(
+            parse_pin_response(&response(0, json!({ "success": true, "pinned": false }))),
+            Ok(false)
+        );
+        assert!(parse_pin_response(&response(-7, json!({})))
+            .unwrap_err()
+            .contains("错误码 -7"));
+        assert!(parse_pin_response(&response(
+            0,
+            json!({ "success": false, "error": "配置写入失败" })
+        ))
+        .unwrap_err()
+        .contains("配置写入失败"));
+        assert!(parse_pin_response(&response(0, json!({ "success": true }))).is_err());
+
+        let row = LauncherRow {
+            id: "row-1".into(),
+            title: "Editor".into(),
+            path: r"C:\Apps\Editor.exe".into(),
+            ..Default::default()
+        };
+        let params = pin_params(&row, true);
+        assert_eq!(params["pinned"], true);
+        assert_eq!(params["row"]["path"], r"C:\Apps\Editor.exe");
+
+        let mut state = LauncherQueryState::new();
+        state.apply_result(LauncherQueryResult {
+            rows: vec![row],
+            ..Default::default()
+        });
+        assert!(state.set_row_pinned(0, true));
+        assert!(state.list().rows()[0].pinned);
+        assert!(state.result().unwrap().rows[0].pinned);
+    }
+
+    #[test]
+    fn launcher_action_response_checks_status_and_success() {
+        let response = |status, body| HostResponse {
+            request_id: 1,
+            status,
+            body,
+        };
+        assert_eq!(
+            parse_action_response(&response(
+                0,
+                json!({ "success": true, "message": "已打开" })
+            )),
+            Ok(Some("已打开".into()))
+        );
+        assert_eq!(
+            parse_action_response(&response(0, json!({ "success": true }))),
+            Ok(None)
+        );
+        assert!(parse_action_response(&response(
+            0,
+            json!({ "success": false, "error": "拒绝访问" })
+        ))
+        .unwrap_err()
+        .contains("拒绝访问"));
+        assert!(parse_action_response(&response(3, json!({ "success": true }))).is_err());
+        assert!(parse_action_response(&response(0, json!({}))).is_err());
+    }
+
+    #[test]
+    fn context_menu_is_clamped_inside_the_launcher_window() {
+        let item_count = 7;
+        let height = context_menu_height(item_count);
+        assert_eq!(height, 246.0);
+        let (x, y) = launcher_context_menu_position((500.0, 500.0), 640.0, 582.0, item_count);
+        assert!(x >= CONTEXT_MENU_MARGIN);
+        assert!(y >= CONTEXT_MENU_MARGIN);
+        assert!(x + CONTEXT_MENU_WIDTH <= 640.0 - CONTEXT_MENU_MARGIN + 0.01);
+        assert!(y + height <= 582.0 - CONTEXT_MENU_MARGIN + 0.01);
+
+        assert_eq!(
+            launcher_context_menu_position((-20.0, -20.0), 640.0, 582.0, item_count),
+            (CONTEXT_MENU_MARGIN, CONTEXT_MENU_MARGIN)
+        );
+        let (x, y) = launcher_context_menu_position((100.0, 120.0), 640.0, 582.0, item_count);
+        assert_eq!((x, y), (92.0, 112.0));
+    }
+
+    #[test]
+    fn context_menu_keyboard_navigation_wraps_and_closes() {
+        assert_eq!(
+            context_menu_key_action("down", 0, 3),
+            Some(ContextMenuKeyAction::Move(1))
+        );
+        assert_eq!(
+            context_menu_key_action("up", 0, 3),
+            Some(ContextMenuKeyAction::Move(2))
+        );
+        assert_eq!(
+            context_menu_key_action("down", 2, 3),
+            Some(ContextMenuKeyAction::Move(0))
+        );
+        assert_eq!(
+            context_menu_key_action("home", 2, 3),
+            Some(ContextMenuKeyAction::Move(0))
+        );
+        assert_eq!(
+            context_menu_key_action("end", 0, 3),
+            Some(ContextMenuKeyAction::Move(2))
+        );
+        assert_eq!(
+            context_menu_key_action("enter", 1, 3),
+            Some(ContextMenuKeyAction::Activate)
+        );
+        assert_eq!(
+            context_menu_key_action("escape", 1, 3),
+            Some(ContextMenuKeyAction::Close)
+        );
+        assert_eq!(context_menu_key_action("x", 1, 3), None);
+    }
+
+    #[test]
+    fn context_menu_admin_entry_and_action_params_follow_contract() {
+        for extension in ["exe", "lnk", "msi", "bat", "cmd", "EXE"] {
+            let row = LauncherRow {
+                path: format!(r"C:\Tools\App.{extension}"),
+                ..Default::default()
+            };
+            assert!(
+                context_menu_actions(&row).contains(&LauncherContextMenuAction::RunAsAdmin),
+                "expected runAsAdmin for .{extension}"
+            );
+        }
+        for extension in ["txt", "pdf", "url", ""] {
+            let row = LauncherRow {
+                path: if extension.is_empty() {
+                    r"C:\Tools\App".into()
+                } else {
+                    format!(r"C:\Tools\App.{extension}")
+                },
+                ..Default::default()
+            };
+            let actions = context_menu_actions(&row);
+            assert!(!actions.contains(&LauncherContextMenuAction::RunAsAdmin));
+            assert_eq!(
+                actions,
+                vec![
+                    LauncherContextMenuAction::Open,
+                    LauncherContextMenuAction::OpenLocation,
+                    LauncherContextMenuAction::CopyPath,
+                    LauncherContextMenuAction::CopyName,
+                    LauncherContextMenuAction::TogglePin,
+                    LauncherContextMenuAction::Properties,
+                ]
+            );
+        }
+
+        let row = LauncherRow {
+            id: "row-1".into(),
+            title: "Editor".into(),
+            path: r"C:\Tools\App.exe".into(),
+            pinned: true,
+            ..Default::default()
+        };
+        let run_as_admin = row_action_params("runAsAdmin", &row);
+        assert_eq!(run_as_admin["action"], "runAsAdmin");
+        assert_eq!(run_as_admin["row"]["path"], r"C:\Tools\App.exe");
+        assert_eq!(
+            row_action_params("openLocation", &row)["action"],
+            "openLocation"
+        );
+        assert_eq!(
+            row_action_params("properties", &row)["action"],
+            "properties"
+        );
+        assert_eq!(
+            web_search_params("rust gpui"),
+            json!({ "action": "webSearch", "query": "rust gpui" })
+        );
+        assert_eq!(LauncherContextMenuAction::TogglePin.label(true), "取消固定");
+        assert_eq!(
+            LauncherContextMenuAction::TogglePin.label(false),
+            "固定到顶部"
+        );
+    }
+
+    #[test]
+    fn web_search_row_and_detail_bar_describe_selected_row() {
+        let local = evaluate_local_query("?gpui docs").unwrap();
+        assert_eq!(local.row.title, "搜索网页");
+        assert_eq!(local.row.action, LOCAL_WEB_ACTION);
+        assert_eq!(local.row.path, "gpui docs");
+        assert_eq!(launcher_row_type_label(&local.row), "网页");
+        assert_eq!(launcher_row_action_hint(&local.row), "Enter 搜索网页");
+
+        let file = LauncherRow {
+            title: "Editor".into(),
+            subtitle: "short".into(),
+            path: r"C:\Apps\Editor.exe".into(),
+            action: "open_file".into(),
+            pinned: true,
+            ..Default::default()
+        };
+        assert_eq!(launcher_row_detail_path(&file), r"C:\Apps\Editor.exe");
+        assert!(launcher_row_type_label(&file).contains("文件"));
+        assert!(launcher_row_action_hint(&file).contains("取消固定"));
     }
 }
