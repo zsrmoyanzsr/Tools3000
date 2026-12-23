@@ -653,6 +653,65 @@ void PinWindow::executeInteractiveButton(int btnId, int clientX, int clientY, bo
     }
 }
 
+void PinWindow::startTransientBlurCheck() noexcept {
+    if (!m_transientDismiss || !m_hwnd || !IsWindow(m_hwnd)) return;
+    m_transientBlurPending = true;
+    SetTimer(m_hwnd, kTimerIdTransientBlurCheck, kTransientBlurInitialDelayMs, nullptr);
+}
+
+void PinWindow::cancelTransientBlurCheck() noexcept {
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        KillTimer(m_hwnd, kTimerIdTransientBlurCheck);
+    }
+    m_transientBlurPending = false;
+}
+
+void PinWindow::handleTransientBlurTimer() noexcept {
+    if (!m_hwnd || !IsWindow(m_hwnd)) {
+        m_transientBlurPending = false;
+        return;
+    }
+    if (!m_transientDismiss) {
+        cancelTransientBlurCheck();
+        return;
+    }
+
+    const HWND foreground = GetForegroundWindow();
+    DWORD foregroundPid = 0;
+    if (foreground) {
+        GetWindowThreadProcessId(foreground, &foregroundPid);
+    }
+    const uint64_t now = GetTickCount64();
+
+    PinInputController::PinTransientBlurContext context;
+    context.transientDismiss = true;
+    context.foregroundIsSelf = (foreground == m_hwnd);
+    // 前景为空（桌面/切换瞬间）保守按其它进程处理：宽限期后销毁
+    context.foregroundSameProcess = (foreground != nullptr && foregroundPid == GetCurrentProcessId());
+    context.gracePeriodElapsed = (now >= m_createdTick && (now - m_createdTick) >= kTransientBlurGraceMs);
+    context.interactionActive =
+        m_isDragging || m_resizeDrag.active() ||
+        m_isSelectingText || m_isSelectingReplaceText || m_isDraggingReplacePos ||
+        m_isCharStreamSelecting || isTextInputActive() ||
+        m_pressedToolbarBtn != kPinBtnNone ||
+        PinContextMenu::instance().isOpen() ||
+        m_zoomAnimating || m_zoomStageActive;
+
+    switch (PinInputController::resolveTransientBlurAction(context)) {
+        case PinInputController::PinTransientBlurDecision::Close:
+            cancelTransientBlurCheck();
+            close();
+            return;
+        case PinInputController::PinTransientBlurDecision::Poll:
+            SetTimer(m_hwnd, kTimerIdTransientBlurCheck, kTransientBlurPollMs, nullptr);
+            return;
+        case PinInputController::PinTransientBlurDecision::Keep:
+        default:
+            cancelTransientBlurCheck();
+            return;
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 窗口过程
 // ─────────────────────────────────────────────────────────────────────────────
@@ -783,6 +842,16 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             self->focusWindow();
             const int clickX = GET_X_LPARAM(lParam);
             const int clickY = GET_Y_LPARAM(lParam);
+
+            // 瞬态贴图（剪贴板钉在桌面）：单击即进入既有悬停态，让 9 键工具栏通过既有动画立即呼出
+            if (self->m_transientDismiss && !self->m_isHovering) {
+                self->m_isHovering = true;
+                self->m_hoverTime = GetTickCount64();
+                self->m_lastInteractionTick = self->m_hoverTime;
+                SetTimer(hwnd, 1, 16, nullptr);
+                TRACKMOUSEEVENT tme{sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, HOVER_DEFAULT};
+                TrackMouseEvent(&tme);
+            }
 
             self->m_pressedToolbarBtn = kPinBtnNone;
             self->m_pressStartClientPt = {clickX, clickY};
@@ -979,6 +1048,9 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_SETFOCUS: {
             if (self) {
+                if (self->m_transientBlurPending) {
+                    self->cancelTransientBlurCheck();
+                }
                 self->m_focused = true;
                 self->syncImeState(true);
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -994,6 +1066,9 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     self->stopZoomAnimation(true);
                 } else {
                     InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                if (self->m_transientDismiss) {
+                    self->startTransientBlurCheck();
                 }
             }
             return 0;
@@ -2024,6 +2099,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     }
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
+            } else if (self && wParam == PinWindow::kTimerIdTransientBlurCheck) {
+                self->handleTransientBlurTimer();
             }
             return 0;
         }
@@ -2092,17 +2169,31 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         }
 
         case WM_LBUTTONDBLCLK: {
-            // 双击：若折叠则展开；若点在按钮上走连击；若点在文字热区上自动双击选词；空白处进入标注编辑模式
+            // 双击：瞬态贴图（剪贴板钉桌面）未命中按钮时直接销毁（优先于折叠/文字/标注编辑，折叠态也销毁）；
+            // 普通贴图保持既有语义：若折叠则展开；若点在按钮上走连击；若点在文字热区上自动双击选词；空白处进入标注编辑模式
             if (self) {
                 if (self->m_zoomAnimating || self->m_zoomStageActive) {
                     self->stopZoomAnimation(true);
                 }
+                const int dblX = GET_X_LPARAM(lParam);
+                const int dblY = GET_Y_LPARAM(lParam);
+                const int hitBtn = self->hitTestInteractiveButton(dblX, dblY);
+                if (self->m_transientDismiss) {
+                    if (hitBtn == kPinBtnNone) {
+                        self->close();
+                        return 0;
+                    }
+                    self->m_pressedToolbarBtn = hitBtn;
+                    self->m_pressStartClientPt = {dblX, dblY};
+                    self->m_dragOffset = {dblX, dblY};
+                    self->m_dragThresholdExceeded = false;
+                    self->m_isDragging = false;
+                    SetCapture(hwnd);
+                    return 0;
+                }
                 if (self->m_folded) {
                     self->toggleFold();
                 } else {
-                    const int dblX = GET_X_LPARAM(lParam);
-                    const int dblY = GET_Y_LPARAM(lParam);
-                    const int hitBtn = self->hitTestInteractiveButton(dblX, dblY);
                     if (hitBtn != kPinBtnNone) {
                         self->m_pressedToolbarBtn = hitBtn;
                         self->m_pressStartClientPt = {dblX, dblY};
@@ -2265,6 +2356,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_NCDESTROY: {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             if (self) {
+                KillTimer(hwnd, PinWindow::kTimerIdTransientBlurCheck);
+                self->m_transientBlurPending = false;
                 self->stopZoomAnimation(false);
                 if (self->m_hwnd == hwnd) {
                     self->m_hwnd = nullptr;

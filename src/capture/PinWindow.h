@@ -72,6 +72,11 @@ public:
     /// 关闭此贴图窗口
     void close();
 
+    /// 剪贴板“钉在桌面”瞬态贴图模式：启用后单击呼出既有工具栏、双击销毁、失焦延迟确认销毁；
+    /// 普通截图贴图与 F3 贴图默认 false，保持原有行为。
+    void setTransientDismiss(bool enabled) noexcept { m_transientDismiss = enabled; }
+    bool isTransientDismiss() const noexcept { return m_transientDismiss; }
+
     /// 贴图空白处双击动作偏好（默认 Edit 保持现有行为，可选 Fold/Close 适配 Snipaste 肌肉记忆）
     enum class DoubleClickAction : uint8_t {
         Edit = 0,
@@ -476,10 +481,21 @@ private:
     static constexpr UINT_PTR kTimerIdZoomStageIdleRelease = 5;
     static constexpr UINT_PTR kTimerIdBusySpinner = 6;
     static constexpr UINT_PTR kTimerIdTranslatePillHide = 7;
+    static constexpr UINT_PTR kTimerIdTransientBlurCheck = 8;
+    static constexpr UINT kTransientBlurInitialDelayMs = 140;
+    static constexpr UINT kTransientBlurPollMs = 150;
+    static constexpr uint64_t kTransientBlurGraceMs = 200;
 
     static LRESULT CALLBACK pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
+    void startTransientBlurCheck() noexcept;
+    void cancelTransientBlurCheck() noexcept;
+    void handleTransientBlurTimer() noexcept;
+
     HWND m_hwnd = nullptr;
+    bool m_transientDismiss = false;
+    bool m_transientBlurPending = false;
+    uint64_t m_createdTick = 0;
     float m_dpiScale = 1.0f;
     float m_opacity = 1.0f;
     float m_scale = 1.0f;

@@ -466,6 +466,23 @@ bool PinInputController::shouldAutoFocusOnHover(bool isWindowFocused,
     return !isWindowFocused && !isClickThrough && !isOverlayVisible && !isTransientPopupOpen;
 }
 
+PinInputController::PinTransientBlurDecision PinInputController::resolveTransientBlurAction(
+    const PinTransientBlurContext& context) noexcept {
+    if (!context.transientDismiss) {
+        return PinTransientBlurDecision::Keep;
+    }
+    // 前景已回到本贴图窗口：无需轮询；之后真正失焦会重新收到 WM_KILLFOCUS 再启动确认
+    if (context.foregroundIsSelf) {
+        return PinTransientBlurDecision::Keep;
+    }
+    // 创建后宽限期内、交互态（拖动/框选/文字编辑/菜单/缩放台）或同进程弹窗（右键菜单/OCR 结果窗/保存对话框）不销毁
+    if (!context.gracePeriodElapsed || context.interactionActive || context.foregroundSameProcess) {
+        return PinTransientBlurDecision::Poll;
+    }
+    // 其它进程（或前景为空/桌面）且无交互：确认失焦销毁
+    return PinTransientBlurDecision::Close;
+}
+
 PinCursorKind PinInputController::resolveCursorKind(const PinLiveTextState& state) noexcept {
     if (state.isFolded || state.isDragging) {
         return PinCursorKind::MoveWindow;

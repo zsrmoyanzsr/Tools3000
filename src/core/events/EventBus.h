@@ -192,6 +192,7 @@ struct ActionPinImageFileEvent {
     std::string path;
     bool autoOcr = false;
     bool autoTranslate = false;
+    bool transientDismiss = false;  // true: 剪贴板“钉在桌面”临时贴图（双击/失焦销毁），普通截图/F3 贴图保持 false
 };
 
 // ─────────────────────────────────────────────────────────────────────────────// 显示全局 Toast 的事件

@@ -2583,6 +2583,7 @@ public:
             std::string path = params.value("path", "");
             const bool autoOcr = params.value("autoOcr", false);
             const bool autoTranslate = params.value("autoTranslate", false);
+            const bool transientDismiss = params.value("transientDismiss", false);
             if (path.empty()) return {{"success", false}, {"error", "path is required"}};
             try {
                 const auto filePath = std::filesystem::path(tools3000::core::WinUtils::utf8ToWstring(path));
@@ -2592,12 +2593,13 @@ public:
                     (std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
                 cv::Mat image = cv::imdecode(bytes, cv::IMREAD_UNCHANGED);
                 if (!image.empty()) {
-                    return callOnUiThread([img = std::move(image), autoOcr, autoTranslate]() -> nlohmann::json {
+                    return callOnUiThread([img = std::move(image), autoOcr, autoTranslate, transientDismiss]() -> nlohmann::json {
                         POINT pt;
                         GetCursorPos(&pt);
                         POINT spawnPos = tools3000::capture::PinWindow::calculateSmartSpawnPosition(img.cols, img.rows, &pt);
                         const auto pin = tools3000::capture::PinWindow::create(img, spawnPos.x, spawnPos.y);
                         if (pin) {
+                            pin->setTransientDismiss(transientDismiss);
                             if (autoTranslate) {
                                 pin->translateInPlace(false, false);
                             } else if (autoOcr) {
@@ -2617,7 +2619,8 @@ public:
         m_pinImageFileSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::ActionPinImageFileEvent>(
             [](const tools3000::core::ActionPinImageFileEvent& ev) {
                 if (ev.path.empty()) return;
-                std::thread([path = ev.path, autoOcr = ev.autoOcr, autoTranslate = ev.autoTranslate]() {
+                std::thread([path = ev.path, autoOcr = ev.autoOcr, autoTranslate = ev.autoTranslate,
+                             transientDismiss = ev.transientDismiss]() {
                     try {
                         const auto filePath = std::filesystem::path(tools3000::core::WinUtils::utf8ToWstring(path));
                         std::ifstream stream(filePath, std::ios::binary);
@@ -2627,13 +2630,14 @@ public:
                         cv::Mat image = cv::imdecode(bytes, cv::IMREAD_UNCHANGED);
                         if (image.empty()) return;
                         tools3000::core::MainThreadDispatcher::instance().post(
-                            [img = std::move(image), autoOcr, autoTranslate]() {
+                            [img = std::move(image), autoOcr, autoTranslate, transientDismiss]() {
                                 POINT pt{};
                                 GetCursorPos(&pt);
                                 POINT spawnPos = tools3000::capture::PinWindow::calculateSmartSpawnPosition(
                                     img.cols, img.rows, &pt);
                                 const auto pin = tools3000::capture::PinWindow::create(img, spawnPos.x, spawnPos.y);
                                 if (pin) {
+                                    pin->setTransientDismiss(transientDismiss);
                                     if (autoTranslate) {
                                         pin->translateInPlace(false, false);
                                     } else if (autoOcr) {
