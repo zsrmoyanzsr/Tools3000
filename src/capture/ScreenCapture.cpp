@@ -40,10 +40,15 @@
 
 #include <opencv2/opencv.hpp>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <iomanip>
 #include <sstream>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <thread>
 
 namespace tools3000::capture {
@@ -58,6 +63,176 @@ bool useChineseCaptureToast() {
 }
 } // namespace
 
+namespace {
+
+// Incremented whenever ScreenCapture shuts down (or re-initializes). Delayed
+// delivery continuations capture this epoch and become no-ops if the module
+// was torn down while a clipboard write or UI dispatch was still in flight.
+std::atomic<uint64_t> g_captureDeliveryEpoch{1};
+
+bool isCaptureDeliveryEpochCurrent(uint64_t epoch) noexcept {
+    return g_captureDeliveryEpoch.load(std::memory_order_acquire) == epoch;
+}
+
+// Moves the full-frame clipboard write (PNG/DIB/DIBV5/HDROP preparation and the
+// system clipboard lock) off the UI thread. One FIFO worker keeps copy order
+// deterministic; submit() only queues ref-counted image/PNG handles.
+class AsyncClipboardCopyWorker final {
+public:
+    struct Job {
+        cv::Mat image;
+        std::wstring filePath;
+        CaptureRegion region{};
+        bool hasRegion = false;
+        int padX = 0;
+        int padY = 0;
+        std::shared_ptr<const std::vector<uint8_t>> preEncodedPng;
+        std::function<void(bool)> onDone;
+    };
+
+    static AsyncClipboardCopyWorker& instance() {
+        static AsyncClipboardCopyWorker worker;
+        return worker;
+    }
+
+    bool submit(Job job) {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_shuttingDown) return false;
+            if (!m_worker.joinable()) {
+                m_stopRequested = false;
+                m_worker = std::thread([this]() { run(); });
+            }
+            m_jobs.push_back(std::move(job));
+        }
+        m_cv.notify_one();
+        return true;
+    }
+
+    // Drain every queued clipboard write, then stop and join the worker.
+    void shutdown() {
+        std::thread workerToJoin;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_shuttingDown = true;
+            m_stopRequested = true;
+            workerToJoin = std::move(m_worker);
+        }
+        m_cv.notify_all();
+        if (workerToJoin.joinable()) {
+            if (workerToJoin.get_id() == std::this_thread::get_id()) {
+                workerToJoin.detach();
+            } else {
+                workerToJoin.join();
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_jobs.clear();
+            m_busy = false;
+            m_stopRequested = false;
+            m_shuttingDown = false;
+        }
+        m_idleCv.notify_all();
+    }
+
+private:
+    AsyncClipboardCopyWorker() = default;
+    ~AsyncClipboardCopyWorker() { shutdown(); }
+
+    void run() {
+        for (;;) {
+            Job job;
+            bool allowCompletion = false;
+            {
+                std::unique_lock<std::mutex> lock(m_mutex);
+                m_cv.wait(lock, [this]() { return !m_jobs.empty() || m_stopRequested; });
+                if (m_jobs.empty()) break; // stop requested after all queued copies drained
+                job = std::move(m_jobs.front());
+                m_jobs.pop_front();
+                m_busy = true;
+                allowCompletion = !m_shuttingDown;
+            }
+
+            bool copied = false;
+            try {
+                const CaptureRegion* region = job.hasRegion ? &job.region : nullptr;
+                const std::vector<uint8_t>* preEncoded =
+                    (job.preEncodedPng && !job.preEncodedPng->empty())
+                        ? job.preEncodedPng.get()
+                        : nullptr;
+                copied = ScreenCapture::instance().copyToClipboard(
+                    job.image, job.filePath, region, job.padX, job.padY, preEncoded);
+            } catch (...) {
+                LOG_ERROR("ScreenCapture: background clipboard copy threw an exception");
+                copied = false;
+            }
+
+            if (job.onDone && allowCompletion) {
+                auto done = std::make_shared<std::function<void(bool)>>(std::move(job.onDone));
+                auto task = [done, copied]() {
+                    if (done && *done) (*done)(copied);
+                };
+                const bool posted =
+                    tools3000::core::MainThreadDispatcher::instance().post(std::move(task));
+                if (!posted && done && *done) {
+                    // Dispatcher unavailable (tests/early boot). Shutdown epochs
+                    // make stale continuations return before touching UI state.
+                    (*done)(copied);
+                }
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_busy = false;
+            }
+            m_idleCv.notify_all();
+        }
+    }
+
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::condition_variable m_idleCv;
+    std::deque<Job> m_jobs;
+    std::thread m_worker;
+    bool m_stopRequested = false;
+    bool m_shuttingDown = false;
+    bool m_busy = false;
+};
+
+bool enqueueClipboardCopy(const cv::Mat& image,
+                          std::wstring filePath,
+                          const CaptureRegion* sourceRegion,
+                          int padX,
+                          int padY,
+                          std::shared_ptr<const std::vector<uint8_t>> preEncodedPng,
+                          std::function<void(bool)> onDone) {
+    if (image.empty()) return false;
+    AsyncClipboardCopyWorker::Job job;
+    job.image = image;
+    job.filePath = std::move(filePath);
+    if (sourceRegion) {
+        job.region = *sourceRegion;
+        job.hasRegion = true;
+    }
+    job.padX = padX;
+    job.padY = padY;
+    job.preEncodedPng = std::move(preEncodedPng);
+    job.onDone = std::move(onDone);
+    const bool accepted = AsyncClipboardCopyWorker::instance().submit(std::move(job));
+    if (!accepted) {
+        LOG_WARN("ScreenCapture: clipboard copy dropped because capture worker is shutting down");
+    }
+    return accepted;
+}
+
+std::shared_ptr<const std::vector<uint8_t>> makeSharedPngBytes(std::vector<uint8_t>&& bytes) {
+    if (bytes.empty()) return nullptr;
+    return std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+}
+
+}  // namespace
+
 ScreenCapture& ScreenCapture::instance() {
     static ScreenCapture inst;
     return inst;
@@ -65,6 +240,7 @@ ScreenCapture& ScreenCapture::instance() {
 
 bool ScreenCapture::initialize(HINSTANCE hInstance) {
     m_hInstance = hInstance;
+    g_captureDeliveryEpoch.fetch_add(1, std::memory_order_acq_rel);
 
     // 初始化截图覆盖层
     auto& overlay = CaptureOverlay::instance();
@@ -95,6 +271,8 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
         const bool wantsSave = (decision.shouldSaveExplicitly || decision.shouldSaveAutomatically) && !deliverableImage.empty();
         const auto saveFormat = decision.shouldSaveExplicitly ? completion.format : activeOpts.format;
         const bool isQuickSave = (completion.action == CaptureCompletionAction::QuickSave);
+        const std::string explicitSavePath = completion.filePath;
+        const uint64_t deliveryEpoch = g_captureDeliveryEpoch.load(std::memory_order_acquire);
 
         // 单次极速 PNG 编码复用管线：
         // - 需同时写盘 (PNG) 与复制剪贴板时，只编码一次 sharedPngBytes 供文件保存、剪贴板 PNG/CF_HDROP 与历史记录共享；
@@ -107,27 +285,29 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
         if (needsSharedPng) {
             sharedPngBytes = encodeImage(deliverableImage, ImageFormat::PNG, activeOpts.quality);
         }
+        auto pngBytes = makeSharedPngBytes(std::move(sharedPngBytes));
 
         const bool saveBeforeClipboard =
             wantsSave && (decision.shouldSaveExplicitly || saveFormat == ImageFormat::PNG || !decision.shouldCopyToClipboard);
-        auto performDiskSave = [&]() {
+        auto persistImage = [this, activeOpts, decision, saveFormat, isZh, deliverableImage, pngBytes, explicitSavePath](
+                                CaptureResult& outResult) {
             std::vector<uint8_t> nonPngEncoded;
-            const std::vector<uint8_t>* encodedPtr = &sharedPngBytes;
+            const std::vector<uint8_t>* encodedPtr = pngBytes ? pngBytes.get() : nullptr;
             if (saveFormat != ImageFormat::PNG) {
                 nonPngEncoded = encodeImage(deliverableImage, saveFormat, activeOpts.quality);
                 encodedPtr = &nonPngEncoded;
             }
             if (encodedPtr && !encodedPtr->empty()) {
                 const std::string path = decision.shouldSaveExplicitly
-                    ? completion.filePath
+                    ? explicitSavePath
                     : activeOpts.savePath.empty()
                         ? generateSavePath(saveFormat)
                         : activeOpts.savePath;
                 const bool flushToDisk = decision.shouldSaveExplicitly;
-                result.filePath = saveToFile(*encodedPtr, path, saveFormat, flushToDisk);
+                outResult.filePath = saveToFile(*encodedPtr, path, saveFormat, flushToDisk);
                 if (decision.shouldSaveExplicitly) {
                     tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                        result.filePath.empty()
+                        outResult.filePath.empty()
                             ? (tools3000::core::trWCstrFor(isZh, L"截图保存失败", L"Failed to save screenshot"))
                             : (tools3000::core::trWCstrFor(isZh, L"截图已保存", L"Screenshot saved"))});
                 }
@@ -135,71 +315,86 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
         };
 
         if (saveBeforeClipboard) {
-            performDiskSave();
+            persistImage(result);
         }
 
-        // 复制到剪贴板：仅在显式复制 (Copy) 或用户开启了 copyToClipboard 时写入，绝不在关闭开关或快捷键 OCR 时污染剪贴板
-        bool copiedOk = false;
-        if (decision.shouldCopyToClipboard && !deliverableImage.empty()) {
-            const std::wstring widePath = tools3000::core::WinUtils::utf8ToWstring(result.filePath);
-            int padX = (deliverableImage.cols > region.width && region.width > 0) ? (deliverableImage.cols - region.width) / 2 : 0;
-            int padY = (deliverableImage.rows > region.height && region.height > 0) ? (deliverableImage.rows - region.height) / 2 : 0;
-            const std::vector<uint8_t>* preEncoded = sharedPngBytes.empty() ? nullptr : &sharedPngBytes;
-            copiedOk = copyToClipboard(deliverableImage, widePath, &region, padX, padY, preEncoded);
-            if (!isQuickSave) {
+        // 复制到剪贴板：仅在显式复制 (Copy) 或用户开启了 copyToClipboard 时写入，绝不在关闭开关或快捷键 OCR 时污染剪贴板。
+        // 实际整帧剪贴板写入在后台线程完成后回到 UI 线程继续“保存后段 → Toast → 历史 → OCR 回调”的原顺序。
+        const bool copyAttempted = decision.shouldCopyToClipboard && !deliverableImage.empty();
+        auto finishDelivery = [this, activeOpts, decision, result, isZh, region, markedImage,
+                               deliverableMatchesMarked, isQuickSave, wantsSave, saveBeforeClipboard,
+                               copyAttempted, pngBytes, persistImage, deliveryEpoch](bool copiedOk) mutable {
+            if (!isCaptureDeliveryEpochCurrent(deliveryEpoch)) return;
+
+            if (copyAttempted && !isQuickSave) {
                 tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
                     copiedOk
                         ? tools3000::core::trWCstrFor(isZh, L"截图已复制到剪贴板", L"Screenshot copied to clipboard")
                         : tools3000::core::trWCstrFor(isZh, L"截图复制到剪贴板失败", L"Failed to copy screenshot to clipboard")});
             }
-        }
 
-        if (wantsSave && !saveBeforeClipboard) {
-            performDiskSave();
-        }
-        if (isQuickSave) {
-            if (result.filePath.empty()) {
-                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                    tools3000::core::trWCstrFor(isZh, L"截图保存失败", L"Failed to save screenshot")});
-            } else if (copiedOk) {
-                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                    tools3000::core::trWCstrFor(isZh, L"截图已保存并复制到剪贴板", L"Screenshot saved and copied to clipboard")});
-            } else {
-                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                    tools3000::core::trWCstrFor(isZh, L"截图已保存", L"Screenshot saved")});
+            if (wantsSave && !saveBeforeClipboard) {
+                persistImage(result);
             }
-        } else if (!decision.shouldCopyToClipboard &&
-                   !decision.shouldSaveExplicitly &&
-                   decision.shouldSaveAutomatically &&
-                   !decision.shouldInvokeMemoryCallback) {
-            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                result.filePath.empty()
-                    ? (tools3000::core::trWCstrFor(isZh, L"截图保存失败", L"Failed to save screenshot"))
-                    : (tools3000::core::trWCstrFor(isZh, L"截图已保存", L"Screenshot saved"))});
-        } else if (!decision.shouldCopyToClipboard &&
-                   !decision.shouldSaveExplicitly &&
-                   !decision.shouldSaveAutomatically &&
-                   !decision.shouldInvokeMemoryCallback) {
-            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                decision.shouldRecordHistory
-                    ? (tools3000::core::trWCstrFor(isZh, L"截图已完成（已存入历史）", L"Screenshot completed (saved to history)"))
-                    : (tools3000::core::trWCstrFor(isZh, L"截图已完成", L"Screenshot completed"))});
+            if (isQuickSave) {
+                if (result.filePath.empty()) {
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                        tools3000::core::trWCstrFor(isZh, L"截图保存失败", L"Failed to save screenshot")});
+                } else if (copiedOk) {
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                        tools3000::core::trWCstrFor(isZh, L"截图已保存并复制到剪贴板", L"Screenshot saved and copied to clipboard")});
+                } else {
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                        tools3000::core::trWCstrFor(isZh, L"截图已保存", L"Screenshot saved")});
+                }
+            } else if (!decision.shouldCopyToClipboard &&
+                       !decision.shouldSaveExplicitly &&
+                       decision.shouldSaveAutomatically &&
+                       !decision.shouldInvokeMemoryCallback) {
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    result.filePath.empty()
+                        ? (tools3000::core::trWCstrFor(isZh, L"截图保存失败", L"Failed to save screenshot"))
+                        : (tools3000::core::trWCstrFor(isZh, L"截图已保存", L"Screenshot saved"))});
+            } else if (!decision.shouldCopyToClipboard &&
+                       !decision.shouldSaveExplicitly &&
+                       !decision.shouldSaveAutomatically &&
+                       !decision.shouldInvokeMemoryCallback) {
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    decision.shouldRecordHistory
+                        ? (tools3000::core::trWCstrFor(isZh, L"截图已完成（已存入历史）", L"Screenshot completed (saved to history)"))
+                        : (tools3000::core::trWCstrFor(isZh, L"截图已完成", L"Screenshot completed"))});
+            }
+
+            if (decision.shouldRecordHistory) {
+                const std::vector<uint8_t>* historyPreEncoded =
+                    (deliverableMatchesMarked && pngBytes && !pngBytes->empty()) ? pngBytes.get() : nullptr;
+                CaptureHistory::instance().push(markedImage, region, result.filePath, historyPreEncoded);
+            }
+
+            result.success = true;
+            LOG_INFO("截图完成: {}x{}", result.imageWidth, result.imageHeight);
+
+            if (decision.shouldInvokeMemoryCallback && !markedImage.empty()) {
+                activeOpts.onImageCaptured(markedImage, region);
+            }
+
+            if (m_callback) m_callback(result);
+        };
+
+        if (copyAttempted) {
+            const std::wstring widePath = tools3000::core::WinUtils::utf8ToWstring(result.filePath);
+            const int padX = (deliverableImage.cols > region.width && region.width > 0)
+                ? (deliverableImage.cols - region.width) / 2 : 0;
+            const int padY = (deliverableImage.rows > region.height && region.height > 0)
+                ? (deliverableImage.rows - region.height) / 2 : 0;
+            // On rejection (shutdown in progress) the continuation is dropped
+            // together with its queued job; no UI work runs after teardown.
+            (void)enqueueClipboardCopy(deliverableImage, widePath, &region, padX, padY, pngBytes,
+                                       std::move(finishDelivery));
+            return;
         }
 
-        if (decision.shouldRecordHistory) {
-            const std::vector<uint8_t>* historyPreEncoded =
-                (deliverableMatchesMarked && !sharedPngBytes.empty()) ? &sharedPngBytes : nullptr;
-            CaptureHistory::instance().push(markedImage, region, result.filePath, historyPreEncoded);
-        }
-
-        result.success = true;
-        LOG_INFO("截图完成: {}x{}", result.imageWidth, result.imageHeight);
-
-        if (decision.shouldInvokeMemoryCallback && !markedImage.empty()) {
-            activeOpts.onImageCaptured(markedImage, region);
-        }
-
-        if (m_callback) m_callback(result);
+        finishDelivery(false);
     });
 
     overlay.setOcrCallback([this](const CaptureRegion& region, const cv::Mat& cropped) {
@@ -427,160 +622,174 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
         releaseScrollCaptureWorkingSet();
         return;
     }
+    const CaptureOptions activeOpts = m_activeOptions;
     const bool isZh = useChineseCaptureToast();
     const auto action = static_cast<ScrollFinishAction>(finishActionCode);
     const bool forceCopy = (action == ScrollFinishAction::Copy);
     const bool forceSave = (action == ScrollFinishAction::QuickSave);
-    const bool shouldCopy = forceCopy || m_activeOptions.copyToClipboard;
-    const bool shouldSave = m_activeOptions.saveToFile || forceSave;
+    const bool shouldCopy = forceCopy || activeOpts.copyToClipboard;
+    const bool shouldSave = activeOpts.saveToFile || forceSave;
+    const uint64_t deliveryEpoch = g_captureDeliveryEpoch.load(std::memory_order_acquire);
     std::vector<uint8_t> sharedPngBytes;
-    if (shouldCopy || (shouldSave && m_activeOptions.format == ImageFormat::PNG)) {
-        sharedPngBytes = encodeImage(finalImage, ImageFormat::PNG, m_activeOptions.quality);
+    if (shouldCopy || (shouldSave && activeOpts.format == ImageFormat::PNG)) {
+        sharedPngBytes = encodeImage(finalImage, ImageFormat::PNG, activeOpts.quality);
     }
+    auto pngBytes = makeSharedPngBytes(std::move(sharedPngBytes));
 
     std::string savedPath;
-    if (shouldSave && m_activeOptions.format == ImageFormat::PNG && !sharedPngBytes.empty()) {
-        std::string path = m_activeOptions.savePath.empty()
-            ? generateSavePath(m_activeOptions.format)
-            : m_activeOptions.savePath;
-        savedPath = saveToFile(sharedPngBytes, path, m_activeOptions.format, forceSave);
+    if (shouldSave && activeOpts.format == ImageFormat::PNG && pngBytes && !pngBytes->empty()) {
+        std::string path = activeOpts.savePath.empty()
+            ? generateSavePath(activeOpts.format)
+            : activeOpts.savePath;
+        savedPath = saveToFile(*pngBytes, path, activeOpts.format, forceSave);
     }
+    const std::wstring wideSavedPath = tools3000::core::WinUtils::utf8ToWstring(savedPath);
 
-    bool copied = false;
-    if (shouldCopy) {
-        const std::wstring wideSavedPath = tools3000::core::WinUtils::utf8ToWstring(savedPath);
-        const std::vector<uint8_t>* preEncoded = sharedPngBytes.empty() ? nullptr : &sharedPngBytes;
-        copied = copyToClipboard(finalImage, wideSavedPath, nullptr, 0, 0, preEncoded);
-    }
+    // The clipboard write completes on the background worker; non-PNG save,
+    // history, toasts and Pin/SaveAs dispatch continue on the UI thread in the
+    // same order as the previous synchronous path.
+    auto finishDelivery = [this, activeOpts, isZh, action, forceSave, shouldSave, finalImage, pngBytes,
+                           savedPath = std::move(savedPath), frameCount, deliveryEpoch](bool copied) mutable {
+        if (!isCaptureDeliveryEpochCurrent(deliveryEpoch)) return;
 
-    if (shouldSave && m_activeOptions.format != ImageFormat::PNG) {
-        auto encoded = encodeImage(finalImage, m_activeOptions.format, m_activeOptions.quality);
-        if (!encoded.empty()) {
-            std::string path = m_activeOptions.savePath.empty()
-                ? generateSavePath(m_activeOptions.format)
-                : m_activeOptions.savePath;
-            savedPath = saveToFile(encoded, path, m_activeOptions.format, forceSave);
+        if (shouldSave && activeOpts.format != ImageFormat::PNG) {
+            auto encoded = encodeImage(finalImage, activeOpts.format, activeOpts.quality);
+            if (!encoded.empty()) {
+                std::string path = activeOpts.savePath.empty()
+                    ? generateSavePath(activeOpts.format)
+                    : activeOpts.savePath;
+                savedPath = saveToFile(encoded, path, activeOpts.format, forceSave);
+            }
         }
-    }
-    CaptureRegion historyRegion{};
-    historyRegion.width = finalImage.cols;
-    historyRegion.height = finalImage.rows;
-    if (m_activeOptions.recordHistory) {
-        CaptureHistory::instance().push(
-            finalImage,
-            historyRegion,
-            savedPath,
-            sharedPngBytes.empty() ? nullptr : &sharedPngBytes);
-    }
+        CaptureRegion historyRegion{};
+        historyRegion.width = finalImage.cols;
+        historyRegion.height = finalImage.rows;
+        if (activeOpts.recordHistory) {
+            CaptureHistory::instance().push(
+                finalImage,
+                historyRegion,
+                savedPath,
+                (pngBytes && !pngBytes->empty()) ? pngBytes.get() : nullptr);
+        }
 
-    if (action == ScrollFinishAction::Pin) {
-        cv::Mat pinnedImg = finalImage;
-        tools3000::core::MainThreadDispatcher::instance().post([pinnedImg]() {
-            POINT cur{};
-            GetCursorPos(&cur);
-            const HMONITOR mon = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
-            MONITORINFO mi{sizeof(mi)};
-            float initialScale = 1.0f;
-            int workW = 1920;
-            int workH = 1080;
-            RECT workRect{0, 0, 1920, 1080};
-            if (GetMonitorInfoW(mon, &mi)) {
-                workRect = mi.rcWork;
-                workW = std::max(1L, workRect.right - workRect.left);
-                workH = std::max(1L, workRect.bottom - workRect.top);
-            }
-            const float maxFitH = static_cast<float>(workH) * 0.84f;
-            const float maxFitW = static_cast<float>(workW) * 0.80f;
-            if (pinnedImg.rows > maxFitH || pinnedImg.cols > maxFitW) {
-                initialScale = std::clamp(
-                    std::min(maxFitW / pinnedImg.cols, maxFitH / pinnedImg.rows),
-                    0.18f, 1.0f);
-            }
-            const int dispW = static_cast<int>(std::lround(pinnedImg.cols * initialScale));
-            const int dispH = static_cast<int>(std::lround(pinnedImg.rows * initialScale));
-            const int spawnX = workRect.left + (workW - dispW) / 2;
-            const int spawnY = workRect.top + (workH - dispH) / 2;
-            if (auto pin = PinWindow::create(pinnedImg, spawnX, spawnY)) {
-                if (initialScale < 0.995f) {
-                    pin->setScale(initialScale);
+        if (action == ScrollFinishAction::Pin) {
+            cv::Mat pinnedImg = finalImage;
+            tools3000::core::MainThreadDispatcher::instance().post([pinnedImg]() {
+                POINT cur{};
+                GetCursorPos(&cur);
+                const HMONITOR mon = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
+                MONITORINFO mi{sizeof(mi)};
+                float initialScale = 1.0f;
+                int workW = 1920;
+                int workH = 1080;
+                RECT workRect{0, 0, 1920, 1080};
+                if (GetMonitorInfoW(mon, &mi)) {
+                    workRect = mi.rcWork;
+                    workW = std::max(1L, workRect.right - workRect.left);
+                    workH = std::max(1L, workRect.bottom - workRect.top);
                 }
-            }
-            releaseScrollCaptureWorkingSet();
-        });
-        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-            copied
-                ? (tools3000::core::trWCstrFor(isZh, L"长截图已贴图并复制", L"Long screenshot pinned and copied"))
-                : (tools3000::core::trWCstrFor(isZh, L"长截图已贴图", L"Long screenshot pinned"))});
+                const float maxFitH = static_cast<float>(workH) * 0.84f;
+                const float maxFitW = static_cast<float>(workW) * 0.80f;
+                if (pinnedImg.rows > maxFitH || pinnedImg.cols > maxFitW) {
+                    initialScale = std::clamp(
+                        std::min(maxFitW / pinnedImg.cols, maxFitH / pinnedImg.rows),
+                        0.18f, 1.0f);
+                }
+                const int dispW = static_cast<int>(std::lround(pinnedImg.cols * initialScale));
+                const int dispH = static_cast<int>(std::lround(pinnedImg.rows * initialScale));
+                const int spawnX = workRect.left + (workW - dispW) / 2;
+                const int spawnY = workRect.top + (workH - dispH) / 2;
+                if (auto pin = PinWindow::create(pinnedImg, spawnX, spawnY)) {
+                    if (initialScale < 0.995f) {
+                        pin->setScale(initialScale);
+                    }
+                }
+                releaseScrollCaptureWorkingSet();
+            });
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                copied
+                    ? (tools3000::core::trWCstrFor(isZh, L"长截图已贴图并复制", L"Long screenshot pinned and copied"))
+                    : (tools3000::core::trWCstrFor(isZh, L"长截图已贴图", L"Long screenshot pinned"))});
+            LOG_INFO("长截图已保存，共 {} 帧", frameCount);
+            return;
+        }
+
+        // 仅在显式另存为时弹出文件目录对话框；关闭自动保存后确认长截图不再擅自弹窗
+        const bool promptSaveAs = (action == ScrollFinishAction::SaveAs);
+        if (promptSaveAs) {
+            cv::Mat imgToSave = finalImage;
+            const ImageFormat defFmt = activeOpts.format;
+            const int quality = activeOpts.quality;
+            tools3000::core::MainThreadDispatcher::instance().post([this, imgToSave, defFmt, quality]() {
+                const wchar_t* defExt = (defFmt == ImageFormat::JPEG) ? L"jpg"
+                                      : (defFmt == ImageFormat::BMP)  ? L"bmp"
+                                      : (defFmt == ImageFormat::WebP) ? L"webp" : L"png";
+                tools3000::core::FileDialogRequest req;
+                req.mode = tools3000::core::FileDialogMode::SaveFile;
+                req.defaultExtension = defExt;
+                req.defaultFileName = std::wstring(L"Tools3000_LongCapture.") + defExt;
+                req.initialFilterIndex = (defFmt == ImageFormat::JPEG) ? 2u
+                                       : (defFmt == ImageFormat::BMP)  ? 3u
+                                       : (defFmt == ImageFormat::WebP) ? 4u : 1u;
+                req.filters = {
+                    {L"PNG Image (*.png)", L"*.png"},
+                    {L"JPEG Image (*.jpg;*.jpeg)", L"*.jpg;*.jpeg"},
+                    {L"Bitmap (*.bmp)", L"*.bmp"},
+                    {L"WebP Image (*.webp)", L"*.webp"},
+                };
+                const auto dlgRes = tools3000::core::OutOfProcessFileDialog::show(req);
+                if (dlgRes.accepted && !dlgRes.selectedPath.empty()) {
+                    std::filesystem::path selected = dlgRes.selectedPath;
+                    ImageFormat chosenFmt = ImageFormat::PNG;
+                    if (dlgRes.selectedFilterIndex == 2) chosenFmt = ImageFormat::JPEG;
+                    else if (dlgRes.selectedFilterIndex == 3) chosenFmt = ImageFormat::BMP;
+                    else if (dlgRes.selectedFilterIndex == 4) chosenFmt = ImageFormat::WebP;
+                    if (!selected.has_extension()) {
+                        selected += (chosenFmt == ImageFormat::JPEG) ? L".jpg"
+                                  : (chosenFmt == ImageFormat::BMP)  ? L".bmp"
+                                  : (chosenFmt == ImageFormat::WebP) ? L".webp" : L".png";
+                    }
+                    auto encoded = encodeImage(imgToSave, chosenFmt, quality);
+                    if (!encoded.empty()) {
+                        saveToFile(encoded, tools3000::core::WinUtils::wstringToUtf8(selected.wstring()), chosenFmt);
+                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                            useChineseCaptureToast() ? L"长截图已保存" : L"Long screenshot saved"});
+                    }
+                }
+                releaseScrollCaptureWorkingSet();
+            });
+            LOG_INFO("长截图已保存，共 {} 帧", frameCount);
+            return;
+        }
+
+        if (forceSave) {
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                savedPath.empty()
+                    ? (tools3000::core::trWCstrFor(isZh, L"截图保存失败", L"Failed to save screenshot"))
+                    : (tools3000::core::trWCstrFor(isZh, L"长截图已保存", L"Long screenshot saved"))});
+        } else {
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                savedPath.empty()
+                    ? (copied
+                        ? (tools3000::core::trWCstrFor(isZh, L"长截图已复制到剪贴板", L"Long screenshot copied to clipboard"))
+                        : (tools3000::core::trWCstrFor(isZh, L"长截图已完成", L"Long screenshot completed")))
+                    : (tools3000::core::trWCstrFor(isZh, L"长截图已保存", L"Long screenshot saved"))});
+        }
         LOG_INFO("长截图已保存，共 {} 帧", frameCount);
+        releaseScrollCaptureWorkingSet();
+    };
+
+    if (shouldCopy) {
+        (void)enqueueClipboardCopy(finalImage, wideSavedPath, nullptr, 0, 0, pngBytes, std::move(finishDelivery));
         return;
     }
-
-    // 仅在显式另存为时弹出文件目录对话框；关闭自动保存后确认长截图不再擅自弹窗
-    const bool promptSaveAs = (action == ScrollFinishAction::SaveAs);
-    if (promptSaveAs) {
-        cv::Mat imgToSave = finalImage;
-        const ImageFormat defFmt = m_activeOptions.format;
-        const int quality = m_activeOptions.quality;
-        tools3000::core::MainThreadDispatcher::instance().post([this, imgToSave, defFmt, quality]() {
-            const wchar_t* defExt = (defFmt == ImageFormat::JPEG) ? L"jpg"
-                                  : (defFmt == ImageFormat::BMP)  ? L"bmp"
-                                  : (defFmt == ImageFormat::WebP) ? L"webp" : L"png";
-            tools3000::core::FileDialogRequest req;
-            req.mode = tools3000::core::FileDialogMode::SaveFile;
-            req.defaultExtension = defExt;
-            req.defaultFileName = std::wstring(L"Tools3000_LongCapture.") + defExt;
-            req.initialFilterIndex = (defFmt == ImageFormat::JPEG) ? 2u
-                                   : (defFmt == ImageFormat::BMP)  ? 3u
-                                   : (defFmt == ImageFormat::WebP) ? 4u : 1u;
-            req.filters = {
-                {L"PNG Image (*.png)", L"*.png"},
-                {L"JPEG Image (*.jpg;*.jpeg)", L"*.jpg;*.jpeg"},
-                {L"Bitmap (*.bmp)", L"*.bmp"},
-                {L"WebP Image (*.webp)", L"*.webp"},
-            };
-            const auto dlgRes = tools3000::core::OutOfProcessFileDialog::show(req);
-            if (dlgRes.accepted && !dlgRes.selectedPath.empty()) {
-                std::filesystem::path selected = dlgRes.selectedPath;
-                ImageFormat chosenFmt = ImageFormat::PNG;
-                if (dlgRes.selectedFilterIndex == 2) chosenFmt = ImageFormat::JPEG;
-                else if (dlgRes.selectedFilterIndex == 3) chosenFmt = ImageFormat::BMP;
-                else if (dlgRes.selectedFilterIndex == 4) chosenFmt = ImageFormat::WebP;
-                if (!selected.has_extension()) {
-                    selected += (chosenFmt == ImageFormat::JPEG) ? L".jpg"
-                              : (chosenFmt == ImageFormat::BMP)  ? L".bmp"
-                              : (chosenFmt == ImageFormat::WebP) ? L".webp" : L".png";
-                }
-                auto encoded = encodeImage(imgToSave, chosenFmt, quality);
-                if (!encoded.empty()) {
-                    saveToFile(encoded, tools3000::core::WinUtils::wstringToUtf8(selected.wstring()), chosenFmt);
-                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                        useChineseCaptureToast() ? L"长截图已保存" : L"Long screenshot saved"});
-                }
-            }
-            releaseScrollCaptureWorkingSet();
-        });
-        LOG_INFO("长截图已保存，共 {} 帧", frameCount);
-        return;
-    }
-
-    if (forceSave) {
-        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-            savedPath.empty()
-                ? (tools3000::core::trWCstrFor(isZh, L"截图保存失败", L"Failed to save screenshot"))
-                : (tools3000::core::trWCstrFor(isZh, L"长截图已保存", L"Long screenshot saved"))});
-    } else {
-        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-            savedPath.empty()
-                ? (copied
-                    ? (tools3000::core::trWCstrFor(isZh, L"长截图已复制到剪贴板", L"Long screenshot copied to clipboard"))
-                    : (tools3000::core::trWCstrFor(isZh, L"长截图已完成", L"Long screenshot completed")))
-                : (tools3000::core::trWCstrFor(isZh, L"长截图已保存", L"Long screenshot saved"))});
-    }
-    LOG_INFO("长截图已保存，共 {} 帧", frameCount);
-    releaseScrollCaptureWorkingSet();
+    finishDelivery(false);
 }
-
 void ScreenCapture::shutdown() {
+    // Invalidate delayed delivery continuations first, then drain and join the
+    // clipboard worker so no background clipboard write outlives the plugin.
+    g_captureDeliveryEpoch.fetch_add(1, std::memory_order_acq_rel);
+    AsyncClipboardCopyWorker::instance().shutdown();
     ScrollCapture::instance().shutdown();
     ScrollCaptureOverlay::instance().hide();
     ScrollCaptureEditorOverlay::instance().hide();
@@ -704,14 +913,12 @@ CaptureResult ScreenCapture::captureRegion(const CaptureRegion& region, const Ca
         }
     }
 
-    // 复制到剪贴板
+    // 复制到剪贴板（后台线程写入；copyToClipboard=false 时绝不入队、不污染剪贴板）
     if (options.copyToClipboard) {
         const std::wstring widePath = tools3000::core::WinUtils::utf8ToWstring(result.filePath);
-        const std::vector<uint8_t>* preEncoded = sharedPngBytes.empty() ? nullptr : &sharedPngBytes;
-        if (copyToClipboard(*image, widePath, &region, 0, 0, preEncoded)) {
-            LOG_DEBUG("截图已复制到剪贴板");
-        } else {
-            LOG_WARN("复制到剪贴板失败");
+        auto pngBytes = makeSharedPngBytes(std::move(sharedPngBytes));
+        if (!enqueueClipboardCopy(*image, widePath, &region, 0, 0, pngBytes, nullptr)) {
+            LOG_WARN("复制到剪贴板任务提交失败");
         }
     }
 

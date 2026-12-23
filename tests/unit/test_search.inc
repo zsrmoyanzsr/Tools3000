@@ -4930,6 +4930,33 @@ TEST(LauncherPinTest, PersistsPinnedRowsAndPrependsThemToAppQueries) {
     }
 }
 
+TEST(LauncherBackendTest, UninstallLookupWarmupAndQueriesNeverWaitForRegistryScan) {
+    using tools3000::search::LauncherBackend;
+
+    const auto lookupStart = std::chrono::steady_clock::now();
+    for (int i = 0; i < 64; ++i) {
+        (void)LauncherBackend::lookupUninstallCommand(L"Tools3000.Uninstall.Probe");
+    }
+    const double lookupMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - lookupStart).count();
+    EXPECT_LT(lookupMs, 200.0);
+
+    LauncherBackend backend;
+    const auto warmupStart = std::chrono::steady_clock::now();
+    backend.warmup();
+    const double warmupMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - warmupStart).count();
+    EXPECT_LT(warmupMs, 250.0);
+
+    // The registry scan is owned by a background thread; a bounded wait only
+    // verifies that the cache eventually publishes its snapshot/generation.
+    for (int i = 0; i < 500 && !LauncherBackend::uninstallLookupReady(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_TRUE(LauncherBackend::uninstallLookupReady());
+    EXPECT_GT(LauncherBackend::uninstallRefreshGeneration(), 0u);
+}
+
 TEST(LauncherBackendTest, KeepsExactAliasAheadOfFrecencyAndEverythingFailureVisible) {
     using tools3000::search::LauncherActivationResult;
     using tools3000::search::LauncherActivationStatus;
