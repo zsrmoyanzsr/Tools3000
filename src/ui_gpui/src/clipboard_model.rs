@@ -22,6 +22,7 @@ pub const TEXT_PREVIEW_HEIGHT: f64 = 180.0;
 pub const PREVIEW_GAP: f64 = 8.0;
 pub const WORK_AREA_MARGIN: f64 = 4.0;
 pub const DEFAULT_VISIBLE_ROWS: usize = 8;
+pub const QUICK_PASTE_SLOTS: usize = 9;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -202,6 +203,7 @@ pub enum ClipboardFilter {
     Image,
     Files,
     Color,
+    Pinned,
 }
 
 impl ClipboardFilter {
@@ -212,8 +214,18 @@ impl ClipboardFilter {
                 Self::Image => kind == ClipboardKind::Image,
                 Self::Files => kind == ClipboardKind::Files,
                 Self::Color => kind == ClipboardKind::Color,
-                Self::All => true,
+                Self::All | Self::Pinned => true,
             }
+    }
+
+    /// Kind-aware match used by the client-side list filter. `Pinned` is also
+    /// checked here so the filter stays correct even if an older host ignores
+    /// `kind: "pinned"` in `clipboard.query`.
+    pub fn matches_item(self, item: &ClipboardItem) -> bool {
+        match self {
+            Self::Pinned => item.pinned,
+            other => other.matches(item.kind),
+        }
     }
 }
 
@@ -276,6 +288,7 @@ pub struct ClipboardListState {
     pub selected: Option<usize>,
     pub scroll_offset: usize,
     pub filter: ClipboardFilter,
+    pub source_app_filter: Option<String>,
     pub search: String,
     pub visible_rows: usize,
 }
@@ -287,6 +300,7 @@ impl Default for ClipboardListState {
             selected: None,
             scroll_offset: 0,
             filter: ClipboardFilter::All,
+            source_app_filter: None,
             search: String::new(),
             visible_rows: DEFAULT_VISIBLE_ROWS,
         }
@@ -333,6 +347,31 @@ impl ClipboardListState {
         self.reconcile_selection();
     }
 
+    pub fn set_source_app_filter(&mut self, source_app: Option<String>) {
+        let source_app = source_app
+            .map(|app| app.trim().to_owned())
+            .filter(|app| !app.is_empty());
+        if self.source_app_filter == source_app {
+            return;
+        }
+        self.source_app_filter = source_app;
+        self.reconcile_selection();
+    }
+
+    /// Distinct non-empty `sourceApp` values in the current page, sorted
+    /// case-insensitively so the filter menu order is stable.
+    pub fn source_apps(&self) -> Vec<String> {
+        let mut apps: Vec<String> = Vec::new();
+        for item in &self.items {
+            let app = item.source_app.trim();
+            if !app.is_empty() && !apps.iter().any(|existing| existing == app) {
+                apps.push(app.to_owned());
+            }
+        }
+        apps.sort_by_key(|app| app.to_lowercase());
+        apps
+    }
+
     pub fn set_search(&mut self, search: impl Into<String>) {
         self.search = search.into();
         self.reconcile_selection();
@@ -346,7 +385,12 @@ impl ClipboardListState {
             .collect();
         self.items
             .iter()
-            .filter(|item| self.filter.matches(item.kind))
+            .filter(|item| self.filter.matches_item(item))
+            .filter(|item| {
+                self.source_app_filter
+                    .as_deref()
+                    .is_none_or(|source| item.source_app.trim() == source)
+            })
             .filter(|item| {
                 terms.iter().all(|term| {
                     item.preview.to_lowercase().contains(term)
@@ -364,6 +408,17 @@ impl ClipboardListState {
     pub fn selected_item(&self) -> Option<&ClipboardItem> {
         self.selected
             .and_then(|index| self.visible_items().get(index).copied())
+    }
+
+    /// Resolves an Alt+1..9 slot to the matching visible row. Slots start at
+    /// the first currently visible row (`scroll_offset`), matching the badges
+    /// rendered by the window.
+    pub fn quick_paste_item(&self, digit: u8) -> Option<&ClipboardItem> {
+        if !(1..=QUICK_PASTE_SLOTS as u8).contains(&digit) {
+            return None;
+        }
+        let index = self.scroll_offset.saturating_add(usize::from(digit - 1));
+        self.visible_items().get(index).copied()
     }
 
     pub fn move_up(&mut self) {
@@ -504,6 +559,23 @@ impl ClipboardListState {
 
 pub fn should_paste_on_single_click(single_click_paste: bool) -> bool {
     single_click_paste
+}
+
+/// 1-based badge for the first nine visible rows; later rows get no badge.
+pub fn quick_paste_badge(visible_offset: usize) -> Option<u8> {
+    (visible_offset < QUICK_PASTE_SLOTS).then_some((visible_offset + 1) as u8)
+}
+
+/// Maps an `Alt+1`..`Alt+9` keystroke to its 1-based quick-paste slot.
+pub fn quick_paste_digit(key: &str, alt: bool) -> Option<u8> {
+    if !alt {
+        return None;
+    }
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch), None) if ('1'..='9').contains(&ch) => Some(ch as u8 - b'0'),
+        _ => None,
+    }
 }
 
 pub fn should_hide_after_paste(hide_on_paste: bool) -> bool {
@@ -998,5 +1070,107 @@ mod tests {
         assert_eq!(date_group_label(&entry, now), "更早");
         entry.pinned = true;
         assert_eq!(date_group_label(&entry, now), "已钉住");
+    }
+
+    #[test]
+    fn quick_paste_badges_and_digit_mapping_follow_visible_rows() {
+        assert_eq!(quick_paste_badge(0), Some(1));
+        assert_eq!(quick_paste_badge(8), Some(9));
+        assert_eq!(quick_paste_badge(9), None);
+        assert_eq!(quick_paste_badge(50), None);
+
+        assert_eq!(quick_paste_digit("1", true), Some(1));
+        assert_eq!(quick_paste_digit("9", true), Some(9));
+        assert_eq!(quick_paste_digit("0", true), None);
+        assert_eq!(quick_paste_digit("a", true), None);
+        assert_eq!(quick_paste_digit("12", true), None);
+        assert_eq!(quick_paste_digit("3", false), None);
+
+        let items = (1..=12)
+            .map(|id| item(id, ClipboardKind::Text, "row"))
+            .collect();
+        let mut state = ClipboardListState::from_page(ClipboardPage {
+            items,
+            ..Default::default()
+        });
+        assert_eq!(state.quick_paste_item(1).map(|item| item.id), Some(1));
+        assert_eq!(state.quick_paste_item(9).map(|item| item.id), Some(9));
+        assert_eq!(state.quick_paste_item(0), None);
+        assert_eq!(state.quick_paste_item(10), None);
+
+        // Scrolled viewport: badges restart at the first visible row.
+        state.scroll_offset = 3;
+        assert_eq!(state.quick_paste_item(1).map(|item| item.id), Some(4));
+        assert_eq!(state.quick_paste_item(5).map(|item| item.id), Some(8));
+        state.set_filter(ClipboardFilter::Image);
+        assert_eq!(state.quick_paste_item(1), None);
+    }
+
+    #[test]
+    fn pinned_filter_and_source_app_filter_combine_with_search() {
+        let mut pinned_chrome = item(1, ClipboardKind::Text, "hello");
+        pinned_chrome.pinned = true;
+        pinned_chrome.source_app = "Chrome".into();
+        let mut pinned_editor = item(2, ClipboardKind::Image, "hello");
+        pinned_editor.pinned = true;
+        pinned_editor.source_app = "VS Code".into();
+        let mut plain_chrome = item(3, ClipboardKind::Text, "hello");
+        plain_chrome.source_app = "Chrome".into();
+        let mut plain_editor = item(4, ClipboardKind::Text, "other");
+        plain_editor.source_app = "VS Code".into();
+        let mut missing_source = item(5, ClipboardKind::Text, "hello");
+        missing_source.source_app = "  ".into();
+
+        let mut state = ClipboardListState::new();
+        state.set_items(vec![
+            pinned_chrome,
+            pinned_editor,
+            plain_chrome,
+            plain_editor,
+            missing_source,
+        ]);
+        assert_eq!(state.source_apps(), vec!["Chrome", "VS Code"]);
+
+        state.set_filter(ClipboardFilter::Pinned);
+        let ids = |state: &ClipboardListState| -> Vec<u64> {
+            state.visible_items().iter().map(|item| item.id).collect()
+        };
+        assert_eq!(ids(&state), vec![1, 2]);
+
+        state.set_source_app_filter(Some("Chrome".into()));
+        assert_eq!(ids(&state), vec![1]);
+        state.set_search("missing");
+        assert!(ids(&state).is_empty());
+        assert_eq!(state.selected, None);
+        state.set_search("hello");
+        assert_eq!(ids(&state), vec![1]);
+
+        state.set_filter(ClipboardFilter::All);
+        state.set_source_app_filter(None);
+        assert_eq!(ids(&state), vec![1, 2, 3, 5]);
+        state.set_source_app_filter(Some("  ".into()));
+        assert_eq!(state.source_app_filter, None);
+        state.set_search("");
+        state.set_source_app_filter(Some("VS Code".into()));
+        assert_eq!(ids(&state), vec![2, 4]);
+        state.set_filter(ClipboardFilter::Text);
+        assert_eq!(ids(&state), vec![4]);
+        state.set_search("hello");
+        assert!(ids(&state).is_empty());
+    }
+
+    #[test]
+    fn source_apps_are_deduplicated_and_sorted_case_insensitively() {
+        let mut a = item(1, ClipboardKind::Text, "a");
+        a.source_app = "chrome".into();
+        let mut b = item(2, ClipboardKind::Text, "b");
+        b.source_app = "Chrome".into();
+        let mut c = item(3, ClipboardKind::Text, "c");
+        c.source_app = "Notepad".into();
+        let mut d = item(4, ClipboardKind::Text, "d");
+        d.source_app = "chrome".into();
+        let mut state = ClipboardListState::new();
+        state.set_items(vec![a, b, c, d]);
+        assert_eq!(state.source_apps(), vec!["chrome", "Chrome", "Notepad"]);
     }
 }

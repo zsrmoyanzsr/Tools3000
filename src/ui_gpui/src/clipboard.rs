@@ -26,12 +26,13 @@ use gpui::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::bridge::{Bridge, HostMessage};
+use crate::bridge::{Bridge, HostMessage, HostResponse};
 use crate::clipboard_model::{
     can_open_location, date_group, date_group_label, format_relative_time, preview_placement,
-    ClipboardAction, ClipboardFilter, ClipboardItem, ClipboardKey, ClipboardKind,
-    ClipboardListState, ClipboardPage, KeyModifiers, Rect, DEFAULT_WINDOW_HEIGHT,
-    DEFAULT_WINDOW_WIDTH, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    quick_paste_badge, quick_paste_digit, ClipboardAction, ClipboardFilter, ClipboardItem,
+    ClipboardKey, ClipboardKind, ClipboardListState, ClipboardPage, KeyModifiers, Rect,
+    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
 };
 use crate::theme::{colors, layout, typography, ColorToken};
 use crate::ui_kit::{self, icons, ScrollbarGeometry};
@@ -43,10 +44,118 @@ pub(crate) const CAPABILITY: u32 = 1 << 1;
 thread_local! {
     static WINDOW: RefCell<Option<WindowHandle<ClipboardWindow>>> = const { RefCell::new(None) };
     static PREVIEW: RefCell<Option<WindowHandle<ClipboardPreview>>> = const { RefCell::new(None) };
-    static PENDING_PREVIEW: RefCell<Option<(ClipboardItem, Option<String>, Option<crate::clipboard_model::PreviewPlacement>, f64)>> = const { RefCell::new(None) };
+    static PENDING_PREVIEW: RefCell<Option<PreviewUpdate>> = const { RefCell::new(None) };
     static CREATING_WINDOW: Cell<bool> = const { Cell::new(false) };
     static CREATING_PREVIEW: Cell<bool> = const { Cell::new(false) };
     static WANTED_VISIBLE: Cell<bool> = const { Cell::new(false) };
+}
+
+type PreviewUpdate = (
+    ClipboardItem,
+    Option<String>,
+    OcrUiState,
+    Option<crate::clipboard_model::PreviewPlacement>,
+    f64,
+);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum OcrStatus {
+    #[default]
+    Idle,
+    Loading,
+    Success(String),
+    Error(String),
+}
+
+/// OCR state owned by the main clipboard window and mirrored into the preview.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct OcrUiState {
+    item_id: Option<u64>,
+    status: OcrStatus,
+}
+
+impl OcrUiState {
+    fn for_item(&self, item_id: u64) -> Self {
+        if self.item_id == Some(item_id) {
+            self.clone()
+        } else {
+            Self::default()
+        }
+    }
+
+    /// Starts an OCR request. Returns `false` while the same item is already
+    /// loading so repeated clicks cannot issue duplicate host requests.
+    fn begin(&mut self, item_id: u64) -> bool {
+        if self.item_id == Some(item_id) && self.status == OcrStatus::Loading {
+            return false;
+        }
+        self.item_id = Some(item_id);
+        self.status = OcrStatus::Loading;
+        true
+    }
+
+    /// Applies a completed result, ignoring responses for stale items.
+    fn finish(&mut self, item_id: u64, status: OcrStatus) -> bool {
+        if self.item_id != Some(item_id) || self.status != OcrStatus::Loading {
+            return false;
+        }
+        self.status = status;
+        true
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryTransfer {
+    Export,
+    Import,
+}
+
+impl HistoryTransfer {
+    fn method(self) -> &'static str {
+        match self {
+            Self::Export => "clipboard.exportHistory",
+            Self::Import => "clipboard.importHistory",
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Export => "导出",
+            Self::Import => "导入",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HistoryOutcome {
+    message: String,
+    is_error: bool,
+    refresh: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContextMenuEntry {
+    Action(ClipboardAction),
+    Ocr,
+    ExportHistory,
+    ImportHistory,
+}
+
+fn context_menu_entries(kind: ClipboardKind) -> Vec<ContextMenuEntry> {
+    let mut entries = vec![
+        ContextMenuEntry::Action(ClipboardAction::Paste),
+        ContextMenuEntry::Action(ClipboardAction::PastePlainText),
+        ContextMenuEntry::Action(ClipboardAction::Copy),
+        ContextMenuEntry::Action(ClipboardAction::TogglePin),
+        ContextMenuEntry::Action(ClipboardAction::OpenLocation),
+        ContextMenuEntry::Action(ClipboardAction::Delete),
+    ];
+    if kind == ClipboardKind::Image {
+        entries.push(ContextMenuEntry::Ocr);
+    }
+    entries.push(ContextMenuEntry::ExportHistory);
+    entries.push(ContextMenuEntry::ImportHistory);
+    entries
 }
 
 #[derive(Debug, Clone)]
@@ -228,6 +337,7 @@ impl MonitorSnapshot {
 struct ContextMenuState {
     item_id: u64,
     position: Point<Pixels>,
+    entries: Vec<ContextMenuEntry>,
 }
 
 const CLIPBOARD_HEADER_HEIGHT: f32 = 56.0;
@@ -235,8 +345,24 @@ const CLIPBOARD_SEARCH_HEIGHT: f32 = 42.0;
 const CLIPBOARD_SEARCH_BLOCK_HEIGHT: f32 = 62.0;
 const CLIPBOARD_FILTER_BLOCK_HEIGHT: f32 = 48.0;
 const CONTEXT_MENU_WIDTH: f32 = 236.0;
+#[cfg(test)]
 const CONTEXT_MENU_HEIGHT: f32 = 224.0;
+const CONTEXT_MENU_ITEM_HEIGHT: f32 = 36.0;
+const CONTEXT_MENU_PADDING: f32 = 8.0;
 const CONTEXT_MENU_MARGIN: f32 = 8.0;
+const SOURCE_MENU_WIDTH: f32 = 224.0;
+const SOURCE_MENU_ITEM_HEIGHT: f32 = 34.0;
+const SOURCE_MENU_MAX_HEIGHT: f32 = 260.0;
+const FOOTER_MENU_WIDTH: f32 = 188.0;
+const FOOTER_MENU_ITEM_HEIGHT: f32 = 36.0;
+const CLIPBOARD_FILTERS: [(ClipboardFilter, &str); 6] = [
+    (ClipboardFilter::All, "全部"),
+    (ClipboardFilter::Text, "文本"),
+    (ClipboardFilter::Image, "图片"),
+    (ClipboardFilter::Files, "文件"),
+    (ClipboardFilter::Color, "颜色"),
+    (ClipboardFilter::Pinned, "收藏"),
+];
 
 #[derive(Debug, Clone, Copy)]
 struct ScrollbarDrag {
@@ -315,10 +441,12 @@ struct ClipboardWindow {
     list: ClipboardListState,
     settings: ClipboardSettings,
     focus_handle: FocusHandle,
-    filter_focus: [FocusHandle; 5],
+    filter_focus: [FocusHandle; 6],
+    source_focus: FocusHandle,
     list_focus: FocusHandle,
     close_focus: FocusHandle,
-    menu_focus: [FocusHandle; 6],
+    footer_focus: FocusHandle,
+    menu_focus: [FocusHandle; 10],
     selection: Range<usize>,
     selection_reversed: bool,
     marked_text: Option<Range<usize>>,
@@ -335,12 +463,19 @@ struct ClipboardWindow {
     search_scroll_x: f32,
     hovered: Option<usize>,
     context_menu: Option<ContextMenuState>,
+    source_menu: Option<usize>,
+    footer_menu: Option<usize>,
     monitor: MonitorSnapshot,
     window_rect: Rect,
     preview_id: Option<u64>,
     preview_text: Option<String>,
+    ocr: OcrUiState,
+    ocr_generation: u64,
+    history_busy: Option<HistoryTransfer>,
+    pending_status: Option<String>,
     loading: bool,
     status: String,
+    status_error: bool,
     error: Option<String>,
     total_items: usize,
     list_viewport_height: f32,
@@ -367,8 +502,10 @@ impl ClipboardWindow {
             settings: ClipboardSettings::default(),
             focus_handle: cx.focus_handle().tab_index(0).tab_stop(true),
             filter_focus: std::array::from_fn(|_| cx.focus_handle().tab_index(1).tab_stop(true)),
+            source_focus: cx.focus_handle().tab_index(1).tab_stop(true),
             list_focus: cx.focus_handle().tab_index(2).tab_stop(true),
             close_focus: cx.focus_handle().tab_index(3).tab_stop(true),
+            footer_focus: cx.focus_handle().tab_index(3).tab_stop(true),
             menu_focus: std::array::from_fn(|_| cx.focus_handle().tab_index(4).tab_stop(true)),
             selection: 0..0,
             selection_reversed: false,
@@ -386,12 +523,19 @@ impl ClipboardWindow {
             search_scroll_x: 0.0,
             hovered: None,
             context_menu: None,
+            source_menu: None,
+            footer_menu: None,
             monitor,
             window_rect,
             preview_id: None,
             preview_text: None,
+            ocr: OcrUiState::default(),
+            ocr_generation: 0,
+            history_busy: None,
+            pending_status: None,
             loading: false,
             status: String::new(),
+            status_error: false,
             error: None,
             total_items: 0,
             list_viewport_height: 0.0,
@@ -409,7 +553,8 @@ impl ClipboardWindow {
         let filter = self.list.filter;
         let query = self.list.search.clone();
         self.loading = true;
-        self.status.clear();
+        self.status = self.pending_status.take().unwrap_or_default();
+        self.status_error = false;
         self.error = None;
         self.reset_hover_gate();
         cx.notify();
@@ -481,6 +626,8 @@ impl ClipboardWindow {
         let query = self.list.search.clone();
         self.loading = true;
         self.status.clear();
+        self.pending_status = None;
+        self.status_error = false;
         self.error = None;
         self.reset_hover_gate();
         cx.notify();
@@ -646,6 +793,7 @@ impl ClipboardWindow {
         update_preview_window(
             item.clone(),
             self.preview_text.clone(),
+            self.ocr.for_item(item.id),
             placement,
             self.monitor.scale,
             &mut cx.to_async(),
@@ -698,6 +846,7 @@ impl ClipboardWindow {
                         update_preview_window(
                             item,
                             view.preview_text.clone(),
+                            view.ocr.for_item(item_id),
                             placement,
                             view.monitor.scale,
                             &mut cx.to_async(),
@@ -838,6 +987,111 @@ impl ClipboardWindow {
                         "宿主无法打开该条目所在位置".to_owned()
                     };
                     cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn push_preview_ocr(&mut self, cx: &mut Context<Self>) {
+        let ocr = self
+            .preview_id
+            .map(|id| self.ocr.for_item(id))
+            .unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            if let Some(handle) = preview_handle() {
+                let _ = handle.update(cx, |preview, _, cx| {
+                    if preview.ocr != ocr {
+                        preview.ocr = ocr;
+                        preview.ocr_copied = false;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn start_ocr(&mut self, item_id: u64, cx: &mut Context<Self>) {
+        let Some(kind) = self
+            .list
+            .items
+            .iter()
+            .find(|item| item.id == item_id)
+            .map(|item| item.kind)
+        else {
+            return;
+        };
+        if kind != ClipboardKind::Image {
+            self.status = "仅图片条目支持识别图片文字".to_owned();
+            self.status_error = false;
+            cx.notify();
+            return;
+        }
+        if !self.ocr.begin(item_id) {
+            return;
+        }
+        self.ocr_generation = self.ocr_generation.wrapping_add(1);
+        let generation = self.ocr_generation;
+        self.status = "正在识别图片文字…".to_owned();
+        self.status_error = false;
+        self.push_preview_ocr(cx);
+        cx.notify();
+        let bridge = self.bridge.clone();
+        let window = window_handle();
+        cx.spawn(async move |_, cx| {
+            let response = match bridge.request("clipboard.ocr", json!({ "id": item_id })) {
+                Ok((_, receiver)) => receiver.recv().await.ok(),
+                Err(_) => None,
+            };
+            let status = ocr_status_from_response(response.as_ref());
+            let message = ocr_status_message(&status);
+            let is_error = matches!(status, OcrStatus::Error(_));
+            if let Some(window) = window {
+                let _ = window.update(cx, |view, _, cx| {
+                    if view.ocr_generation != generation {
+                        return;
+                    }
+                    if !view.ocr.finish(item_id, status) {
+                        return;
+                    }
+                    view.status = message;
+                    view.status_error = is_error;
+                    view.push_preview_ocr(cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn start_history_transfer(&mut self, kind: HistoryTransfer, cx: &mut Context<Self>) {
+        if self.history_busy.is_some() {
+            return;
+        }
+        self.history_busy = Some(kind);
+        self.status = format!("正在{}剪贴板历史…", kind.verb());
+        self.status_error = false;
+        cx.notify();
+        let bridge = self.bridge.clone();
+        let window = window_handle();
+        cx.spawn(async move |_, cx| {
+            let response = match bridge.request(kind.method(), json!({})) {
+                Ok((_, receiver)) => receiver.recv().await.ok(),
+                Err(_) => None,
+            };
+            let outcome = history_transfer_outcome(kind, response.as_ref());
+            if let Some(window) = window {
+                let _ = window.update(cx, |view, _, cx| {
+                    view.history_busy = None;
+                    view.status_error = outcome.is_error;
+                    if outcome.refresh {
+                        view.pending_status = Some(outcome.message.clone());
+                        view.refresh(cx);
+                    } else {
+                        view.status = outcome.message.clone();
+                        cx.notify();
+                    }
                 });
             }
         })
@@ -1113,21 +1367,85 @@ impl ClipboardWindow {
                 cx.notify();
                 return;
             }
+            if self.source_menu.take().is_some() {
+                window.focus(&self.source_focus, cx);
+                cx.notify();
+                return;
+            }
+            if self.footer_menu.take().is_some() {
+                window.focus(&self.footer_focus, cx);
+                cx.notify();
+                return;
+            }
             self.perform_action(ClipboardAction::Close, None, cx);
             return;
         }
+        if let Some(highlighted) = self.source_menu.as_mut() {
+            let count = self.list.source_apps().len() + 1;
+            match key {
+                "up" => *highlighted = (*highlighted + count - 1) % count,
+                "down" => *highlighted = (*highlighted + 1) % count,
+                "enter" | "space" => {
+                    let selected = self.source_menu.take().unwrap_or(0);
+                    let apps = self.list.source_apps();
+                    let source = if selected == 0 {
+                        None
+                    } else {
+                        apps.get(selected - 1).cloned()
+                    };
+                    self.list.set_source_app_filter(source);
+                    self.list_scroll_pixels = 0.0;
+                    self.reset_hover_gate();
+                    window.focus(&self.source_focus, cx);
+                    self.refresh(cx);
+                }
+                _ => return,
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if let Some(highlighted) = self.footer_menu.as_mut() {
+            let entries = [HistoryTransfer::Export, HistoryTransfer::Import];
+            match key {
+                "up" => *highlighted = (*highlighted + entries.len() - 1) % entries.len(),
+                "down" => *highlighted = (*highlighted + 1) % entries.len(),
+                "enter" | "space" => {
+                    let selected = self.footer_menu.take().unwrap_or(0);
+                    if let Some(kind) = entries.get(selected).copied() {
+                        window.focus(&self.footer_focus, cx);
+                        self.start_history_transfer(kind, cx);
+                    }
+                }
+                _ => return,
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.context_menu.is_some() {
-            const ACTIONS: usize = 6;
+            let action_count = self
+                .context_menu
+                .as_ref()
+                .map(|menu| menu.entries.len())
+                .unwrap_or(0)
+                .max(1);
             let focused = self
                 .menu_focus
                 .iter()
                 .position(|handle| handle.is_focused(window))
-                .unwrap_or(0);
+                .unwrap_or(0)
+                .min(action_count - 1);
             match key {
-                "up" => window.focus(&self.menu_focus[(focused + ACTIONS - 1) % ACTIONS], cx),
-                "down" => window.focus(&self.menu_focus[(focused + 1) % ACTIONS], cx),
+                "up" => window.focus(
+                    &self.menu_focus[(focused + action_count - 1) % action_count],
+                    cx,
+                ),
+                "down" => window.focus(&self.menu_focus[(focused + 1) % action_count], cx),
                 "home" => window.focus(&self.menu_focus[0], cx),
-                "end" => window.focus(&self.menu_focus[ACTIONS - 1], cx),
+                "end" => window.focus(&self.menu_focus[action_count - 1], cx),
                 "enter" | "space" => self.activate_menu_action(focused, cx),
                 _ => {}
             }
@@ -1138,11 +1456,83 @@ impl ClipboardWindow {
         if self.close_focus.is_focused(window) {
             return;
         }
+        if let Some(digit) = quick_paste_digit(key, event.keystroke.modifiers.alt) {
+            window.prevent_default();
+            cx.stop_propagation();
+            if let Some(item_id) = self.list.quick_paste_item(digit).map(|item| item.id) {
+                self.perform_action(ClipboardAction::Paste, Some(item_id), cx);
+            }
+            return;
+        }
         if let Some(focused) = self
             .filter_focus
             .iter()
             .position(|handle| handle.is_focused(window))
         {
+            match key {
+                "left" | "up" => {
+                    if focused == 0 {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus(&self.filter_focus[focused - 1], cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+                "right" | "down" => {
+                    if focused + 1 < self.filter_focus.len() {
+                        window.focus(&self.filter_focus[focused + 1], cx);
+                    } else {
+                        window.focus(&self.source_focus, cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+                "enter" | "space" => {
+                    self.list.set_filter(CLIPBOARD_FILTERS[focused].0);
+                    self.list_scroll_pixels = 0.0;
+                    self.reset_hover_gate();
+                    self.refresh(cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.source_focus.is_focused(window) {
+            match key {
+                "left" | "up" => {
+                    window.focus(&self.filter_focus[self.filter_focus.len() - 1], cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+                "right" | "down" => {
+                    window.focus_next(cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+                "enter" | "space" => {
+                    let apps = self.list.source_apps();
+                    let current = self
+                        .list
+                        .source_app_filter
+                        .as_ref()
+                        .and_then(|selected| apps.iter().position(|app| app == selected))
+                        .map(|index| index + 1)
+                        .unwrap_or(0);
+                    self.source_menu = Some(current);
+                    self.footer_menu = None;
+                    self.context_menu = None;
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.footer_focus.is_focused(window) {
             match key {
                 "left" | "up" => {
                     window.focus_prev(cx);
@@ -1155,19 +1545,14 @@ impl ClipboardWindow {
                     cx.stop_propagation();
                 }
                 "enter" | "space" => {
-                    let filters = [
-                        ClipboardFilter::All,
-                        ClipboardFilter::Text,
-                        ClipboardFilter::Image,
-                        ClipboardFilter::Files,
-                        ClipboardFilter::Color,
-                    ];
-                    self.list.set_filter(filters[focused]);
-                    self.list_scroll_pixels = 0.0;
-                    self.reset_hover_gate();
-                    self.refresh(cx);
+                    if self.footer_menu.take().is_none() {
+                        self.footer_menu = Some(0);
+                        self.source_menu = None;
+                        self.context_menu = None;
+                    }
                     window.prevent_default();
                     cx.stop_propagation();
+                    cx.notify();
                 }
                 _ => {}
             }
@@ -1180,10 +1565,20 @@ impl ClipboardWindow {
         }
         if key == "f10" && modifiers.shift {
             if let Some(item_id) = self.selected_id() {
+                let kind = self
+                    .list
+                    .items
+                    .iter()
+                    .find(|item| item.id == item_id)
+                    .map(|item| item.kind)
+                    .unwrap_or_default();
                 self.context_menu = Some(ContextMenuState {
                     item_id,
                     position: point(px(180.0), px(160.0)),
+                    entries: context_menu_entries(kind),
                 });
+                self.source_menu = None;
+                self.footer_menu = None;
                 window.focus(&self.menu_focus[0], cx);
                 window.prevent_default();
                 cx.stop_propagation();
@@ -1306,20 +1701,51 @@ impl ClipboardWindow {
         )
     }
 
+    fn toggle_source_menu(&mut self) {
+        if self.source_menu.take().is_some() {
+            return;
+        }
+        let apps = self.list.source_apps();
+        let current = self
+            .list
+            .source_app_filter
+            .as_ref()
+            .and_then(|selected| apps.iter().position(|app| app == selected))
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        self.source_menu = Some(current);
+        self.footer_menu = None;
+        self.context_menu = None;
+    }
+
+    fn toggle_footer_menu(&mut self) {
+        if self.footer_menu.take().is_some() {
+            return;
+        }
+        self.footer_menu = Some(0);
+        self.source_menu = None;
+        self.context_menu = None;
+    }
+
     fn activate_menu_action(&mut self, index: usize, cx: &mut Context<Self>) {
-        let actions = [
-            ClipboardAction::Paste,
-            ClipboardAction::PastePlainText,
-            ClipboardAction::Copy,
-            ClipboardAction::TogglePin,
-            ClipboardAction::OpenLocation,
-            ClipboardAction::Delete,
-        ];
-        let Some(action) = actions.get(index).copied() else {
+        let Some(menu) = self.context_menu.take() else {
             return;
         };
-        let item_id = self.context_menu.take().map(|menu| menu.item_id);
-        self.perform_action(action, item_id, cx);
+        let Some(entry) = menu.entries.get(index).copied() else {
+            return;
+        };
+        match entry {
+            ContextMenuEntry::Action(action) => {
+                self.perform_action(action, Some(menu.item_id), cx);
+            }
+            ContextMenuEntry::Ocr => self.start_ocr(menu.item_id, cx),
+            ContextMenuEntry::ExportHistory => {
+                self.start_history_transfer(HistoryTransfer::Export, cx)
+            }
+            ContextMenuEntry::ImportHistory => {
+                self.start_history_transfer(HistoryTransfer::Import, cx)
+            }
+        }
         cx.notify();
     }
 }
@@ -1480,6 +1906,7 @@ impl Render for ClipboardWindow {
 
         let mut root = div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .font(typography::font(FontWeight::NORMAL))
@@ -1542,6 +1969,32 @@ impl Render for ClipboardWindow {
                     })),
             );
             root = root.child(self.render_context_menu(menu, window, cx));
+        }
+        if self.source_menu.is_some() {
+            root = root.child(
+                div()
+                    .id("clipboard-source-menu-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.source_menu = None;
+                        cx.notify();
+                    })),
+            );
+            root = root.child(self.render_source_menu(window, cx));
+        }
+        if self.footer_menu.is_some() {
+            root = root.child(
+                div()
+                    .id("clipboard-footer-menu-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.footer_menu = None;
+                        cx.notify();
+                    })),
+            );
+            root = root.child(self.render_footer_menu(window, cx));
         }
         ui_kit::animate_show(self.show_generation, root)
     }
@@ -1629,6 +2082,8 @@ impl ClipboardWindow {
             colors::CARD
         };
         let item_id = item.id;
+        let item_kind = item.kind;
+        let quick_badge = quick_paste_badge(visible_index);
         let title = row_title(item);
         let meta = row_meta(item, now);
         let tile = render_item_tile(item);
@@ -1666,10 +2121,14 @@ impl ClipboardWindow {
                     cx.stop_propagation();
                     window.focus(&this.list_focus, cx);
                     this.list.selected = Some(index);
+                    this.hovered = None;
                     this.context_menu = Some(ContextMenuState {
                         item_id,
                         position: event.position,
+                        entries: context_menu_entries(item_kind),
                     });
+                    this.source_menu = None;
+                    this.footer_menu = None;
                     window.focus(&this.menu_focus[0], cx);
                     this.refresh_preview(cx);
                     cx.notify();
@@ -1753,6 +2212,25 @@ impl ClipboardWindow {
                                     rgb(colors::ACCENT_TEXT.to_rgb_u32()),
                                 ))
                                 .child("钉住"),
+                        )
+                    })
+                    .when_some(quick_badge, |this, badge| {
+                        this.child(
+                            div()
+                                .h(px(22.0))
+                                .min_w(px(22.0))
+                                .px(px(5.0))
+                                .rounded(px(6.0))
+                                .bg(rgb(colors::KEYCAP.to_rgb_u32()))
+                                .border_1()
+                                .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(typography::CLIPBOARD_KEYCAP_SIZE))
+                                .line_height(px(typography::CLIPBOARD_KEYCAP_LINE))
+                                .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                                .child(badge.to_string()),
                         )
                     }),
             );
@@ -1856,12 +2334,13 @@ impl ClipboardWindow {
             .into_any_element()
     }
 
-    fn render_footer(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_footer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let footer_focus = self.footer_focus.clone();
         let keycap = |label: &'static str| {
             div()
                 .h(px(22.0))
                 .min_w(px(22.0))
-                .px(px(5.0))
+                .px(px(4.0))
                 .rounded(px(6.0))
                 .bg(rgb(colors::KEYCAP.to_rgb_u32()))
                 .border_1()
@@ -1880,41 +2359,82 @@ impl ClipboardWindow {
             .flex_shrink_0()
             .flex()
             .items_center()
+            .gap(px(layout::SPACE_SM))
             .px(px(layout::SPACE_MD))
-            .gap(px(5.0))
             .border_t(px(1.0))
             .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
             .text_size(px(typography::CLIPBOARD_KEYCAP_SIZE))
             .line_height(px(typography::CLIPBOARD_KEYCAP_LINE))
             .text_color(rgb(colors::MUTED.to_rgb_u32()))
             .overflow_hidden()
-            .child(if self.status.is_empty() {
+            .child(
                 div()
-                    .w_full()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(if self.status.is_empty() {
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(3.0))
+                            .overflow_hidden()
+                            .child(keycap("↑↓"))
+                            .child("选择")
+                            .child(keycap("↵"))
+                            .child("粘贴")
+                            .child(keycap("⇧↵"))
+                            .child("纯文本")
+                            .child(keycap("Alt+1-9"))
+                            .child("快捷")
+                            .child(keycap("Ctrl+P"))
+                            .child("钉住")
+                            .child(keycap("Esc"))
+                            .child("隐藏")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .w_full()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(rgb(if self.status_error {
+                                colors::DANGER_TEXT
+                            } else {
+                                colors::MUTED
+                            }
+                            .to_rgb_u32()))
+                            .child(self.status.clone())
+                            .into_any_element()
+                    }),
+            )
+            .child(
+                div()
+                    .id("clipboard-footer-more")
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
-                    .overflow_hidden()
-                    .child(keycap("↑↓"))
-                    .child("选择")
-                    .child(keycap("↵"))
-                    .child("粘贴")
-                    .child(keycap("⇧↵"))
-                    .child("纯文本")
-                    .child(keycap("Ctrl+P"))
-                    .child("钉住")
-                    .child(keycap("Del"))
-                    .child("删除")
-                    .child(keycap("Esc"))
-                    .child("隐藏")
-                    .into_any_element()
-            } else {
-                div()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(self.status.clone())
-                    .into_any_element()
-            })
+                    .justify_center()
+                    .rounded(px(layout::RADIUS_SMALL))
+                    .border_1()
+                    .border_color(rgba(0xFFFFFF00))
+                    .hover(|style| style.bg(rgb(colors::HOVER.to_rgb_u32())))
+                    .track_focus(&footer_focus)
+                    .focus_visible(|style| style.border_color(rgb(colors::ACCENT.to_rgb_u32())))
+                    .cursor(gpui::CursorStyle::PointingHand)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        window.focus(&this.footer_focus, cx);
+                        this.toggle_footer_menu();
+                        cx.notify();
+                    }))
+                    .child(ui_kit::icon(
+                        icons::MORE,
+                        15.0,
+                        rgb(colors::MUTED.to_rgb_u32()),
+                    )),
+            )
     }
 
     fn scrollbar_geometry(&self) -> Option<ScrollbarGeometry> {
@@ -1980,14 +2500,16 @@ impl ClipboardWindow {
     }
 
     fn render_filters(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let filters = [
-            (ClipboardFilter::All, "全部"),
-            (ClipboardFilter::Text, "文本"),
-            (ClipboardFilter::Image, "图片"),
-            (ClipboardFilter::Files, "文件"),
-            (ClipboardFilter::Color, "颜色"),
-        ];
+        let filters = CLIPBOARD_FILTERS;
         let focus_handles = self.filter_focus.clone();
+        let source_focus = self.source_focus.clone();
+        let source_menu_open = self.source_menu.is_some();
+        let source_label = self
+            .list
+            .source_app_filter
+            .clone()
+            .unwrap_or_else(|| "全部来源".to_owned());
+        let source_active = self.list.source_app_filter.is_some();
         div()
             .h(px(CLIPBOARD_FILTER_BLOCK_HEIGHT))
             .flex_shrink_0()
@@ -1996,68 +2518,139 @@ impl ClipboardWindow {
             .child(
                 div()
                     .h(px(36.0))
-                    .p(px(3.0))
-                    .rounded_full()
-                    .bg(rgb(colors::TRACK.to_rgb_u32()))
+                    .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(3.0))
-                    .children(
-                        filters
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, (filter, label))| {
-                                let active = self.list.filter == filter;
-                                div()
-                                    .id(label)
-                                    .h(px(30.0))
-                                    .flex_1()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(layout::RADIUS_SMALL))
-                                    .border_1()
-                                    .border_color(rgba(0xFFFFFF00))
-                                    .bg(rgb(if active {
-                                        colors::CHIP_ON
-                                    } else {
-                                        colors::TRACK
-                                    }
-                                    .to_rgb_u32()))
-                                    .hover(|style| {
-                                        style.bg(rgb(if active {
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .p(px(3.0))
+                            .rounded_full()
+                            .bg(rgb(colors::TRACK.to_rgb_u32()))
+                            .flex()
+                            .items_center()
+                            .gap(px(3.0))
+                            .children(filters.into_iter().enumerate().map(
+                                |(index, (filter, label))| {
+                                    let active = self.list.filter == filter;
+                                    div()
+                                        .id(label)
+                                        .h(px(30.0))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(layout::RADIUS_SMALL))
+                                        .border_1()
+                                        .border_color(rgba(0xFFFFFF00))
+                                        .bg(rgb(if active {
                                             colors::CHIP_ON
                                         } else {
-                                            colors::HOVER
+                                            colors::TRACK
                                         }
                                         .to_rgb_u32()))
-                                    })
+                                        .hover(|style| {
+                                            style.bg(rgb(if active {
+                                                colors::CHIP_ON
+                                            } else {
+                                                colors::HOVER
+                                            }
+                                            .to_rgb_u32()))
+                                        })
+                                        .text_size(px(typography::CLIPBOARD_COUNT_SIZE))
+                                        .line_height(px(typography::CLIPBOARD_COUNT_LINE))
+                                        .font_weight(if active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(rgb(if active {
+                                            colors::CHIP_ON_TEXT
+                                        } else {
+                                            colors::MUTED
+                                        }
+                                        .to_rgb_u32()))
+                                        .track_focus(&focus_handles[index])
+                                        .focus_visible(|style| {
+                                            style.border_color(rgb(colors::ACCENT.to_rgb_u32()))
+                                        })
+                                        .cursor(gpui::CursorStyle::PointingHand)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.list.set_filter(filter);
+                                            this.list_scroll_pixels = 0.0;
+                                            this.reset_hover_gate();
+                                            this.refresh(cx);
+                                        }))
+                                        .child(label)
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("clipboard-source-filter")
+                            .w(px(104.0))
+                            .h(px(34.0))
+                            .flex_shrink_0()
+                            .px(px(8.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .rounded(px(10.0))
+                            .border_1()
+                            .border_color(rgb(if source_menu_open || source_active {
+                                colors::ACCENT
+                            } else {
+                                colors::HAIRLINE
+                            }
+                            .to_rgb_u32()))
+                            .bg(rgb(if source_menu_open {
+                                colors::FIELD_HOVER
+                            } else {
+                                colors::FIELD
+                            }
+                            .to_rgb_u32()))
+                            .hover(|style| style.bg(rgb(colors::FIELD_HOVER.to_rgb_u32())))
+                            .track_focus(&source_focus)
+                            .focus_visible(|style| {
+                                style.border_color(rgb(colors::ACCENT.to_rgb_u32()))
+                            })
+                            .cursor(gpui::CursorStyle::PointingHand)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                window.focus(&this.source_focus, cx);
+                                this.toggle_source_menu();
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
                                     .text_size(px(typography::CLIPBOARD_COUNT_SIZE))
                                     .line_height(px(typography::CLIPBOARD_COUNT_LINE))
-                                    .font_weight(if active {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .text_color(rgb(if active {
-                                        colors::CHIP_ON_TEXT
+                                    .text_color(rgb(if source_active {
+                                        colors::ACCENT_TEXT
                                     } else {
                                         colors::MUTED
                                     }
                                     .to_rgb_u32()))
-                                    .track_focus(&focus_handles[index])
-                                    .focus_visible(|style| {
-                                        style.border_color(rgb(colors::ACCENT.to_rgb_u32()))
-                                    })
-                                    .cursor(gpui::CursorStyle::PointingHand)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.list.set_filter(filter);
-                                        this.list_scroll_pixels = 0.0;
-                                        this.reset_hover_gate();
-                                        this.refresh(cx);
-                                    }))
-                                    .child(label)
-                            }),
+                                    .child(source_label),
+                            )
+                            .child(ui_kit::icon(
+                                icons::CHEVRON_DOWN,
+                                12.0,
+                                rgb(if source_active {
+                                    colors::ACCENT_TEXT
+                                } else {
+                                    colors::MUTED
+                                }
+                                .to_rgb_u32()),
+                            )),
                     ),
             )
     }
@@ -2074,41 +2667,21 @@ impl ClipboardWindow {
             .iter()
             .find(|item| item.id == menu.item_id)
             .is_some_and(|item| item.pinned);
-        let actions = [
-            (ClipboardAction::Paste, "粘贴", icons::CLIPBOARD, "Enter"),
-            (
-                ClipboardAction::PastePlainText,
-                "纯文本粘贴",
-                icons::TEXT,
-                "⇧↵",
-            ),
-            (ClipboardAction::Copy, "复制", icons::COPY, "Ctrl+C"),
-            (
-                ClipboardAction::TogglePin,
-                if pinned { "取消钉住" } else { "钉住" },
-                icons::PIN,
-                "Ctrl+P",
-            ),
-            (
-                ClipboardAction::OpenLocation,
-                "打开所在位置",
-                icons::OPEN_LOCATION,
-                "",
-            ),
-            (ClipboardAction::Delete, "删除", icons::DELETE, "Del"),
-        ];
+        let entries = menu.entries.clone();
         let focus_handles = self.menu_focus.clone();
-        let (x, y) = context_menu_position(
+        let menu_height = entries.len() as f32 * CONTEXT_MENU_ITEM_HEIGHT + CONTEXT_MENU_PADDING;
+        let (x, y) = context_menu_position_for(
             menu.position,
             window.bounds().size.width.as_f32(),
             window.bounds().size.height.as_f32(),
+            menu_height,
         );
         div()
             .absolute()
             .left(px(x))
             .top(px(y))
             .w(px(CONTEXT_MENU_WIDTH))
-            .h(px(CONTEXT_MENU_HEIGHT))
+            .h(px(menu_height))
             .p(px(4.0))
             .rounded(px(layout::RADIUS_MEDIUM))
             .bg(rgb(colors::SIDEBAR.to_rgb_u32()))
@@ -2122,56 +2695,401 @@ impl ClipboardWindow {
                 inset: false,
             }])
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children(actions.into_iter().enumerate().map(
-                |(index, (action, label, glyph, shortcut))| {
-                    let color = if action == ClipboardAction::Delete {
-                        colors::DANGER_TEXT
+            .children(entries.into_iter().enumerate().map(|(index, entry)| {
+                let (label, glyph, shortcut, color) =
+                    context_menu_entry_presentation(entry, pinned);
+                let focus_handle = &focus_handles[index.min(focus_handles.len() - 1)];
+                div()
+                    .id(("clipboard-menu-item", index))
+                    .h(px(36.0))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .px(px(layout::SPACE_SM))
+                    .gap(px(layout::SPACE_SM))
+                    .rounded(px(layout::RADIUS_SMALL))
+                    .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
+                    .line_height(px(typography::CLIPBOARD_ROW_META_LINE))
+                    .text_color(rgb(color.to_rgb_u32()))
+                    .border_1()
+                    .border_color(rgba(0xFFFFFF00))
+                    .hover(|style| style.bg(rgb(colors::SELECTED.to_rgb_u32())))
+                    .track_focus(focus_handle)
+                    .focus_visible(|style| style.border_color(rgb(colors::ACCENT.to_rgb_u32())))
+                    .cursor(gpui::CursorStyle::PointingHand)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.activate_menu_action(index, cx)),
+                    )
+                    .child(ui_kit::icon(glyph, 14.0, rgb(color.to_rgb_u32())))
+                    .child(div().flex_1().child(label))
+                    .child(
+                        div()
+                            .text_size(px(typography::CLIPBOARD_KEYCAP_SIZE))
+                            .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                            .child(shortcut),
+                    )
+            }))
+    }
+
+    fn render_source_menu(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let apps = self.list.source_apps();
+        let option_count = apps.len() + 1;
+        let highlighted = self
+            .source_menu
+            .unwrap_or(0)
+            .min(option_count.saturating_sub(1));
+        let menu_height = (option_count as f32 * SOURCE_MENU_ITEM_HEIGHT + CONTEXT_MENU_PADDING)
+            .min(SOURCE_MENU_MAX_HEIGHT);
+        let window_width = window.bounds().size.width.as_f32();
+        let window_height = window.bounds().size.height.as_f32();
+        let x = (window_width - SOURCE_MENU_WIDTH - 12.0).max(CONTEXT_MENU_MARGIN);
+        let preferred_y = CLIPBOARD_HEADER_HEIGHT
+            + CLIPBOARD_SEARCH_BLOCK_HEIGHT
+            + CLIPBOARD_FILTER_BLOCK_HEIGHT
+            + 2.0;
+        let y = preferred_y
+            .min((window_height - menu_height - CONTEXT_MENU_MARGIN).max(CONTEXT_MENU_MARGIN));
+        let options: Vec<Option<String>> = std::iter::once(None)
+            .chain(apps.into_iter().map(Some))
+            .collect();
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(SOURCE_MENU_WIDTH))
+            .h(px(menu_height))
+            .p(px(4.0))
+            .rounded(px(layout::RADIUS_MEDIUM))
+            .bg(rgb(colors::SIDEBAR.to_rgb_u32()))
+            .border_1()
+            .border_color(rgb(colors::HAIRLINE_STRONG.to_rgb_u32()))
+            .shadow(vec![gpui::BoxShadow {
+                color: rgba(0x00000066).into(),
+                offset: point(px(0.0), px(8.0)),
+                blur_radius: px(24.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("clipboard-source-menu-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .children(options.into_iter().enumerate().map(|(index, option)| {
+                        let selected = self.list.source_app_filter == option;
+                        let is_highlighted = index == highlighted;
+                        let label = option.clone().unwrap_or_else(|| "全部来源".to_owned());
+                        div()
+                            .id(("clipboard-source-option", index))
+                            .h(px(SOURCE_MENU_ITEM_HEIGHT))
+                            .w_full()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(layout::SPACE_SM))
+                            .px(px(layout::SPACE_SM))
+                            .rounded(px(layout::RADIUS_SMALL))
+                            .bg(rgb(if is_highlighted {
+                                colors::SELECTED
+                            } else {
+                                colors::SIDEBAR
+                            }
+                            .to_rgb_u32()))
+                            .hover(|style| style.bg(rgb(colors::HOVER.to_rgb_u32())))
+                            .cursor(gpui::CursorStyle::PointingHand)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.source_menu = None;
+                                this.list.set_source_app_filter(option.clone());
+                                this.list_scroll_pixels = 0.0;
+                                this.reset_hover_gate();
+                                window.focus(&this.source_focus, cx);
+                                this.refresh(cx);
+                            }))
+                            .child(
+                                div()
+                                    .w(px(14.0))
+                                    .flex()
+                                    .items_center()
+                                    .when(selected, |this| {
+                                        this.child(ui_kit::icon(
+                                            icons::CHECK,
+                                            12.0,
+                                            rgb(colors::ACCENT_TEXT.to_rgb_u32()),
+                                        ))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
+                                    .line_height(px(typography::CLIPBOARD_ROW_META_LINE))
+                                    .text_color(rgb(if selected {
+                                        colors::ACCENT_TEXT
+                                    } else {
+                                        colors::TEXT
+                                    }
+                                    .to_rgb_u32()))
+                                    .child(label),
+                            )
+                    })),
+            )
+    }
+
+    fn render_footer_menu(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entries = [HistoryTransfer::Export, HistoryTransfer::Import];
+        let highlighted = self
+            .footer_menu
+            .unwrap_or(0)
+            .min(entries.len().saturating_sub(1));
+        let menu_height = entries.len() as f32 * FOOTER_MENU_ITEM_HEIGHT + CONTEXT_MENU_PADDING;
+        let window_width = window.bounds().size.width.as_f32();
+        let window_height = window.bounds().size.height.as_f32();
+        let x = (window_width - FOOTER_MENU_WIDTH - 12.0).max(CONTEXT_MENU_MARGIN);
+        let y = (window_height - layout::CLIPBOARD_FOOTER_HEIGHT - menu_height - 4.0)
+            .max(CONTEXT_MENU_MARGIN);
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(FOOTER_MENU_WIDTH))
+            .h(px(menu_height))
+            .p(px(4.0))
+            .rounded(px(layout::RADIUS_MEDIUM))
+            .bg(rgb(colors::SIDEBAR.to_rgb_u32()))
+            .border_1()
+            .border_color(rgb(colors::HAIRLINE_STRONG.to_rgb_u32()))
+            .shadow(vec![gpui::BoxShadow {
+                color: rgba(0x00000066).into(),
+                offset: point(px(0.0), px(8.0)),
+                blur_radius: px(24.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(entries.into_iter().enumerate().map(|(index, kind)| {
+                let (label, glyph) = match kind {
+                    HistoryTransfer::Export => ("导出历史…", icons::SAVE),
+                    HistoryTransfer::Import => ("导入历史…", icons::FOLDER),
+                };
+                let is_highlighted = index == highlighted;
+                div()
+                    .id(("clipboard-footer-menu-item", index))
+                    .h(px(FOOTER_MENU_ITEM_HEIGHT))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(layout::SPACE_SM))
+                    .px(px(layout::SPACE_SM))
+                    .rounded(px(layout::RADIUS_SMALL))
+                    .bg(rgb(if is_highlighted {
+                        colors::SELECTED
                     } else {
-                        colors::TEXT
-                    };
-                    div()
-                        .id(label)
-                        .h(px(36.0))
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .px(px(layout::SPACE_SM))
-                        .gap(px(layout::SPACE_SM))
-                        .rounded(px(layout::RADIUS_SMALL))
-                        .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
-                        .line_height(px(typography::CLIPBOARD_ROW_META_LINE))
-                        .text_color(rgb(color.to_rgb_u32()))
-                        .border_1()
-                        .border_color(rgba(0xFFFFFF00))
-                        .hover(|style| style.bg(rgb(colors::SELECTED.to_rgb_u32())))
-                        .track_focus(&focus_handles[index])
-                        .focus_visible(|style| style.border_color(rgb(colors::ACCENT.to_rgb_u32())))
-                        .cursor(gpui::CursorStyle::PointingHand)
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.activate_menu_action(index, cx)),
-                        )
-                        .child(ui_kit::icon(glyph, 14.0, rgb(color.to_rgb_u32())))
-                        .child(div().flex_1().child(label))
-                        .child(
-                            div()
-                                .text_size(px(typography::CLIPBOARD_KEYCAP_SIZE))
-                                .text_color(rgb(colors::MUTED.to_rgb_u32()))
-                                .child(shortcut),
-                        )
-                },
-            ))
+                        colors::SIDEBAR
+                    }
+                    .to_rgb_u32()))
+                    .hover(|style| style.bg(rgb(colors::HOVER.to_rgb_u32())))
+                    .cursor(gpui::CursorStyle::PointingHand)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.footer_menu = None;
+                        window.focus(&this.footer_focus, cx);
+                        this.start_history_transfer(kind, cx);
+                    }))
+                    .child(ui_kit::icon(glyph, 14.0, rgb(colors::TEXT.to_rgb_u32())))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
+                            .line_height(px(typography::CLIPBOARD_ROW_META_LINE))
+                            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                            .child(label),
+                    )
+            }))
     }
 }
 
 struct ClipboardPreview {
     item: ClipboardItem,
     text: Option<String>,
+    ocr: OcrUiState,
+    ocr_copied: bool,
     show_generation: u64,
     visible: bool,
 }
 
+impl ClipboardPreview {
+    fn begin_ocr(&mut self, cx: &mut Context<Self>) {
+        let item_id = self.item.id;
+        if self.item.kind != ClipboardKind::Image || !self.ocr.begin(item_id) {
+            return;
+        }
+        self.ocr_copied = false;
+        cx.notify();
+        if let Some(main) = window_handle() {
+            let _ = main.update(cx, |view, _, cx| view.start_ocr(item_id, cx));
+        }
+    }
+
+    fn render_ocr_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let button_style = |element: gpui::Stateful<gpui::Div>| {
+            element
+                .h(px(28.0))
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                .bg(rgb(colors::FIELD.to_rgb_u32()))
+                .hover(|style| style.bg(rgb(colors::FIELD_HOVER.to_rgb_u32())))
+                .cursor(gpui::CursorStyle::PointingHand)
+                .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
+                .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
+                .text_color(rgb(colors::TEXT.to_rgb_u32()))
+        };
+        match &self.ocr.status {
+            OcrStatus::Idle => button_style(
+                div()
+                    .id("clipboard-preview-ocr-start")
+                    .on_click(cx.listener(|this, _, _, cx| this.begin_ocr(cx))),
+            )
+            .child(ui_kit::icon(
+                icons::TEXT,
+                12.0,
+                rgb(colors::ACCENT_TEXT.to_rgb_u32()),
+            ))
+            .child("识别图片文字")
+            .into_any_element(),
+            OcrStatus::Loading => div()
+                .h(px(28.0))
+                .flex()
+                .items_center()
+                .gap(px(layout::SPACE_SM))
+                .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
+                .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
+                .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                .child(ui_kit::spinner(16.0))
+                .child("正在识别图片文字…")
+                .into_any_element(),
+            OcrStatus::Error(message) => div()
+                .flex()
+                .flex_col()
+                .gap(px(layout::SPACE_XS))
+                .child(
+                    div()
+                        .max_h(px(38.0))
+                        .overflow_hidden()
+                        .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
+                        .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
+                        .text_color(rgb(colors::DANGER_TEXT.to_rgb_u32()))
+                        .child(message.clone()),
+                )
+                .child(
+                    button_style(
+                        div()
+                            .id("clipboard-preview-ocr-retry")
+                            .on_click(cx.listener(|this, _, _, cx| this.begin_ocr(cx))),
+                    )
+                    .child(ui_kit::icon(
+                        icons::REFRESH,
+                        12.0,
+                        rgb(colors::TEXT.to_rgb_u32()),
+                    ))
+                    .child("重试"),
+                )
+                .into_any_element(),
+            OcrStatus::Success(text) => {
+                let copy_text = text.clone();
+                let text_for_view = text.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(layout::SPACE_XS))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(layout::SPACE_SM))
+                            .child(
+                                div()
+                                    .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
+                                    .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
+                                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                                    .child("识别文字"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .when(self.ocr_copied, |this| {
+                                        this.child(
+                                            div()
+                                                .text_size(px(
+                                                    typography::CLIPBOARD_PREVIEW_CAPTION_SIZE,
+                                                ))
+                                                .line_height(px(
+                                                    typography::CLIPBOARD_PREVIEW_CAPTION_LINE,
+                                                ))
+                                                .text_color(rgb(colors::ACCENT_TEXT.to_rgb_u32()))
+                                                .child("已复制"),
+                                        )
+                                    })
+                                    .child(
+                                        button_style(
+                                            div().id("clipboard-preview-ocr-copy").on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        GpuiClipboardItem::new_string(
+                                                            copy_text.clone(),
+                                                        ),
+                                                    );
+                                                    this.ocr_copied = true;
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                        )
+                                        .child(ui_kit::icon(
+                                            icons::COPY,
+                                            12.0,
+                                            rgb(colors::TEXT.to_rgb_u32()),
+                                        ))
+                                        .child("复制文字"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("clipboard-preview-ocr-scroll")
+                            .w_full()
+                            .h(px(96.0))
+                            .overflow_y_scroll()
+                            .p(px(6.0))
+                            .rounded(px(7.0))
+                            .border_1()
+                            .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                            .bg(rgb(colors::CARD.to_rgb_u32()))
+                            .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
+                            .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
+                            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                            .child(text_for_view),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+}
+
 impl Render for ClipboardPreview {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = row_title(&self.item);
         let meta = row_meta(&self.item, now_ms());
         let body = preview_body(&self.item, self.text.as_deref());
@@ -2310,6 +3228,12 @@ impl Render for ClipboardPreview {
                                     &item.image_file
                                 }
                             )),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w_full()
+                            .child(self.render_ocr_panel(cx)),
                     )
                     .into_any_element()
             } else {
@@ -2855,6 +3779,8 @@ fn show_clipboard_window(bridge: Bridge, cx: &mut AsyncApp) {
                 view.paste_grace_until = None;
                 view.reset_hover_gate();
                 view.context_menu = None;
+                view.source_menu = None;
+                view.footer_menu = None;
                 window_shell::show_window(window);
                 window.focus(&view.focus_handle, cx);
                 cx.notify();
@@ -2963,6 +3889,8 @@ fn hide_clipboard_window(bridge: &Bridge, cx: &mut AsyncApp) {
                 view.visible = false;
                 view.show_generation = view.show_generation.wrapping_add(1);
                 view.context_menu = None;
+                view.source_menu = None;
+                view.footer_menu = None;
                 view.reset_hover_gate();
                 cx.notify();
             })
@@ -3018,6 +3946,7 @@ fn watch_focus(
 fn update_preview_window(
     item: ClipboardItem,
     text: Option<String>,
+    ocr: OcrUiState,
     placement: Option<crate::clipboard_model::PreviewPlacement>,
     scale: f64,
     cx: &mut AsyncApp,
@@ -3028,7 +3957,7 @@ fn update_preview_window(
     // duplicate preview window. Defer the preview work to the foreground
     // executor so it runs after the current effect cycle.
     cx.spawn(async move |cx| {
-        update_preview_window_now(item, text, placement, scale, cx);
+        update_preview_window_now(item, text, ocr, placement, scale, cx);
     })
     .detach();
 }
@@ -3036,6 +3965,7 @@ fn update_preview_window(
 fn update_preview_window_now(
     item: ClipboardItem,
     text: Option<String>,
+    ocr: OcrUiState,
     placement: Option<crate::clipboard_model::PreviewPlacement>,
     scale: f64,
     cx: &mut AsyncApp,
@@ -3046,7 +3976,7 @@ fn update_preview_window_now(
         // hidden as soon as it finishes.
         if CREATING_PREVIEW.get() {
             PENDING_PREVIEW.with(|slot| {
-                *slot.borrow_mut() = Some((item, text, None, scale));
+                *slot.borrow_mut() = Some((item, text, ocr, None, scale));
             });
         }
         hide_preview_window(cx);
@@ -3057,6 +3987,10 @@ fn update_preview_window_now(
             .update(cx, |preview, window, cx| {
                 preview.item = item.clone();
                 preview.text = text.clone();
+                if preview.ocr != ocr {
+                    preview.ocr = ocr.clone();
+                    preview.ocr_copied = false;
+                }
                 if !preview.visible {
                     preview.show_generation = preview.show_generation.wrapping_add(1);
                 }
@@ -3073,7 +4007,7 @@ fn update_preview_window_now(
     }
     if CREATING_PREVIEW.replace(true) {
         PENDING_PREVIEW.with(|slot| {
-            *slot.borrow_mut() = Some((item, text, Some(placement), scale));
+            *slot.borrow_mut() = Some((item, text, ocr, Some(placement), scale));
         });
         return;
     }
@@ -3095,6 +4029,8 @@ fn update_preview_window_now(
                 cx.new(|_| ClipboardPreview {
                     item,
                     text,
+                    ocr,
+                    ocr_copied: false,
                     show_generation: 0,
                     visible: false,
                 })
@@ -3104,10 +4040,10 @@ fn update_preview_window_now(
             Ok(handle) => {
                 PREVIEW.with(|slot| *slot.borrow_mut() = Some(handle));
                 CREATING_PREVIEW.set(false);
-                if let Some((item, text, placement, scale)) =
+                if let Some((item, text, ocr, placement, scale)) =
                     PENDING_PREVIEW.with(|slot| slot.borrow_mut().take())
                 {
-                    update_preview_window_now(item, text, placement, scale, cx);
+                    update_preview_window_now(item, text, ocr, placement, scale, cx);
                 } else {
                     if handle
                         .update(cx, |preview, window, cx| {
@@ -3133,7 +4069,13 @@ fn hide_preview_window(cx: &mut AsyncApp) {
         // Cancel a not-yet-created preview as well; otherwise its original
         // request could show the window after the list was hidden or cleared.
         PENDING_PREVIEW.with(|slot| {
-            *slot.borrow_mut() = Some((ClipboardItem::default(), None, None, 1.0));
+            *slot.borrow_mut() = Some((
+                ClipboardItem::default(),
+                None,
+                OcrUiState::default(),
+                None,
+                1.0,
+            ));
         });
     }
     // See `update_preview_window`: never re-enter the App borrow from inside
@@ -3315,6 +4257,7 @@ impl ClipboardFilter {
             Self::Image => "image",
             Self::Files => "files",
             Self::Color => "color",
+            Self::Pinned => "pinned",
         }
     }
 }
@@ -3381,18 +4324,191 @@ fn visible_row_range(rows: &[ListRowGeometry], scroll: f32, viewport: f32) -> Ra
     start.min(rows.len())..end.max(start.min(rows.len()) + usize::from(start < rows.len()))
 }
 
+#[cfg(test)]
 fn context_menu_position(
     pointer: Point<Pixels>,
     window_width: f32,
     window_height: f32,
 ) -> (f32, f32) {
+    context_menu_position_for(pointer, window_width, window_height, CONTEXT_MENU_HEIGHT)
+}
+
+fn context_menu_position_for(
+    pointer: Point<Pixels>,
+    window_width: f32,
+    window_height: f32,
+    menu_height: f32,
+) -> (f32, f32) {
     let max_x = (window_width - CONTEXT_MENU_WIDTH - CONTEXT_MENU_MARGIN).max(CONTEXT_MENU_MARGIN);
-    let max_y =
-        (window_height - CONTEXT_MENU_HEIGHT - CONTEXT_MENU_MARGIN).max(CONTEXT_MENU_MARGIN);
+    let max_y = (window_height - menu_height - CONTEXT_MENU_MARGIN).max(CONTEXT_MENU_MARGIN);
     (
         (pointer.x.as_f32() - layout::SPACE_SM).clamp(CONTEXT_MENU_MARGIN, max_x),
         (pointer.y.as_f32() - layout::SPACE_SM).clamp(CONTEXT_MENU_MARGIN, max_y),
     )
+}
+
+fn context_menu_entry_presentation(
+    entry: ContextMenuEntry,
+    pinned: bool,
+) -> (&'static str, &'static str, &'static str, ColorToken) {
+    match entry {
+        ContextMenuEntry::Action(ClipboardAction::Paste) => {
+            ("粘贴", icons::CLIPBOARD, "Enter", colors::TEXT)
+        }
+        ContextMenuEntry::Action(ClipboardAction::PastePlainText) => {
+            ("纯文本粘贴", icons::TEXT, "⇧↵", colors::TEXT)
+        }
+        ContextMenuEntry::Action(ClipboardAction::Copy) => {
+            ("复制", icons::COPY, "Ctrl+C", colors::TEXT)
+        }
+        ContextMenuEntry::Action(ClipboardAction::TogglePin) => (
+            if pinned { "取消钉住" } else { "钉住" },
+            icons::PIN,
+            "Ctrl+P",
+            colors::TEXT,
+        ),
+        ContextMenuEntry::Action(ClipboardAction::OpenLocation) => {
+            ("打开所在位置", icons::OPEN_LOCATION, "", colors::TEXT)
+        }
+        ContextMenuEntry::Action(ClipboardAction::Delete) => {
+            ("删除", icons::DELETE, "Del", colors::DANGER_TEXT)
+        }
+        ContextMenuEntry::Action(ClipboardAction::Close) => {
+            ("关闭", icons::CLOSE, "Esc", colors::TEXT)
+        }
+        ContextMenuEntry::Ocr => ("识别图片文字", icons::TEXT, "", colors::TEXT),
+        ContextMenuEntry::ExportHistory => ("导出历史…", icons::SAVE, "", colors::TEXT),
+        ContextMenuEntry::ImportHistory => ("导入历史…", icons::FOLDER, "", colors::TEXT),
+    }
+}
+
+fn body_string(body: &Value, key: &str) -> Option<String> {
+    body.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn body_bool(body: &Value, key: &str) -> Option<bool> {
+    body.get(key).and_then(Value::as_bool)
+}
+
+fn body_u64(body: &Value, key: &str) -> Option<u64> {
+    body.get(key).and_then(Value::as_u64)
+}
+
+fn ocr_status_from_response(response: Option<&HostResponse>) -> OcrStatus {
+    let Some(response) = response else {
+        return OcrStatus::Error("识别失败：宿主无响应".to_owned());
+    };
+    let error = body_string(&response.body, "error");
+    if response.status != 0 {
+        return OcrStatus::Error(match error {
+            Some(error) => format!("识别失败：{error}"),
+            None => format!("识别失败（宿主错误 {}）", response.status),
+        });
+    }
+    if body_bool(&response.body, "success") != Some(true) {
+        return OcrStatus::Error(
+            error.unwrap_or_else(|| "无法识别图片文字，请确认已安装 Windows OCR 语言包".to_owned()),
+        );
+    }
+    let text = response
+        .body
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if text.trim().is_empty() {
+        return OcrStatus::Error("未识别到图片中的文字".to_owned());
+    }
+    OcrStatus::Success(text)
+}
+
+fn ocr_status_message(status: &OcrStatus) -> String {
+    match status {
+        OcrStatus::Idle => String::new(),
+        OcrStatus::Loading => "正在识别图片文字…".to_owned(),
+        OcrStatus::Success(text) => format!("已识别图片文字，共 {} 字", text.chars().count()),
+        OcrStatus::Error(message) => message.clone(),
+    }
+}
+
+fn history_transfer_outcome(
+    kind: HistoryTransfer,
+    response: Option<&HostResponse>,
+) -> HistoryOutcome {
+    let verb = kind.verb();
+    let Some(response) = response else {
+        return HistoryOutcome {
+            message: format!("{verb}失败：宿主无响应"),
+            is_error: true,
+            refresh: false,
+        };
+    };
+    let body = &response.body;
+    let error = body_string(body, "error");
+    if response.status == 0 && body_bool(body, "cancelled") == Some(true) {
+        return HistoryOutcome {
+            message: format!("已取消{verb}"),
+            is_error: false,
+            refresh: false,
+        };
+    }
+    if response.status != 0 {
+        return HistoryOutcome {
+            message: match error {
+                Some(error) => format!("{verb}失败：{error}"),
+                None => format!("{verb}失败（宿主错误 {}）", response.status),
+            },
+            is_error: true,
+            refresh: false,
+        };
+    }
+    if body_bool(body, "success") != Some(true) {
+        return HistoryOutcome {
+            message: match error {
+                Some(error) => format!("{verb}失败：{error}"),
+                None => format!("{verb}历史失败"),
+            },
+            is_error: true,
+            refresh: false,
+        };
+    }
+    let path = body_string(body, "path");
+    match kind {
+        HistoryTransfer::Export => {
+            let message = match (body_u64(body, "count"), path) {
+                (Some(count), Some(path)) => format!("已导出 {count} 条到 {path}"),
+                (Some(count), None) => format!("已导出 {count} 条"),
+                (None, Some(path)) => format!("已导出剪贴板历史到 {path}"),
+                (None, None) => "已导出剪贴板历史".to_owned(),
+            };
+            HistoryOutcome {
+                message,
+                is_error: false,
+                refresh: false,
+            }
+        }
+        HistoryTransfer::Import => {
+            let mut message = match (body_u64(body, "imported"), body_u64(body, "skipped")) {
+                (Some(imported), Some(skipped)) if skipped > 0 => {
+                    format!("已导入 {imported} 条，跳过 {skipped} 条")
+                }
+                (Some(imported), _) => format!("已导入 {imported} 条"),
+                (None, _) => "已导入剪贴板历史".to_owned(),
+            };
+            if let Some(path) = path {
+                message.push_str(&format!("（{path}）"));
+            }
+            HistoryOutcome {
+                message,
+                is_error: false,
+                refresh: true,
+            }
+        }
+    }
 }
 
 fn render_item_tile(item: &ClipboardItem) -> AnyElement {
@@ -4314,5 +5430,205 @@ mod tests {
         assert_eq!(search_next_char_boundary("a😀b", 1), 5);
         assert_eq!(search_previous_char_boundary("a😀b", 5), 1);
         assert_eq!(search_previous_char_boundary("a😀b", 2), 0);
+    }
+
+    #[test]
+    fn quick_paste_shortcuts_map_badges_and_alt_digits() {
+        assert_eq!(quick_paste_badge(0), Some(1));
+        assert_eq!(quick_paste_badge(8), Some(9));
+        assert_eq!(quick_paste_badge(9), None);
+        assert_eq!(quick_paste_digit("1", true), Some(1));
+        assert_eq!(quick_paste_digit("9", true), Some(9));
+        assert_eq!(quick_paste_digit("3", false), None);
+        assert_eq!(quick_paste_digit("0", true), None);
+        assert_eq!(quick_paste_digit("enter", true), None);
+    }
+
+    #[test]
+    fn pinned_filter_uses_host_kind_and_client_fallback() {
+        assert_eq!(ClipboardFilter::Pinned.host_name(), "pinned");
+        let plain = ClipboardItem::default();
+        assert!(!ClipboardFilter::Pinned.matches_item(&plain));
+        let pinned = ClipboardItem {
+            kind: ClipboardKind::Image,
+            pinned: true,
+            ..Default::default()
+        };
+        assert!(ClipboardFilter::Pinned.matches_item(&pinned));
+        assert!(!ClipboardFilter::Text.matches_item(&pinned));
+    }
+
+    #[test]
+    fn context_menu_entries_offer_ocr_for_images_and_history_for_all() {
+        let text = context_menu_entries(ClipboardKind::Text);
+        assert!(!text.contains(&ContextMenuEntry::Ocr));
+        assert!(text.contains(&ContextMenuEntry::ExportHistory));
+        assert!(text.contains(&ContextMenuEntry::ImportHistory));
+        assert_eq!(text.len(), 8);
+
+        let image = context_menu_entries(ClipboardKind::Image);
+        assert!(image.contains(&ContextMenuEntry::Ocr));
+        assert_eq!(image.len(), 9);
+
+        let (label, _, _, color) = context_menu_entry_presentation(ContextMenuEntry::Ocr, false);
+        assert_eq!(label, "识别图片文字");
+        assert_eq!(color, colors::TEXT);
+        let (label, _, _, color) = context_menu_entry_presentation(
+            ContextMenuEntry::Action(ClipboardAction::Delete),
+            false,
+        );
+        assert_eq!(label, "删除");
+        assert_eq!(color, colors::DANGER_TEXT);
+
+        assert_eq!(
+            context_menu_position_for(point(px(500.0), px(500.0)), 440.0, 560.0, 332.0),
+            (196.0, 220.0)
+        );
+    }
+
+    #[test]
+    fn ocr_state_blocks_duplicate_requests_and_ignores_stale_responses() {
+        let mut state = OcrUiState::default();
+        assert!(state.begin(7));
+        assert_eq!(state.status, OcrStatus::Loading);
+        assert!(!state.begin(7));
+        assert!(!state.finish(8, OcrStatus::Success("wrong".into())));
+        assert!(state.finish(7, OcrStatus::Success("hello".into())));
+        assert_eq!(state.for_item(7).status, OcrStatus::Success("hello".into()));
+        assert_eq!(state.for_item(9), OcrUiState::default());
+        assert!(state.begin(7));
+        assert!(state.finish(7, OcrStatus::Error("无语言包".into())));
+        assert!(state.begin(7));
+        assert!(state.begin(9));
+        assert!(!state.finish(7, OcrStatus::Success("stale".into())));
+        assert_eq!(state.status, OcrStatus::Loading);
+
+        assert_eq!(
+            ocr_status_message(&OcrStatus::Success("你好".into())),
+            "已识别图片文字，共 2 字"
+        );
+        assert_eq!(
+            ocr_status_message(&OcrStatus::Error("无语言包".into())),
+            "无语言包"
+        );
+    }
+
+    #[test]
+    fn ocr_response_parses_status_success_and_errors() {
+        let response = |status, body| HostResponse {
+            request_id: 1,
+            status,
+            body,
+        };
+        assert_eq!(
+            ocr_status_from_response(Some(&response(
+                0,
+                json!({ "success": true, "text": "abc\nDEF" })
+            ))),
+            OcrStatus::Success("abc\nDEF".into())
+        );
+        assert_eq!(
+            ocr_status_from_response(Some(&response(
+                0,
+                json!({ "success": false, "error": "未安装 OCR 语言包" })
+            ))),
+            OcrStatus::Error("未安装 OCR 语言包".into())
+        );
+        assert_eq!(
+            ocr_status_from_response(Some(&response(0, json!({ "success": false })))),
+            OcrStatus::Error("无法识别图片文字，请确认已安装 Windows OCR 语言包".into())
+        );
+        assert_eq!(
+            ocr_status_from_response(Some(&response(0, json!({ "success": true, "text": "  " })))),
+            OcrStatus::Error("未识别到图片中的文字".into())
+        );
+        assert_eq!(
+            ocr_status_from_response(Some(&response(2, json!({ "success": false })))),
+            OcrStatus::Error("识别失败（宿主错误 2）".into())
+        );
+        assert_eq!(
+            ocr_status_from_response(Some(&response(
+                3,
+                json!({ "success": false, "error": "图片已删除" })
+            ))),
+            OcrStatus::Error("识别失败：图片已删除".into())
+        );
+        assert_eq!(
+            ocr_status_from_response(None),
+            OcrStatus::Error("识别失败：宿主无响应".into())
+        );
+    }
+
+    #[test]
+    fn history_transfer_outcomes_cover_success_cancel_and_failure() {
+        let response = |status, body| HostResponse {
+            request_id: 1,
+            status,
+            body,
+        };
+        let outcome = history_transfer_outcome(
+            HistoryTransfer::Export,
+            Some(&response(
+                0,
+                json!({ "success": true, "path": "D:\\out.json", "count": 3 }),
+            )),
+        );
+        assert_eq!(outcome.message, "已导出 3 条到 D:\\out.json");
+        assert!(!outcome.is_error);
+        assert!(!outcome.refresh);
+
+        let cancelled = history_transfer_outcome(
+            HistoryTransfer::Export,
+            Some(&response(0, json!({ "success": false, "cancelled": true }))),
+        );
+        assert_eq!(cancelled.message, "已取消导出");
+        assert!(!cancelled.is_error);
+        assert!(!cancelled.refresh);
+
+        let imported = history_transfer_outcome(
+            HistoryTransfer::Import,
+            Some(&response(
+                0,
+                json!({
+                    "success": true,
+                    "imported": 5,
+                    "skipped": 2,
+                    "path": "D:\\in.json"
+                }),
+            )),
+        );
+        assert_eq!(imported.message, "已导入 5 条，跳过 2 条（D:\\in.json）");
+        assert!(!imported.is_error);
+        assert!(imported.refresh);
+
+        let import_cancelled = history_transfer_outcome(
+            HistoryTransfer::Import,
+            Some(&response(0, json!({ "success": true, "cancelled": true }))),
+        );
+        assert_eq!(import_cancelled.message, "已取消导入");
+        assert!(!import_cancelled.is_error);
+        assert!(!import_cancelled.refresh);
+
+        let failed = history_transfer_outcome(
+            HistoryTransfer::Import,
+            Some(&response(
+                0,
+                json!({ "success": false, "error": "文件格式无效" }),
+            )),
+        );
+        assert_eq!(failed.message, "导入失败：文件格式无效");
+        assert!(failed.is_error);
+        assert!(!failed.refresh);
+
+        let host_error = history_transfer_outcome(
+            HistoryTransfer::Export,
+            Some(&response(4, json!({ "success": false }))),
+        );
+        assert_eq!(host_error.message, "导出失败（宿主错误 4）");
+        assert!(host_error.is_error);
+
+        let no_response = history_transfer_outcome(HistoryTransfer::Export, None);
+        assert_eq!(no_response.message, "导出失败：宿主无响应");
+        assert!(no_response.is_error);
     }
 }
