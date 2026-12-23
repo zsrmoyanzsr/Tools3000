@@ -7,8 +7,8 @@
 
 - 日常界面最终全部使用 Rust + GPUI（`gpui 0.3.0` / `gpui_platform 0.3.0`，本仓库自己的实现，不搬上游 v1.7 的 GPUI 树）。
 - 产品路径不恢复 WebView2、React `ui/`、`WebView2Loader`。
-- GPUI 尚未能开出冒烟窗并接入宿主前，继续保留当前已部署的 Win32 原生启动器 / 440 宽剪贴板 / 设置窗；不要先拆还能用的入口。
-- 当前正在运行的 `D:\project\grok\tools3000\deploy_dist\Tools3000.exe --silent`（PID 25528）不要为了看界面或核对而关闭；只有重新链接/部署时才停。
+- 历史上在 GPUI 接上前保留 Win32；2026-12-23 GPUI v2 已部署，Win32 回退路径仍不要未经单独验证拆除。
+- 当前生产 `D:\project\grok\tools3000\deploy_dist\Tools3000.exe --silent` 是 PID **26952**（GPUI v2）；不要为了看界面或核对而关闭，只有获授权的重新部署/回退才停。
 
 ## 2. 保留并迁移到 GPUI 的日常界面
 
@@ -60,7 +60,7 @@
 
 ## 4. 硬约束（继续有效）
 
-- 不把 WebView2 / React `ui/` / `WebView2Loader` 加回来；不整包合并上游 `v1.6.28`–`v1.7.1`。
+- 不把 WebView2 / React `ui/` / `WebView2Loader` 加回来；不整包合并上游 `v1.6.28`–`v1.7.13`。
 - 不安装、配置、建议代理/VPN/科学上网；不改系统/Git/npm/pip 代理环境变量；GPUI crate 走项目内 rsproxy 配置。
 - 用户未明确要求不 `git commit`；不改 git config；不 force push。
 - 产物放在 `D:\project\grok\tools3000` 内；部署目标是 `deploy_dist`。

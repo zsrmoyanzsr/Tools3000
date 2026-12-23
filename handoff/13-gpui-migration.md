@@ -1,8 +1,8 @@
 # Rust + GPUI 迁移
 
-> 状态更新（2026-12-22，PR #46 后）：PR #1–#46 中除 #22 外均已合入 `integration/gpui`，当前远端基线为 `a16463fbfa23c09836f61665ecfe68c95f8bb4b8`。当前仅 #22 文档自身 OPEN；生产 PID 25528 仍是 Win32 部署实例。范围与分工见 [14-gpui-scope.md](14-gpui-scope.md)，完整快照见 [21-gpui-status-sync.md](21-gpui-status-sync.md)，PR 流程见 [PR_WORKFLOW.md](PR_WORKFLOW.md)。
+> 状态更新（2026-12-23，PR #65 后）：PR #59–#65 已全部合入 `integration/gpui`，GitHub 集成头为 `7186f15c2f2c35c77a150494502e07a0ae90b6b9`；本地构建基线 `feat/gpui-v2-final` 为 `90ee82ced2acd5a4f8a2edc47576c7cc3fe6c3fc`（tree `2d9555ab86934462241a3a1fca93fd9f936c52ba`，与集成头一致）。GPUI v2 已部署到生产 PID **26952**。完整批次记录见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)，状态快照见 [21-gpui-status-sync.md](21-gpui-status-sync.md)，PR 流程见 [PR_WORKFLOW.md](PR_WORKFLOW.md)。
 
-写于 2026-12-21 21:40（UTC+8），2026-12-22 更新到 PR #46 之后。生产日常进程还没有切到 GPUI。
+写于 2026-12-21 21:40（UTC+8），2026-12-23 更新到 PR #65 与生产部署之后。生产日常进程已经切到 GPUI v2；真实窗口交互与多环境验收仍有 NOT RUN 项。
 
 ## 用户最新要求
 
@@ -16,7 +16,7 @@
 
 之后用户明确要求正常开发流程：多开子任务、分支、提交、提 PR、审查、合并，持续“gogogo”推进。不要把 WebView 加回来，也不要整包合并上游 v1.7 的界面树。本仓库走 crates.io 上的 `gpui 0.3.0` / `gpui_platform 0.3.0`，做成 Tools3000 自己的日常窗。
 
-旧交接写过“不要整包合并 GPUI”。那条针对的是上游另一套界面引擎，避免盖掉当时还能用的原生启动器和窄剪贴板。用户现在明确要求日常界面改成 Rust + GPUI。切换完成前，现有 Win32 窗继续承担 Alt+Space / Win+V / 设置。
+旧交接写过“不要整包合并 GPUI”。那条针对的是上游另一套界面引擎，避免盖掉当时还能用的原生启动器和窄剪贴板。用户现在明确要求日常界面改成 Rust + GPUI；2026-12-23 已完成 v2 生产切换，Win32 仅保留为回退路径。
 
 切换时仍要守住这些产品约束：
 
@@ -24,23 +24,24 @@
 - 文件搜索继续交给 Everything。
 - 开机和 `--silent` 不弹设置。
 - 手势/热角、Keycast、QuickLook、Text Expander、Keyboard Remapper、WindowKit、File Locksmith、Picasa、Remote、Feedback、在线更新等舍去功能不暴露、不加载。
-- 字体继续清楚。现在 Win32 窗走 HarmonyOS Sans SC + DirectWrite 灰阶。GPUI 窗接上后也不要退回发糊的默认字。
+- 字体继续清楚。Win32 回退窗走 HarmonyOS Sans SC + DirectWrite 灰阶；GPUI 窗保持清楚字体链，不要退回发糊的默认字。
 - 界面保持现在的深灰玻璃，不要压回近黑。
 
 ## 现在实际跑着什么
 
 | 项 | 值 |
 | --- | --- |
-| 日常进程 | PID **25528**，`deploy_dist\Tools3000.exe --silent`，2026-12-21 20:22:46 起 |
-| 日常界面 | 原生 Win32：`NativeCommandWindow` / `ClipboardWindow` / `SettingsWindow` / 托盘原生菜单 |
-| GPUI 是否进生产进程 | 没有。当前 `deploy_dist\Tools3000.exe` 是旧 Win32 部署；集成代码已接入宿主适配，但生产部署未切换 |
-| GPUI 冒烟窗口 | 已编出并实际打开。`src\ui_gpui\target\release\tools3000_gpui_smoke.exe` 存在；标题/正文 `Tools3000 GPUI`、客户区 440×240、深灰背景，证据见 [19-gpui-build-result.md](19-gpui-build-result.md) |
+| 日常进程 | PID **26952**，`deploy_dist\Tools3000.exe --silent`，2026-12-23 21:51:07 经计划任务启动 |
+| 日常界面 | GPUI v2：640 dip 启动器、440×560 剪贴板与外侧预览、7 页设置；Win32 保留回退 |
+| GPUI 是否进生产进程 | 是。日志 `mode=auto, generation=1`、`GPUI ready: capabilities=0x7`；`Alt+Space` / `Win+V` 注册成功 |
+| 部署内容 | `deploy_dist` 52 文件；3 个插件（Capture / Search / DialogEnhancer）；无 Keycast / WindowKit 残留 |
+| 回退备份 | `D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\v2-20261223-215037\deploy_dist` |
 
-本次文档同步没有运行 cargo / rustc / cmake，也没有停止 PID 25528。不要为了看 GPUI 去停 PID 25528，除非已经准备好替换并重新链接。
+本次文档同步没有运行 cargo / rustc / cmake，也没有停止 PID 26952。不要为了看 GPUI 去停 PID 26952；动态验收使用 `TOOLS3000_DATA_ROOT` 隔离 staging。
 
-2026-12-22 当前状态：三窗 capability 已汇总为 `0b111`，#23 宿主适配已接入 `main.cpp`，#19/#28 CMake target 与链接 CI 已合入，#32/#33/#39/#41 已提供隔离宿主验收。#44 修复了无窗口 runtime 的 shutdown 唤醒，stop 0 ms。#45 已修复 strict GPUI 启动期 `--show-search` 竞态：ready 前排队、`onReady` 后显示；本地隔离验收 strict show-search 与 silent 均 `EXIT=0`。
+2026-12-23 当前状态：三窗 capability `0b111` 已部署；#59–#65 完成剪贴板/启动器 v2、宿主方法与延迟应答、7 页设置、主题/密度系统、Spotlight 路由、共享应用索引/非阻塞卸载/异步截图复制、多窗外观与密度刷新。详见下文 v2 小节与 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)。
 
-## 当前进展（截至 2026-12-22）
+## 历史基线进展（PR #1–#46，截至 2026-12-22）
 
 PR #1–#46 中除 #22 外均已合入 `integration/gpui`，可按范围归纳为：
 
@@ -68,20 +69,35 @@ PR #1–#46 中除 #22 外均已合入 `integration/gpui`，可按范围归纳�
 | Strict 启动竞态 | #45 | `--show-search` 在 runtime ready 前排队，`onReady` 后显示可见启动器；strict show-search/silent 隔离验收均 `EXIT=0` |
 | 启动器图标 | #46 | 优先加载本地图片 `icon_path`；EXE/LNK/无效路径仍回退字形占位；123 lib 测试通过，真实渲染待验收 |
 
-当前 OPEN 的 PR 只有 #22：
-
-| PR | 分支 | 范围 | 当前边界 |
-| --- | --- | --- | --- |
-| #22 | `docs/gpui-status-sync` | 状态与 PR 流程文档 | OPEN / 文档自身 / 未合并 |
-
-#46 已合入；当前仅 #22 文档自身 OPEN。已合并 PR 的脚本/构建通过也不替代真实可见窗口、IME、多 DPI、粘贴/托盘/热键和生产部署验收。
+历史文档 PR #22 的远端状态本次未重新核对；它不属于 v2 功能批次。
 
 当前代码的能力边界：
 
 - `tools3000_ui_gpui` 已真实实现 C ABI 与 runtime，不再是空壳。
 - runtime 启动时不创建日常窗口；启动器、剪贴板、设置模块的 `CAPABILITY` 分别为 bit 0/bit 1/bit 2，汇总为 `0b111`。
-- shared shell、主题、模型和三窗实体均已进入仓库；宿主适配已接入，生产部署未切换，真实动态验收仍未完成。
-- 当前 `deploy_dist\Tools3000.exe` 仍未链接 GPUI，生产热键/托盘仍走 Win32。
+- shared shell、主题、模型和三窗实体均已进入仓库；宿主适配已接入并完成 v2 生产部署。
+- 真实生产逐项交互、IME、多 DPI、Everything 路由、OCR、原生对话框等仍未完成，见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md) 第 5 节 NOT RUN。
+
+## GPUI v2 批次（2026-12-23，已合并并部署）
+
+| PR | 已合入能力 |
+| --- | --- |
+| #59 | 剪贴板 v2：`Alt+1..9` 快捷粘贴、收藏（host `pinned` + 客户端兜底）与 `sourceApp` 筛选、图片 OCR、历史导出/导入 |
+| #60 | 启动器 v2：分类 chips、固定置顶、上下文菜单、内联计算/单位换算、`?query` 网页搜索、详情条；640 dip/8 行/滚动保持 |
+| #61 | 宿主与后端 v2：`settings.get` 全量扩展、`hotkey.*` / `plugins.*` / `dialog.updateConfig` / `appearance.update` / `app.*` / `config.*` / `launcher.*` / `clipboard.*`；`__deferred` 延迟应答；pins 持久化；`pinned`/`sourceApp`；热更新与托盘更新入口 |
+| #62 | 设置 v2：7 页 + 退出、外观（模式/强调色/密度）、快捷键总表、关于页、剪贴板新字段、Spotlight、对话框增强与插件开关；`theme.rs` 新外观/密度/调色板 API |
+| #63 | 修复 GPUI `spotlight.updateSettings` 路由，仅接受 `{enabled:bool}` |
+| #64 | `InstalledAppIndex` 移入 `Tools3000Core` 共享实例；卸载查询只读快照 + 后台 worker（5 分钟 TTL）；截图剪贴板 FIFO 异步 worker + epoch 校验 |
+| #65 | 启动器/剪贴板/预览多窗 palette 化与密度应用；`appearance.changed` 实时刷新；原生标题栏跟随主题 |
+
+已验证证据（本机）：
+
+- 最终树 `cargo +nightly test --locked --offline`：lib 185 passed（1 ignored）、host_smoke 26、smoke 0、clipboard_model 18、launcher_model 15、settings_model 19、theme 23，全部测试命令通过。
+- GPUI ON CMake Release 构建 `Tools3000`（带出 3 个插件）成功。
+- `Tools3000Tests_Search.exe --gtest_filter='Launcher*:InstalledAppIndex*'` 16/16；#64 子任务 Search 全量 135/135、Capture delivery 1/1、`dumpbin` 导入核验通过。
+- 隔离 staging `v2-final-staging`：silent/auto-silent `exit 0`；show-search 出现可见 `Zed::Window`；设置 7 页与浅色主题正常；浅色+紫强调+紧凑下启动器 `edge` 命中 Edge（640×133）、剪贴板 456×568 含收藏/全部来源/`Alt+1-9 快捷`；打开启动器时切浅色可实时刷新；`=2+3*4` 显示 14。
+
+生产部署：2026-12-23 21:50–21:51 优雅停止旧 PID 26544（`GPUI stop completed in 16ms`），备份旧 `deploy_dist` 到上述 52 文件目录，更新 exe/Core/3 插件并经计划任务启动 PID 26952；真实配置 SHA-256 保持 `9360DA4C87E662DD85C2092BEE354894A278ADF1AFEBF11631A9BD1318A079A6`。
 
 ## 仓库里已经有的 GPUI 地基
 
@@ -95,11 +111,11 @@ PR #1–#46 中除 #22 外均已合入 `integration/gpui`，可按范围归纳�
 | `src\runtime.rs` | 已实现独立 `tools3000-gpui-ui` 线程、生命周期状态机、MPSC 命令/响应队列、GPUI application 启停；#44 增加 `PostThreadMessageW(WM_QUIT)` 无窗口 shutdown 唤醒 |
 | `src\bridge.rs` | 已实现 `T3kGpuiHostV1` 回调表、UTF-8 JSON 复制、request id、乱序响应与 capability 汇总 |
 | `src\window_shell.rs` | 已实现 Win32 HWND 提取、hide/show/visibility、DPI-aware 设置几何恢复/持久化与窄工作区夹紧 |
-| `src\launcher.rs` | 已实现 GPUI 启动器窗口、查询/滚动/激活与隐藏逻辑，`CAPABILITY = 1 << 0`；动态行为待验收 |
-| `src\clipboard.rs` | 已实现 GPUI 剪贴板窗口、列表/预览/粘贴/菜单与安全 `imagePath`，`CAPABILITY = 1 << 1`；真实粘贴待验收 |
-| `src\settings.rs`、`src\settings\input.rs`、`src\settings\window.rs` | 已实现 GPUI 设置窗口与输入处理，`CAPABILITY = 1 << 2`；动态行为待验收 |
-| `src\launcher_model.rs`、`src\clipboard_model.rs`、`src\settings_model.rs` | 已合入查询/滚动、剪贴板几何/列表、设置校验与 patch builder 模型 |
-| `src\theme.rs` | 已合入深灰玻璃、字体、布局与对比度令牌 |
+| `src\launcher.rs` | GPUI 启动器窗口、查询/滚动/激活/隐藏；v2 增加分类 chips、固定、上下文菜单、计算/换算、`?query`、详情条；`CAPABILITY = 1 << 0` |
+| `src\clipboard.rs` | GPUI 剪贴板窗口、列表/预览/粘贴/菜单与安全 `imagePath`；v2 增加快捷粘贴、收藏/来源筛选、OCR、导出/导入；`CAPABILITY = 1 << 1` |
+| `src\settings.rs`、`src\settings\input.rs`、`src\settings\window.rs` | GPUI 设置窗口与输入处理；v2 扩展为 7 页（常规/剪贴板/搜索/截图/外观/快捷键/关于）；`CAPABILITY = 1 << 2` |
+| `src\launcher_model.rs`、`src\clipboard_model.rs`、`src\settings_model.rs` | 查询/滚动、剪贴板列表/筛选/OCR 状态、7 页设置校验与 patch builder；v2 测试覆盖扩展 |
+| `src\theme.rs`、`src\ui_kit.rs` | 深灰玻璃、字体、布局与对比度令牌；v2 新增深/浅色、5 种强调色、舒适/紧凑密度、`palette_for()`、`appearance_revision()` |
 | `src\smoke.rs` | 走 `gpui_platform::application()`，开一扇 440×240 深灰窗；原生标题和正文均为 `Tools3000 GPUI`。已成功编译并实际开窗 |
 | `.cargo\config.toml` | **本地 ignored，不提交**。本机指向 `vendor` 并带 `[build] rustflags = ["-Zcrate-attr=feature(drop_guard)", "-Zcrate-attr=feature(trim_prefix_suffix)"]` |
 | `vendor\` | **本地 ignored，不提交**。用于本机离线复验；`gpui` 保持上游未修改。CI 不依赖提交的 vendor，而是联网从 crates.io 拉取锁定依赖 |
@@ -108,7 +124,7 @@ PR #1–#46 中除 #22 外均已合入 `integration/gpui`，可按范围归纳�
 
 `src\ui_gpui\` 和 handoff 文档已通过 PR 流程提交到 fork 的 `integration/gpui`。`vendor/`、`target/`、`.cargo/config.toml` 是本机产物，不进入 Git/PR。
 
-PR #19/#28 已合入可选 `TOOLS3000_ENABLE_GPUI` CMake target、链接 CI 与重复符号守卫，显式使用 `cargo +nightly`、两个 rustflags 和 `--locked`；#43/#44 已执行 ON Release 构建。现有 Rust 内核仍走原来的直接 `rustc` 路径。#23 宿主适配也已合入，但当前生产部署未开启 GPUI，不应把集成代码能力写成生产实例已完成切换。
+PR #19/#28 已合入可选 `TOOLS3000_ENABLE_GPUI` CMake target、链接 CI 与重复符号守卫，显式使用 `cargo +nightly`、两个 rustflags 和 `--locked`；#43/#44 与 2026-12-23 最终批次均已执行 ON Release 构建。现有 Rust 内核仍走原来的直接 `rustc` 路径。#23 宿主适配已合入，v2 批次已部署到生产 PID 26952。
 
 ## 已经核对过的编译事实
 
@@ -163,20 +179,20 @@ rustflags = ["-Zcrate-attr=feature(drop_guard)", "-Zcrate-attr=feature(trim_pref
 
 ## 下一步
 
-按 PR 流程并行推进，不要先拆现在能用的 Win32 窗：
+生产已切换到 GPUI v2，不再处于“切换前”阶段。后续按 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md) 第 5 节和 [12-remaining-improvements.md](12-remaining-improvements.md) 推进：
 
-1. 当前仅 #22 文档自身 OPEN；继续补真实可见设置/剪贴板、IME、多 DPI、粘贴/托盘/热键与生产部署验收，#22 保持 OPEN，不自行合并。
-2. 在隔离宿主上补真实可见设置/剪贴板交互、IME、多 DPI、粘贴/托盘/热键端到端验收；当前均为 NOT RUN。
-3. 复验 #23 宿主路由与回退：`--gpui=win32|auto|gpui`、Ready 前请求、strict 错误、fatal fallback 与两阶段退出。
-4. 复验 #21 剪贴板与 #20 设置：440×560、外侧预览、单击/纯文本粘贴、钉住/删除、设置保存失败与关闭只隐藏。
-5. 生产切换前保持 PID 25528 运行；最终部署前清理 `deploy_dist` 的三个舍去残留（`Plugin_Keycast.dll`、`Plugin_Keycast.plugin.json`、`Tools3000_WindowKit.exe`），完成签名/SBOM/回退演练后再切生产。
+1. 在隔离 staging 逐项验收 7 页设置、外观/密度实时刷新、启动器 v2 交互、剪贴板筛选/OCR/导出导入、托盘与热键。
+2. 验证真实 IME、多显示器/混合 DPI、Everything 路由、`launcher.action` 的 UAC/属性/网页搜索、托盘检查更新、OCR 实际结果与导入导出原生对话框。
+3. 验证 `config.restoreBackup` 恢复后重启生效、外部进程修改配置触发 appearance 刷新、交互式截图/长截图与捕获插件实际行为。
+4. 保持 PID 26952 与真实配置不动；若后续需重新部署或回退，先获授权并使用 `deploy-backups\v2-20261223-215037\deploy_dist` 备份，再走备份/启动验证。
+5. 评估剩余 `search_objects` 副本（BrowserBookmarkIndex / SystemCommandCatalog / GhostDownloadBridge / LinkOpenRules / PinyinEngine）与卸载缓存 5 分钟 TTL。
 
 ## 不要做的事
 
 - 不要把 WebView2、`ui/` React 前端、`WebView2Loader` 加回来。
 - 不要整包合并上游 v1.6.28–v1.7.13。
-- 不要把生产 PID 25528 当作 GPUI 验收实例；宿主路由虽已合入，但生产部署仍是旧 Win32 二进制。
+- 不要把生产 PID 26952 当作动态验收实例；需要交互验证时使用隔离 staging。
 - 不要为了 GPUI 去改用户真实 `config.json`。
-- 不要弹设置来“看看现在的界面”；不要停 PID 25528，除非进入真正部署。
+- 不要弹设置来“看看现在的界面”；不要停 PID 26952，除非获授权进入重新部署或回退。
 - 不要安装或配置代理 / VPN。
 - 不要把 `vendor/`、`target/`、`.cargo/config.toml`、截图提交进仓库。

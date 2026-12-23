@@ -1,6 +1,6 @@
 # 构建、部署、测试
 
-下面这些命令在 2026-12-20 这台机器上核对过。路径按本机实际安装写。
+下面这些命令以 2026-12-20 的本机核对为基础，2026-12-23 更新了 GPUI v2 生产部署现状。路径按本机实际安装写；当前生产是 GPUI ON 的 PID **26952**（`--silent`），不是旧 Win32 部署。
 
 ## 环境
 
@@ -26,8 +26,8 @@ Get-CimInstance Win32_Process -Filter "Name='Tools3000.exe'" | Select-Object Pro
 ```
 
 - 已有编译在跑：等它结束。不要开第二个，两个会抢同一棵 `build`。
-- 要链接：先停 `Tools3000.exe`，否则 LNK1104。
-- 写本文时没有编译在跑；`--silent` 进程可以继续留着，直到你真的要链接。
+- 要链接：先停 `Tools3000.exe`，否则 LNK1104；但当前生产 PID 26952 只有获得明确重新部署/回退授权后才能停止。
+- 写本文时没有编译在跑。不要为了普通检查停止 PID 26952；测试用隔离数据根。
 
 ## 推荐增量编译
 
@@ -38,6 +38,8 @@ cmake --build D:\project\grok\tools3000\build --config Release --target Tools300
 ```
 
 `/p:TrackFileAccess=false` 必须带。否则 MSBuild 文件跟踪会报 TRK0002，把真正的编译错误藏掉。
+
+当前生产使用 `TOOLS3000_ENABLE_GPUI=ON`。若需重新配置构建树，确认 `TOOLS3000_ENABLE_GPUI:BOOL=ON` 且 nightly / Cargo target 正常；配置与构建示例见 [28-gpui-visible-acceptance.md](28-gpui-visible-acceptance.md) 与 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)。不要用默认 OFF 配置覆盖现有生产构建。
 
 若改了搜索插件或截图插件，还要编对应 target，或编默认目标让插件一起更新。插件输出在 `build\bin\plugins\Release\`。
 
@@ -51,7 +53,7 @@ cmake --build D:\project\grok\tools3000\build --config Release --target Tools300
 
 ## 部署到 deploy_dist
 
-主程序至少复制：
+当前生产部署前必须先备份 `deploy_dist`（2026-12-23 备份见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)），并由已授权操作者优雅停止运行中实例。主程序至少复制：
 
 ```powershell
 Copy-Item D:\project\grok\tools3000\build\bin\Release\Tools3000.exe D:\project\grok\tools3000\deploy_dist\Tools3000.exe -Force
@@ -59,13 +61,15 @@ Copy-Item D:\project\grok\tools3000\build\bin\Release\Tools3000Core.dll D:\proje
 Copy-Item D:\project\grok\tools3000\build\bin\Release\Tools3000_Service.exe D:\project\grok\tools3000\deploy_dist\Tools3000_Service.exe -Force
 ```
 
-插件：
+插件只复制当前允许的 3 个，不要用通配符把 Keycast/WindowKit 等舍去产物带回：
 
 ```powershell
-Copy-Item D:\project\grok\tools3000\build\bin\plugins\Release\Plugin_*.dll D:\project\grok\tools3000\deploy_dist\plugins\ -Force
+Copy-Item D:\project\grok\tools3000\build\bin\plugins\Release\Plugin_Capture.dll D:\project\grok\tools3000\deploy_dist\plugins\ -Force
+Copy-Item D:\project\grok\tools3000\build\bin\plugins\Release\Plugin_Search.dll D:\project\grok\tools3000\deploy_dist\plugins\ -Force
+Copy-Item D:\project\grok\tools3000\build\bin\plugins\Release\Plugin_DialogEnhancer.dll D:\project\grok\tools3000\deploy_dist\plugins\ -Force
 ```
 
-当前 `deploy_dist` 里插件 DLL 时间戳是 2026-12-21 20:12–20:22，和当晚那次构建一致。
+2026-12-23 部署后 `deploy_dist` 共 **52 个文件**，仅上述 3 个插件；`Tools3000.exe` SHA-256 前缀 `EAD83B75A924`、`Tools3000Core.dll` 前缀 `01F1EC520D63`，插件 DLL 均与最终构建一致。部署后仍要核对文件数、允许列表、哈希与真实配置哈希。
 
 `scripts\sign-artifacts.ps1` 若因编码解析失败，旧交接的做法是忽略签名错误，只要二进制已经复制。本机日常自用可以先保证 exe/dll 已覆盖。
 
@@ -106,7 +110,7 @@ Get-CimInstance Win32_Process -Filter "Name='Tools3000.exe'" | Select-Object Pro
 
 `Tools3000Tests_Search.exe` 依赖 `gtest.dll`。`gtest.dll` 在 `vcpkg_installed\x64-windows\bin`，不在 `build\bin\Release`。直接运行会得到 `0xC0000135`（STATUS_DLL_NOT_FOUND）。
 
-2026-12-21 14:02 实测通过：
+2026-12-21 14:02 实测 123/123；2026-12-23 最终树全量 135/135、`Launcher*:InstalledAppIndex*` 16/16，`CaptureDeliveryPolicyTest.*` 1/1：
 
 ```powershell
 $env:Path = 'D:\project\grok\tools3000\vcpkg_installed\x64-windows\bin;D:\project\grok\tools3000\build\bin\Release;' + $env:Path
@@ -114,29 +118,29 @@ Set-Location D:\project\grok\tools3000\build\bin\Release
 .\Tools3000Tests_Search.exe --gtest_brief=1
 ```
 
-结果：`123 tests from 67 test suites`，`PASSED 123 tests`，退出码 0。
+旧记录为 `123 tests from 67 test suites`；2026-12-23 为 `135/135` 通过。以后以实际输出为准。
 
 跑测试不需要关掉正在运行的 `deploy_dist\Tools3000.exe`。测试加载的是 `build\bin\Release` 下的 DLL。
 
 ## 链接成功之后
 
 1. 确认新 exe 时间戳已更新。
-2. 复制到 `deploy_dist`。
+2. 备份后复制到 `deploy_dist`（只保留允许插件）。
 3. `--silent` 启动。
 4. 不要弹设置。
 5. 需要功能核对时：Alt+Space 空框、应用名、`file:test`、Ctrl+Enter、Win+V。文件查询应打开 Everything。
 6. 更新本交接文档里的 PID、时间戳、是否仍 `--silent`。
 
-## GPUI 草稿怎么编
+## GPUI 构建与测试
 
-`src\ui_gpui` 不走上面的 cmake。默认 `rustc` 是 stable 1.96，编不过 `gpui 0.3.0` 的 `DropGuard`。要用已安装的 nightly：
+`src\ui_gpui` 的 Rust 测试独立使用 nightly；C++ 宿主通过 CMake 的 `TOOLS3000_ENABLE_GPUI=ON` target 接入。默认 `rustc` 是 stable 1.96，编不过 `gpui 0.3.0` 的 `DropGuard`，必须显式用 nightly 与两个 rustflags（见 [13-gpui-migration.md](13-gpui-migration.md)）。2026-12-23 实测：
 
 ```powershell
 Set-Location D:\project\grok\tools3000\src\ui_gpui
-cargo +nightly build --release --bin tools3000_gpui_smoke
+cargo +nightly test --locked --offline
 ```
 
-写本文时这条还编不出 exe：`gpui_platform` 没 vendor 齐，冒烟源码也还没成功编过。细节见 [13-gpui-migration.md](13-gpui-migration.md)。不要为了编 GPUI 去停正在跑的 `--silent` 进程。
+结果：lib 185 passed（1 ignored）、host_smoke 26、smoke 0、clipboard_model 18、launcher_model 15、settings_model 19、theme 23，全部通过。GPUI ON CMake Release 构建 `Tools3000` 并带出 3 个插件成功；不要为了编 GPUI 停止生产 `--silent` 进程。完整命令与 staging 记录见 [28-gpui-visible-acceptance.md](28-gpui-visible-acceptance.md)、[29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)。
 
 ## GitHub / 依赖下载
 

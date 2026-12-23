@@ -2,6 +2,8 @@
 
 写于 2026-12-21（UTC+8）。本文件是只读盘点结果；本轮没有修改源码、用户配置或 `deploy_dist`，没有启动/停止 Tools3000，没有执行构建、部署或提交。
 
+> 2026-12-23 部署更新：当前生产为 GPUI v2 PID **26952**，`deploy_dist` 共 52 文件，仅 Capture / Search / DialogEnhancer 3 个插件，已无 `Plugin_Keycast.dll` / `Plugin_Keycast.plugin.json` / `Tools3000_WindowKit.exe` 残留。下面的 2026-12-21 清单保留为当时只读快照与守卫依据；插件页/开关只允许保留列表，不得重新暴露舍去项。
+
 ## 1. 结论与证据口径
 
 1. **当前阶段是“从 GPUI 迁移范围舍去”，不是“从产品源码删除”。** 舍去模块不新增 GPUI 窗口、设置页、托盘项、插件开关或 C ABI；现有 C++/Rust 源码与测试继续保留，Win32 构建继续可编。依据：`handoff/14-gpui-scope.md:38-59`。
@@ -135,7 +137,7 @@ Test-Path -LiteralPath 'Registry::HKEY_CURRENT_USER\Software\Tools3000\PicasaVie
 - [ ] 在重新构建/部署前先修正产物 allowlist，防止 CMake 自动复制 Gesture/Keycast 或 `deploy.ps1` 复制 WindowKit；不要等部署后再删文件。
 - [ ] 部署目录检查：无 Gesture/Keycast 等舍去插件 DLL；不部署 Picasa/Remote/FileLocksmith 等独立程序；WindowKit 是否保留旧文件由单独的部署决策处理，但 GPUI 宿主不得启动它。
 - [ ] 使用临时测试数据目录做负向测试，不修改真实用户配置；至少覆盖：旧配置 true、键缺失、IPC 直接 enable、WindowKit 工作区动作、feedback.submit、update channel 默认值。
-- [ ] 验证运行中的 PID 25528 不被这些测试启动/停止；不为验收弹设置或启动第二个 Tools3000（`handoff/11-do-not.md:31-36,70-74`）。
+- [ ] 验证运行中的当前生产 PID 26952 不被这些测试启动/停止；不为验收弹设置或启动第二个 Tools3000（`handoff/11-do-not.md:31-36,70-74`）。
 
 ## 5. 当前阶段的清理边界
 

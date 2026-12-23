@@ -1,9 +1,9 @@
 # Tools3000 交接索引
 
-写于 2026-12-21 21:40（UTC+8），2026-12-22 更新到 PR #46 之后。下一任先读本文件，再按任务打开对应分册。旧的单文件 `HANDOFF.md` 只保留入口，内容以本套文档为准。
+写于 2026-12-21 21:40（UTC+8），2026-12-23 更新到 PR #65 与 GPUI v2 生产部署之后。下一任先读本文件，再按任务打开对应分册。旧的单文件 `HANDOFF.md` 只保留入口，内容以本套文档为准。
 
 项目目录：`D:\project\grok\tools3000`  
-本地基线：上游 **v1.6.27**，提交 `baa2704`。GPUI 集成分支当前为 `a16463fbfa23c09836f61665ecfe68c95f8bb4b8`（PR #46），按 [PR_WORKFLOW.md](PR_WORKFLOW.md) 在 fork `zsrmoyanzsr/Tools3000` 走分支/PR/审查/合并；`vendor/`、`target/`、`.cargo/config.toml` 本地忽略不提交。
+本地基线：上游 **v1.6.27**，提交 `baa2704`。GPUI 集成分支当前为 `7186f15c2f2c35c77a150494502e07a0ae90b6b9`（PR #65 后的 GitHub 集成头），本地对象库/构建基线为 `90ee82ced2acd5a4f8a2edc47576c7cc3fe6c3fc`（`feat/gpui-v2-final`，tree `2d9555ab86934462241a3a1fca93fd9f936c52ba`，与 GitHub 集成头 tree 一致）。按 [PR_WORKFLOW.md](PR_WORKFLOW.md) 在 fork `zsrmoyanzsr/Tools3000` 走分支/PR/审查/合并；`vendor/`、`target/`、`.cargo/config.toml` 本地忽略不提交。
 用户用中文沟通，直接改，不要反复问。产物放在本项目目录内。
 
 ## 先读什么
@@ -21,10 +21,10 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| [01-current-state.md](01-current-state.md) | 正在跑的二进制、`--silent`、托盘溢出、剪贴板 440×560、外侧预览、原生 Win32、DirectWrite、UiGlass |
+| [01-current-state.md](01-current-state.md) | 当前生产 PID 26952、GPUI v2 部署、`--silent`、热键、配置哈希与验证边界 |
 | [02-requirements.md](02-requirements.md) | 用户要求和硬约束 |
 | [03-architecture.md](03-architecture.md) | 原生窗口、搜索/启动器、剪贴板、设置、托盘、插件、Rust 内核、GPUI crate/runtime |
-| [04-ui.md](04-ui.md) | 剪贴板、预览、启动器、设置四页、玻璃/发丝线、字体 |
+| [04-ui.md](04-ui.md) | 剪贴板 v2、外侧预览、启动器 v2、设置七页、主题/密度、字体 |
 | [05-search-everything.md](05-search-everything.md) | 前缀、Ctrl+Enter、排序签名、卸载行 |
 | [06-build-deploy-test.md](06-build-deploy-test.md) | 本机实际能用的构建、部署、测试命令 |
 | [07-optimizations-todos.md](07-optimizations-todos.md) | 已做优化和剩余风险 |
@@ -33,15 +33,15 @@
 | [10-config.md](10-config.md) | 配置路径和重要键 |
 | [11-do-not.md](11-do-not.md) | 不要做的事 |
 | [12-remaining-improvements.md](12-remaining-improvements.md) | 全软件剩余可完善项：尽快做 / 值得做 / 以后 / 不要做 |
-| [13-gpui-migration.md](13-gpui-migration.md) | 用户最新要求：日常界面改 Rust + GPUI。当前做到哪、卡在哪、下一步 |
+| [13-gpui-migration.md](13-gpui-migration.md) | 日常界面改 Rust + GPUI：v2 完成状态、生产部署与剩余验收 |
 | [14-gpui-scope.md](14-gpui-scope.md) | 2026-12-21 晚范围决定：保留哪些、舍去哪些、Swarm 分工 |
 | [15-gpui-contracts.md](15-gpui-contracts.md) | 启动器/剪贴板/设置/托盘接口契约与 C ABI 设计依据 |
 | [16-dropped-features.md](16-dropped-features.md) | 舍去功能守卫盘点与防误开启清单 |
 | [17-gpui-acceptance.md](17-gpui-acceptance.md) | 64 条 GPUI 验收矩阵 |
-| [18-gpui-host-integration.md](18-gpui-host-integration.md) | 宿主集成方案、截至 2026-12-22 的实施状态、CMake/线程/回退/部署待办 |
+| [18-gpui-host-integration.md](18-gpui-host-integration.md) | 宿主集成方案、v2 新方法与延迟应答、实施状态与回退边界 |
 | [19-gpui-build-result.md](19-gpui-build-result.md) | GPUI 冒烟构建、rustflags、实测窗口证据 |
 | [20-gpui-build-integration.md](20-gpui-build-integration.md) | PR #19 合入的 GPUI CMake target、nightly/rustflags 与链接验收说明 |
-| [21-gpui-status-sync.md](21-gpui-status-sync.md) | 截至 2026-12-22 的 PR、代码边界、并行任务、验收缺口与风险快照 |
+| [21-gpui-status-sync.md](21-gpui-status-sync.md) | 截至 2026-12-23 的 PR、代码边界、验证证据、验收缺口与风险快照 |
 | [22-gpui-baseline-deploy-prep.md](22-gpui-baseline-deploy-prep.md) | GPUI 基线与部署准备脚本 |
 | [23-gpui-isolated-acceptance.md](23-gpui-isolated-acceptance.md) | 隔离验收脚本与安全边界 |
 | [23-gpui-visual-audit.md](23-gpui-visual-audit.md) | 三窗视觉/交互静态审计与后续处理状态 |
@@ -49,29 +49,30 @@
 | [25-gpui-host-smoke.md](25-gpui-host-smoke.md) | 假宿主三窗真实 GPUI 冒烟 |
 | [26-gpui-isolated-acceptance-run.md](26-gpui-isolated-acceptance-run.md) | 首次隔离宿主验收记录 |
 | [27-gpui-isolated-acceptance-rerun.md](27-gpui-isolated-acceptance-rerun.md) | 运行时 DLL 补齐后的 5/5 验收补跑与限制 |
+| [28-gpui-visible-acceptance.md](28-gpui-visible-acceptance.md) | GPUI 真实宿主可见启动器隔离验收 |
+| [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md) | PR #59–#65 功能批次、验证、生产部署、回退与未验证项 |
 | [PR_WORKFLOW.md](PR_WORKFLOW.md) | 集成 fork/分支拓扑、API 推送脚本、PR 审查合并流程 |
 | [HANDOFF.md](HANDOFF.md) | 指向本索引的旧入口 |
 
 ## 当前正在跑什么
 
-核对时间：2026-12-22。生产进程是 PID 25528，`--silent`，仍是旧 Win32 部署实例。GPUI 三窗、宿主适配和 CMake ON 已合入并通过隔离验收，但生产部署尚未切换。
+核对时间：2026-12-23。生产已切换到 GPUI v2（PR #59–#65），当前以 `--silent` 运行。
 
-- 进程：PID **25528**
-- 命令行：`"D:\project\grok\tools3000\deploy_dist\Tools3000.exe" --silent`
-- 启动时间：2026-12-21 **20:22:46**
-- 提升：日志写明 `elevated=true`
-- `deploy_dist\Tools3000.exe` 时间戳 **2026-12-21 20:22:40**，大小 2928128
-- `Tools3000Core.dll` 时间戳 **2026-12-21 20:21:53**，大小 4298752
-- 当前进程已加载：`Tools3000Core.dll`、`Plugin_Capture.dll`、`Plugin_DialogEnhancer.dll`、`Plugin_Search.dll`。没有 WebView2 / msedge / EmbeddedBrowser。
-- `deploy_dist` 当前共 **50 个文件**；仍有 3 个舍去残留：`Plugin_Keycast.dll`、`Plugin_Keycast.plugin.json`、`Tools3000_WindowKit.exe`。部署前清理，当前禁止修改 `deploy_dist`。
-- 真实配置 `C:\Users\Admin\AppData\Local\Tools3000\config\config.json` 与 `.bak` 于 **2026-12-22 01:34:46** 由生产 PID 25528 更新检查自行写入；SHA-256 均为 `3494DC60AC3020CAFC5ED78641730DE75924675B86FB9F0887617D9904E012D8`。测试实例未修改真实配置，不要回滚。
-- 旧 WebView 搜索窗 / QuickLook / 托盘菜单实现已换成空壳。`ui/` 前端、`deploy_dist\ui`、`webview2_data`、WebView2 SDK 包已删。产品不再链接 WebView2Loader。
-- PR #1–#46 中除 #22 外均已合入：包含三窗、宿主适配、CMake 链接 CI、隔离验收、视觉/交互修正、字体回退、#44 shutdown、#45 strict 启动竞态与 #46 启动器图标。
-- 当前 OPEN 仅 #22 文档自身；#46 已合入，启动器优先加载本地图片 `icon_path`，EXE/LNK/无效路径仍回退字形占位，123 lib 测试通过。
-- #45 已记录 strict GPUI `--show-search` 在 runtime ready 前排队、`onReady` 后显示可见 `Zed::Window`；本地隔离验收 strict show-search 与 silent 均 `EXIT=0`。
-- 当前三窗 capability 为 `0b111`，宿主适配已接入；生产 PID 25528 仍未链接 GPUI。真实可见设置/剪贴板交互、IME、多 DPI、粘贴/托盘/热键与完整生产部署仍 NOT RUN。详见 [13-gpui-migration.md](13-gpui-migration.md)、[19-gpui-build-result.md](19-gpui-build-result.md)、[21-gpui-status-sync.md](21-gpui-status-sync.md)。
+- 进程：PID **26952**
+- 命令行：`D:\project\grok\tools3000\deploy_dist\Tools3000.exe --silent`
+- 启动时间：2026-12-23 **21:51:07**（UTC+8）
+- 启动方式：计划任务 `\Tools3000\Autorun for Admin`
+- GPUI 日志：`GPUI host runtime starting: mode=auto, generation=1`；`GPUI ready: capabilities=0x7`
+- 热键：`Toggle Search = Alt+Space`、`Toggle Clipboard = Win+V` 均注册成功
+- 部署包：`deploy_dist` 共 **52 个文件**；仅保留 `capture` / `search` / `dialogenhancer` 3 个插件，无 Keycast / WindowKit 残留
+- 部署二进制：`Tools3000.exe` SHA-256 前缀 `EAD83B75A924`；`Tools3000Core.dll` 前缀 `01F1EC520D63`
+- 部署备份：`D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\v2-20261223-215037\deploy_dist`（52 个文件）
+- 真实配置：SHA-256 保持 `9360DA4C87E662DD85C2092BEE354894A278ADF1AFEBF11631A9BD1318A079A6`，未被本次部署改写
+- 本批 PR **#59–#65** 已全部合并到 `integration/gpui`；功能、验证与部署细节见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)。
+- 本机验证：最终树 Rust 测试全部通过；GPUI ON CMake Release 构建成功；Search 相关过滤测试 16/16；隔离 staging 完成设置七页、浅色/强调色/紧凑密度、实时主题切换、计算器、启动器与剪贴板实窗检查。
+- 仍未验证：真实生产实例的逐项窗口交互（当前 `--silent`）、真实 IME、多显示器/多 DPI、Everything 路由、托盘检查更新、OCR 实际识别、导出/导入原生对话框、备份恢复、交互式截图/长截图与捕获插件实际行为。详见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)。
 
-除非要重新链接，**不要关掉这个 `--silent` 进程，也不要弹出设置**。
+除非已获授权并要求重新部署，**不要关掉生产 PID 26952，也不要弹出生产设置**。交互式动态验证使用隔离数据根（如 `TOOLS3000_DATA_ROOT` staging），不要拿生产实例当验收环境。
 
 ## 构建 / 部署 / 启动（最短路径）
 
@@ -81,7 +82,7 @@
 Get-Process cmake,MSBuild,cl,link,cargo,rustc -ErrorAction SilentlyContinue
 ```
 
-链接前先结束 `Tools3000.exe`，否则 LNK1104。链接命令必须带 `/p:TrackFileAccess=false`。
+链接前先结束 `Tools3000.exe`，否则 LNK1104。当前生产实例是 PID **26952**，未经明确授权不要停止；下面的命令只作为通用增量构建/部署路径，重新部署前必须核对备份与回退。链接命令必须带 `/p:TrackFileAccess=false`。
 
 ```powershell
 Stop-Process -Name Tools3000 -Force -ErrorAction SilentlyContinue
@@ -104,15 +105,15 @@ PowerShell 用 `C:\Program Files\PowerShell\7\pwsh.exe`（7.6.4）。VS 2022 Com
 
 `deploy.ps1 -Quick` 会检查 `C:\Users\Admin\AppData\Local\Tools3000-BuildTools\vcpkg\scripts\buildsystems\vcpkg.cmake`。写本文时该目录只剩 `.git`，这份检查会失败。日常增量编译走上面的 `cmake --build`，不要先跑 `deploy.ps1`。
 
-GPUI crate 在 `src\ui_gpui`，要用 `cargo +nightly` 并传两个 rustflags。PR #19/#28 已合入可选 `TOOLS3000_ENABLE_GPUI` CMake target 与链接 CI，#23 宿主适配也已合入；但上面的 Win32 部署命令面向当前生产基线，不代表已完成 GPUI 生产切换。见 [13-gpui-migration.md](13-gpui-migration.md)、[20-gpui-build-integration.md](20-gpui-build-integration.md)、[24-gpui-cmake-link-ci.md](24-gpui-cmake-link-ci.md)。
+GPUI crate 在 `src\ui_gpui`，要用 `cargo +nightly` 并传两个 rustflags。PR #19/#28 的可选 `TOOLS3000_ENABLE_GPUI` CMake target、#23 宿主适配与 v2 宿主扩展均已合入；GPUI ON 构建已在 2026-12-23 部署到生产。上面保留的是通用构建/部署步骤，不等于回退或重新部署已获授权。见 [13-gpui-migration.md](13-gpui-migration.md)、[20-gpui-build-integration.md](20-gpui-build-integration.md)、[24-gpui-cmake-link-ci.md](24-gpui-cmake-link-ci.md)、[29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)。
 
 ## 接手后第一件事
 
 1. 看有没有还在跑的 `cmake --build` 或 `cargo`。有就等它结束，不要再开第二个。
-2. 确认 `Tools3000.exe --silent` 是否还在。在跑且任务不是重新链接，就让它继续跑。
+2. 确认生产 `Tools3000.exe --silent`（PID **26952**）是否还在。在跑且任务不是重新部署，就让它继续跑。
 3. 读 [02-requirements.md](02-requirements.md)、[11-do-not.md](11-do-not.md)、[13-gpui-migration.md](13-gpui-migration.md)。
 4. 不要为了“看看界面”去弹设置。用户要验证时再用托盘或热键。
 5. 按 [PR_WORKFLOW.md](PR_WORKFLOW.md) 走分支、提交、PR、审查、合并；用户已授权正常开发流程。
-6. 用户最新要求是 Rust + GPUI。集成代码已具备三窗与宿主适配，但生产 PID 25528 仍是旧 Win32 部署；不要停止它或把生产实例当作 GPUI 动态验收环境。
+6. 日常界面已经是 Rust + GPUI v2，生产 PID 26952 运行 GPUI。不要停止生产实例或把它当作动态验收环境；需要交互验证时使用隔离 staging。
 
 
