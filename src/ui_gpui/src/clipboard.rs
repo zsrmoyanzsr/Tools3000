@@ -28,10 +28,10 @@ use serde_json::{json, Value};
 
 use crate::bridge::{Bridge, HostMessage, HostResponse};
 use crate::clipboard_model::{
-    can_open_location, date_group, date_group_label, format_relative_time, preview_placement,
-    quick_paste_badge, quick_paste_digit, ClipboardAction, ClipboardFilter, ClipboardItem,
-    ClipboardKey, ClipboardKind, ClipboardListState, ClipboardPage, KeyModifiers, Rect,
-    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
+    can_open_location, can_pin_to_desktop, date_group, date_group_label, format_relative_time,
+    preview_placement, quick_paste_badge, quick_paste_digit, ClipboardAction, ClipboardFilter,
+    ClipboardItem, ClipboardKey, ClipboardKind, ClipboardListState, ClipboardPage, KeyModifiers,
+    Rect, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
 };
 use crate::theme::{
@@ -135,6 +135,38 @@ struct HistoryOutcome {
     refresh: bool,
 }
 
+/// In-flight guard for `clipboard.pinImage`. At most one pin request may run
+/// at a time so repeated clicks cannot create duplicate desktop pins.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PinUiState {
+    in_flight: Option<u64>,
+}
+
+impl PinUiState {
+    fn begin(&mut self, item_id: u64) -> bool {
+        if self.in_flight.is_some() {
+            return false;
+        }
+        self.in_flight = Some(item_id);
+        true
+    }
+
+    fn finish(&mut self, item_id: u64) -> bool {
+        if self.in_flight != Some(item_id) {
+            return false;
+        }
+        self.in_flight = None;
+        true
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PinToDesktopOutcome {
+    message: String,
+    is_error: bool,
+    hide: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ContextMenuEntry {
     Action(ClipboardAction),
@@ -149,9 +181,12 @@ fn context_menu_entries(kind: ClipboardKind) -> Vec<ContextMenuEntry> {
         ContextMenuEntry::Action(ClipboardAction::PastePlainText),
         ContextMenuEntry::Action(ClipboardAction::Copy),
         ContextMenuEntry::Action(ClipboardAction::TogglePin),
-        ContextMenuEntry::Action(ClipboardAction::OpenLocation),
-        ContextMenuEntry::Action(ClipboardAction::Delete),
     ];
+    if kind == ClipboardKind::Image {
+        entries.push(ContextMenuEntry::Action(ClipboardAction::PinToDesktop));
+    }
+    entries.push(ContextMenuEntry::Action(ClipboardAction::OpenLocation));
+    entries.push(ContextMenuEntry::Action(ClipboardAction::Delete));
     if kind == ClipboardKind::Image {
         entries.push(ContextMenuEntry::Ocr);
     }
@@ -347,11 +382,10 @@ const CLIPBOARD_SEARCH_HEIGHT: f32 = 42.0;
 const CLIPBOARD_SEARCH_BLOCK_HEIGHT: f32 = 62.0;
 const CLIPBOARD_FILTER_BLOCK_HEIGHT: f32 = 48.0;
 const CONTEXT_MENU_WIDTH: f32 = 236.0;
-#[cfg(test)]
-const CONTEXT_MENU_HEIGHT: f32 = 224.0;
 const CONTEXT_MENU_ITEM_HEIGHT: f32 = 36.0;
 const CONTEXT_MENU_PADDING: f32 = 8.0;
 const CONTEXT_MENU_MARGIN: f32 = 8.0;
+const CONTEXT_MENU_MAX_ENTRIES: usize = 12;
 const SOURCE_MENU_WIDTH: f32 = 224.0;
 const SOURCE_MENU_ITEM_HEIGHT: f32 = 34.0;
 const SOURCE_MENU_MAX_HEIGHT: f32 = 260.0;
@@ -410,6 +444,10 @@ fn context_menu_item_height_for(density: Density) -> f32 {
 
 fn context_menu_padding_for(density: Density) -> f32 {
     density_space(density, CONTEXT_MENU_PADDING)
+}
+
+fn context_menu_height_for(entry_count: usize, density: Density) -> f32 {
+    entry_count as f32 * context_menu_item_height_for(density) + context_menu_padding_for(density)
 }
 
 fn source_menu_item_height_for(density: Density) -> f32 {
@@ -511,7 +549,7 @@ struct ClipboardWindow {
     list_focus: FocusHandle,
     close_focus: FocusHandle,
     footer_focus: FocusHandle,
-    menu_focus: [FocusHandle; 10],
+    menu_focus: [FocusHandle; CONTEXT_MENU_MAX_ENTRIES],
     selection: Range<usize>,
     selection_reversed: bool,
     marked_text: Option<Range<usize>>,
@@ -537,6 +575,7 @@ struct ClipboardWindow {
     preview_text: Option<String>,
     ocr: OcrUiState,
     ocr_generation: u64,
+    pin: PinUiState,
     history_busy: Option<HistoryTransfer>,
     pending_status: Option<String>,
     loading: bool,
@@ -598,6 +637,7 @@ impl ClipboardWindow {
             preview_text: None,
             ocr: OcrUiState::default(),
             ocr_generation: 0,
+            pin: PinUiState::default(),
             history_busy: None,
             pending_status: None,
             loading: false,
@@ -1006,8 +1046,53 @@ impl ClipboardWindow {
                 })
                 .detach();
             }
+            ClipboardAction::PinToDesktop => self.pin_to_desktop(item_id, cx),
             ClipboardAction::OpenLocation => self.open_location(item_id, cx),
         }
+    }
+
+    fn pin_to_desktop(&mut self, item_id: u64, cx: &mut Context<Self>) {
+        let Some(item) = self.list.items.iter().find(|item| item.id == item_id) else {
+            self.status = "仅图片条目可钉在桌面".to_owned();
+            self.status_error = false;
+            cx.notify();
+            return;
+        };
+        if !can_pin_to_desktop(item.kind) {
+            self.status = "仅图片条目可钉在桌面".to_owned();
+            self.status_error = false;
+            cx.notify();
+            return;
+        }
+        if !self.pin.begin(item_id) {
+            return;
+        }
+        self.status = "正在钉到桌面…".to_owned();
+        self.status_error = false;
+        cx.notify();
+        let bridge = self.bridge.clone();
+        let window = window_handle();
+        cx.spawn(async move |_, cx| {
+            let response = match bridge.request("clipboard.pinImage", json!({ "id": item_id })) {
+                Ok((_, receiver)) => receiver.recv().await.ok(),
+                Err(_) => None,
+            };
+            let outcome = pin_to_desktop_outcome(response.as_ref());
+            if outcome.hide {
+                hide_clipboard_window(&bridge, cx);
+            }
+            if let Some(window) = window {
+                let _ = window.update(cx, |view, _, cx| {
+                    if !view.pin.finish(item_id) {
+                        return;
+                    }
+                    view.status = outcome.message.clone();
+                    view.status_error = outcome.is_error;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn open_location(&mut self, item_id: u64, cx: &mut Context<Self>) {
@@ -1498,7 +1583,7 @@ impl ClipboardWindow {
                 .as_ref()
                 .map(|menu| menu.entries.len())
                 .unwrap_or(0)
-                .max(1);
+                .clamp(1, self.menu_focus.len());
             let focused = self
                 .menu_focus
                 .iter()
@@ -2715,8 +2800,7 @@ impl ClipboardWindow {
         let entries = menu.entries.clone();
         let focus_handles = self.menu_focus.clone();
         let density = effective_density();
-        let menu_height = entries.len() as f32 * context_menu_item_height_for(density)
-            + context_menu_padding_for(density);
+        let menu_height = context_menu_height_for(entries.len(), density);
         let (x, y) = context_menu_position_for(
             menu.position,
             window.bounds().size.width.as_f32(),
@@ -2987,6 +3071,49 @@ impl ClipboardPreview {
         if let Some(main) = window_handle() {
             let _ = main.update(cx, |view, _, cx| view.start_ocr(item_id, cx));
         }
+    }
+
+    fn pin_to_desktop(&mut self, cx: &mut Context<Self>) {
+        let item_id = self.item.id;
+        if !can_pin_to_desktop(self.item.kind) {
+            return;
+        }
+        if let Some(main) = window_handle() {
+            let _ = main.update(cx, |view, _, cx| {
+                view.perform_action(ClipboardAction::PinToDesktop, Some(item_id), cx);
+            });
+        }
+    }
+
+    fn render_pin_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = crate::theme::palette();
+        let density = effective_density();
+        let panel_sp = |value: f32| density_space(density, value);
+        div()
+            .id("clipboard-preview-pin")
+            .h(px(panel_sp(28.0)))
+            .px(px(panel_sp(8.0)))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(panel_sp(4.0)))
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(rgb(pal.hairline.to_rgb_u32()))
+            .bg(rgb(pal.field.to_rgb_u32()))
+            .hover(|style| style.bg(rgb(pal.field_hover.to_rgb_u32())))
+            .cursor(gpui::CursorStyle::PointingHand)
+            .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
+            .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
+            .text_color(rgb(pal.text.to_rgb_u32()))
+            .on_click(cx.listener(|this, _, _, cx| this.pin_to_desktop(cx)))
+            .child(ui_kit::icon(
+                icons::PIN,
+                12.0,
+                rgb(pal.accent_text.to_rgb_u32()),
+            ))
+            .child("钉在桌面")
+            .into_any_element()
     }
 
     fn render_ocr_panel(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -3267,26 +3394,36 @@ impl Render for ClipboardPreview {
                         div()
                             .w_full()
                             .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(preview_sp(layout::SPACE_SM)))
                             .px(px(preview_sp(layout::SPACE_MD)))
                             .py(px(preview_sp(layout::SPACE_SM)))
                             .border_t(px(1.0))
                             .border_color(rgb(pal.hairline.to_rgb_u32()))
-                            .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
-                            .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
-                            .text_color(rgb(pal.muted.to_rgb_u32()))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(format!(
-                                "{} × {} · {}",
-                                item.image_width,
-                                item.image_height,
-                                if item.image_file.is_empty() {
-                                    "剪贴板历史"
-                                } else {
-                                    &item.image_file
-                                }
-                            )),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
+                                    .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
+                                    .text_color(rgb(pal.muted.to_rgb_u32()))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(format!(
+                                        "{} × {} · {}",
+                                        item.image_width,
+                                        item.image_height,
+                                        if item.image_file.is_empty() {
+                                            "剪贴板历史"
+                                        } else {
+                                            &item.image_file
+                                        }
+                                    )),
+                            )
+                            .child(self.render_pin_button(cx)),
                     )
                     .child(
                         div()
@@ -4450,7 +4587,11 @@ fn context_menu_position(
     window_width: f32,
     window_height: f32,
 ) -> (f32, f32) {
-    context_menu_position_for(pointer, window_width, window_height, CONTEXT_MENU_HEIGHT)
+    let menu_height = context_menu_height_for(
+        context_menu_entries(ClipboardKind::Text).len(),
+        Density::Comfortable,
+    );
+    context_menu_position_for(pointer, window_width, window_height, menu_height)
 }
 
 fn context_menu_position_for(
@@ -4488,6 +4629,9 @@ fn context_menu_entry_presentation(
             "Ctrl+P",
             pal.text,
         ),
+        ContextMenuEntry::Action(ClipboardAction::PinToDesktop) => {
+            ("钉在桌面", icons::PIN, "", pal.text)
+        }
         ContextMenuEntry::Action(ClipboardAction::OpenLocation) => {
             ("打开所在位置", icons::OPEN_LOCATION, "", pal.text)
         }
@@ -4551,6 +4695,42 @@ fn ocr_status_message(status: &OcrStatus) -> String {
         OcrStatus::Loading => "正在识别图片文字…".to_owned(),
         OcrStatus::Success(text) => format!("已识别图片文字，共 {} 字", text.chars().count()),
         OcrStatus::Error(message) => message.clone(),
+    }
+}
+
+fn pin_to_desktop_outcome(response: Option<&HostResponse>) -> PinToDesktopOutcome {
+    let Some(response) = response else {
+        return PinToDesktopOutcome {
+            message: "钉到桌面失败：宿主无响应".to_owned(),
+            is_error: true,
+            hide: false,
+        };
+    };
+    let error = body_string(&response.body, "error");
+    if response.status != 0 {
+        return PinToDesktopOutcome {
+            message: match error {
+                Some(error) => format!("钉到桌面失败：{error}"),
+                None => format!("钉到桌面失败（宿主错误 {}）", response.status),
+            },
+            is_error: true,
+            hide: false,
+        };
+    }
+    if body_bool(&response.body, "success") != Some(true) {
+        return PinToDesktopOutcome {
+            message: match error {
+                Some(error) => format!("钉到桌面失败：{error}"),
+                None => "无法钉到桌面，请确认图片仍然可用".to_owned(),
+            },
+            is_error: true,
+            hide: false,
+        };
+    }
+    PinToDesktopOutcome {
+        message: "已钉到桌面".to_owned(),
+        is_error: false,
+        hide: true,
     }
 }
 
@@ -5601,7 +5781,7 @@ mod tests {
 
         // Menu clamp keeps the compact menu inside the 440x560 window.
         let compact_menu =
-            9.0 * context_menu_item_height_for(Compact) + context_menu_padding_for(Compact);
+            context_menu_height_for(context_menu_entries(ClipboardKind::Image).len(), Compact);
         let (x, y) =
             context_menu_position_for(point(px(500.0), px(500.0)), 440.0, 560.0, compact_menu);
         assert!(x >= CONTEXT_MENU_MARGIN);
@@ -5614,7 +5794,7 @@ mod tests {
     fn context_menu_is_clamped_inside_window_bounds() {
         assert_eq!(
             context_menu_position(point(px(500.0), px(500.0)), 440.0, 560.0),
-            (196.0, 328.0)
+            (196.0, 256.0)
         );
         assert_eq!(
             context_menu_position(point(px(-20.0), px(-20.0)), 440.0, 560.0),
@@ -5668,13 +5848,29 @@ mod tests {
         let pal = crate::theme::palette_for(crate::theme::Appearance::default());
         let text = context_menu_entries(ClipboardKind::Text);
         assert!(!text.contains(&ContextMenuEntry::Ocr));
+        assert!(!text.contains(&ContextMenuEntry::Action(ClipboardAction::PinToDesktop)));
         assert!(text.contains(&ContextMenuEntry::ExportHistory));
         assert!(text.contains(&ContextMenuEntry::ImportHistory));
         assert_eq!(text.len(), 8);
 
         let image = context_menu_entries(ClipboardKind::Image);
+        assert!(image.contains(&ContextMenuEntry::Action(ClipboardAction::PinToDesktop)));
         assert!(image.contains(&ContextMenuEntry::Ocr));
-        assert_eq!(image.len(), 9);
+        assert_eq!(image.len(), 10);
+        assert!(image.len() <= CONTEXT_MENU_MAX_ENTRIES);
+        for kind in [ClipboardKind::Files, ClipboardKind::Color] {
+            assert!(!context_menu_entries(kind)
+                .contains(&ContextMenuEntry::Action(ClipboardAction::PinToDesktop)));
+        }
+
+        let (label, glyph, shortcut, color) = context_menu_entry_presentation(
+            ContextMenuEntry::Action(ClipboardAction::PinToDesktop),
+            false,
+        );
+        assert_eq!(label, "钉在桌面");
+        assert_eq!(glyph, icons::PIN);
+        assert_eq!(shortcut, "");
+        assert_eq!(color, pal.text);
 
         let (label, _, _, color) = context_menu_entry_presentation(ContextMenuEntry::Ocr, false);
         assert_eq!(label, "识别图片文字");
@@ -5686,10 +5882,89 @@ mod tests {
         assert_eq!(label, "删除");
         assert_eq!(color, pal.danger_text);
 
+        let image_menu_height =
+            context_menu_height_for(image.len(), crate::theme::Density::Comfortable);
         assert_eq!(
-            context_menu_position_for(point(px(500.0), px(500.0)), 440.0, 560.0, 332.0),
-            (196.0, 220.0)
+            context_menu_position_for(point(px(500.0), px(500.0)), 440.0, 560.0, image_menu_height),
+            (196.0, 184.0)
         );
+        assert!(image_menu_height + 2.0 * CONTEXT_MENU_MARGIN <= 560.0);
+    }
+
+    #[test]
+    fn pin_to_desktop_response_controls_hide_and_error_messages() {
+        let response = |status, body| HostResponse {
+            request_id: 1,
+            status,
+            body,
+        };
+        let success = pin_to_desktop_outcome(Some(&response(0, json!({ "success": true }))));
+        assert_eq!(
+            success,
+            PinToDesktopOutcome {
+                message: "已钉到桌面".to_owned(),
+                is_error: false,
+                hide: true,
+            }
+        );
+        let status_error = pin_to_desktop_outcome(Some(&response(
+            5,
+            json!({ "success": false, "error": "宿主忙" }),
+        )));
+        assert!(status_error.is_error);
+        assert!(!status_error.hide);
+        assert_eq!(status_error.message, "钉到桌面失败：宿主忙");
+        let status_error_without_message =
+            pin_to_desktop_outcome(Some(&response(7, json!({ "success": true }))));
+        assert!(status_error_without_message.is_error);
+        assert!(!status_error_without_message.hide);
+        assert_eq!(
+            status_error_without_message.message,
+            "钉到桌面失败（宿主错误 7）"
+        );
+        let rejected = pin_to_desktop_outcome(Some(&response(
+            0,
+            json!({ "success": false, "error": "图片文件不存在" }),
+        )));
+        assert!(rejected.is_error);
+        assert!(!rejected.hide);
+        assert_eq!(rejected.message, "钉到桌面失败：图片文件不存在");
+        let rejected_without_message =
+            pin_to_desktop_outcome(Some(&response(0, json!({ "success": false }))));
+        assert!(rejected_without_message.is_error);
+        assert!(!rejected_without_message.hide);
+        assert_eq!(
+            rejected_without_message.message,
+            "无法钉到桌面，请确认图片仍然可用"
+        );
+        // `cancelled` is not part of the pinImage contract: success:false is a failure.
+        let cancelled = pin_to_desktop_outcome(Some(&response(
+            0,
+            json!({ "success": false, "cancelled": true }),
+        )));
+        assert!(cancelled.is_error);
+        assert!(!cancelled.hide);
+        let missing = pin_to_desktop_outcome(None);
+        assert!(missing.is_error);
+        assert!(!missing.hide);
+        assert_eq!(missing.message, "钉到桌面失败：宿主无响应");
+    }
+
+    #[test]
+    fn pin_ui_state_allows_one_in_flight_request_at_a_time() {
+        let mut pin = PinUiState::default();
+        assert_eq!(pin.in_flight, None);
+        assert!(pin.begin(7));
+        assert_eq!(pin.in_flight, Some(7));
+        assert!(!pin.begin(7));
+        assert!(!pin.begin(9));
+        assert_eq!(pin.in_flight, Some(7));
+        assert!(!pin.finish(9));
+        assert_eq!(pin.in_flight, Some(7));
+        assert!(pin.finish(7));
+        assert_eq!(pin.in_flight, None);
+        assert!(pin.begin(9));
+        assert!(pin.finish(9));
     }
 
     #[test]
