@@ -248,6 +248,464 @@ pub const fn glass_gradient() -> (ColorToken, ColorToken) {
     (colors::BG_TOP, colors::BG_BOTTOM)
 }
 
+// ── GPUI v2 appearance and dynamic palette ─────────────────────────────────
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl ThemeMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "dark" => Some(Self::Dark),
+            "light" => Some(Self::Light),
+            "system" => Some(Self::System),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+            Self::System => "system",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Accent {
+    #[default]
+    Blue,
+    Violet,
+    Emerald,
+    Amber,
+    Rose,
+}
+
+impl Accent {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "blue" => Some(Self::Blue),
+            "violet" => Some(Self::Violet),
+            "emerald" => Some(Self::Emerald),
+            "amber" => Some(Self::Amber),
+            "rose" => Some(Self::Rose),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Blue => "blue",
+            Self::Violet => "violet",
+            Self::Emerald => "emerald",
+            Self::Amber => "amber",
+            Self::Rose => "rose",
+        }
+    }
+
+    pub const ALL: [Self; 5] = [
+        Self::Blue,
+        Self::Violet,
+        Self::Emerald,
+        Self::Amber,
+        Self::Rose,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+impl Density {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "comfortable" => Some(Self::Comfortable),
+            "compact" => Some(Self::Compact),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Comfortable => "comfortable",
+            Self::Compact => "compact",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Appearance {
+    pub theme: ThemeMode,
+    pub accent: Accent,
+    pub density: Density,
+}
+
+impl Appearance {
+    /// Leniently parses a host event payload. Missing or invalid fields keep
+    /// the current defaults; `None` is only returned for non-object payloads.
+    pub fn from_value(value: &serde_json::Value) -> Option<Self> {
+        let object = value.as_object()?;
+        let nested = object
+            .get("appearance")
+            .and_then(serde_json::Value::as_object);
+        let source = nested.unwrap_or(object);
+        let text = |key: &str| source.get(key).and_then(serde_json::Value::as_str);
+        Some(Self {
+            theme: text("theme").and_then(ThemeMode::parse).unwrap_or_default(),
+            accent: text("accent").and_then(Accent::parse).unwrap_or_default(),
+            density: text("density").and_then(Density::parse).unwrap_or_default(),
+        })
+    }
+
+    pub fn density_scale(self) -> f32 {
+        density_scale(self.density)
+    }
+}
+
+/// Compact density shrinks row heights, padding and gaps by about 18%.
+pub const fn density_scale(density: Density) -> f32 {
+    match density {
+        Density::Comfortable => 1.0,
+        Density::Compact => 0.82,
+    }
+}
+
+/// Scales a base row height (DIP) for the active density.
+pub fn density_row_height(density: Density, comfortable_height: f32) -> f32 {
+    comfortable_height * density_scale(density)
+}
+
+/// Scales a base spacing/padding metric (DIP) for the active density.
+pub fn density_space(density: Density, comfortable_space: f32) -> f32 {
+    comfortable_space * density_scale(density)
+}
+
+/// Resolves `system` by reading `HKCU\...\Themes\Personalize\AppsUseLightTheme`
+/// (1 = light, anything else or read failure = dark).
+pub fn system_theme() -> ThemeMode {
+    system_theme_from_registry_value(read_apps_use_light_theme())
+}
+
+/// Pure mapping used by tests and by [`system_theme`].
+pub fn system_theme_from_registry_value(value: Option<u32>) -> ThemeMode {
+    match value {
+        Some(1) => ThemeMode::Light,
+        _ => ThemeMode::Dark,
+    }
+}
+
+pub fn resolve_theme(theme: ThemeMode) -> ThemeMode {
+    match theme {
+        ThemeMode::System => system_theme(),
+        other => other,
+    }
+}
+
+#[cfg(windows)]
+fn read_apps_use_light_theme() -> Option<u32> {
+    use std::ffi::c_void;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(
+            hkey: *mut c_void,
+            sub_key: *const u16,
+            options: u32,
+            sam: u32,
+            result: *mut *mut c_void,
+        ) -> i32;
+        fn RegQueryValueExW(
+            hkey: *mut c_void,
+            value_name: *const u16,
+            reserved: *mut u32,
+            value_type: *mut u32,
+            data: *mut u8,
+            data_len: *mut u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: *mut c_void) -> i32;
+    }
+
+    const HKEY_CURRENT_USER: *mut c_void = 0x8000_0001usize as *mut c_void;
+    const KEY_READ: u32 = 0x20019;
+    const REG_DWORD: u32 = 4;
+
+    let sub_key: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let value_name: Vec<u16> = "AppsUseLightTheme"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let mut hkey: *mut c_void = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, sub_key.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            return None;
+        }
+        let mut value_type = 0u32;
+        let mut data = 0u32;
+        let mut data_len = std::mem::size_of::<u32>() as u32;
+        let status = RegQueryValueExW(
+            hkey,
+            value_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut value_type,
+            (&mut data as *mut u32).cast::<u8>(),
+            &mut data_len,
+        );
+        RegCloseKey(hkey);
+        if status == 0 && value_type == REG_DWORD && data_len >= 4 {
+            Some(data)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn read_apps_use_light_theme() -> Option<u32> {
+    None
+}
+
+/// Complete semantic palette consumed by GPUI windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    pub bg_top: ColorToken,
+    pub bg_bottom: ColorToken,
+    pub bg: ColorToken,
+    pub sidebar: ColorToken,
+    pub card: ColorToken,
+    pub card_hover: ColorToken,
+    pub field: ColorToken,
+    pub field_hover: ColorToken,
+    pub hover: ColorToken,
+    pub selected: ColorToken,
+    pub chip_on: ColorToken,
+    pub chip_on_text: ColorToken,
+    pub track: ColorToken,
+    pub text: ColorToken,
+    pub muted: ColorToken,
+    pub subtle: ColorToken,
+    pub accent: ColorToken,
+    pub accent_hover: ColorToken,
+    pub accent_text: ColorToken,
+    pub accent_soft: ColorToken,
+    pub danger: ColorToken,
+    pub danger_text: ColorToken,
+    pub success: ColorToken,
+    pub warning: ColorToken,
+    pub keycap: ColorToken,
+    pub hairline: ColorToken,
+    pub hairline_strong: ColorToken,
+    pub tile: ColorToken,
+    pub launcher_selection_fill: ColorToken,
+    pub scrollbar_track: ColorToken,
+    pub scrollbar_thumb: ColorToken,
+    pub scrollbar_thumb_hover: ColorToken,
+}
+
+#[derive(Clone, Copy)]
+struct AccentColors {
+    accent: ColorToken,
+    hover: ColorToken,
+    text: ColorToken,
+    soft: ColorToken,
+}
+
+fn accent_colors(light: bool, accent: Accent) -> AccentColors {
+    if light {
+        match accent {
+            Accent::Blue => AccentColors {
+                accent: ColorToken::new(37, 99, 235),
+                hover: ColorToken::new(29, 78, 216),
+                text: ColorToken::new(29, 78, 216),
+                soft: ColorToken::new(219, 234, 254),
+            },
+            Accent::Violet => AccentColors {
+                accent: ColorToken::new(124, 58, 237),
+                hover: ColorToken::new(109, 40, 217),
+                text: ColorToken::new(91, 33, 182),
+                soft: ColorToken::new(237, 233, 254),
+            },
+            Accent::Emerald => AccentColors {
+                accent: ColorToken::new(16, 185, 129),
+                hover: ColorToken::new(5, 150, 105),
+                text: ColorToken::new(4, 120, 87),
+                soft: ColorToken::new(209, 250, 229),
+            },
+            Accent::Amber => AccentColors {
+                accent: ColorToken::new(217, 119, 6),
+                hover: ColorToken::new(180, 83, 9),
+                text: ColorToken::new(146, 64, 14),
+                soft: ColorToken::new(254, 243, 199),
+            },
+            Accent::Rose => AccentColors {
+                accent: ColorToken::new(225, 29, 72),
+                hover: ColorToken::new(190, 18, 60),
+                text: ColorToken::new(190, 18, 60),
+                soft: ColorToken::new(255, 228, 230),
+            },
+        }
+    } else {
+        match accent {
+            Accent::Blue => AccentColors {
+                accent: colors::ACCENT,
+                hover: colors::ACCENT_HOVER,
+                text: colors::ACCENT_TEXT,
+                soft: colors::ACCENT_SOFT,
+            },
+            Accent::Violet => AccentColors {
+                accent: ColorToken::new(139, 92, 246),
+                hover: ColorToken::new(167, 139, 250),
+                text: ColorToken::new(196, 181, 253),
+                soft: ColorToken::new(51, 35, 90),
+            },
+            Accent::Emerald => AccentColors {
+                accent: ColorToken::new(16, 185, 129),
+                hover: ColorToken::new(52, 211, 153),
+                text: ColorToken::new(110, 231, 183),
+                soft: ColorToken::new(18, 61, 50),
+            },
+            Accent::Amber => AccentColors {
+                accent: ColorToken::new(245, 158, 11),
+                hover: ColorToken::new(251, 191, 36),
+                text: ColorToken::new(252, 211, 77),
+                soft: ColorToken::new(74, 52, 18),
+            },
+            Accent::Rose => AccentColors {
+                accent: ColorToken::new(244, 63, 94),
+                hover: ColorToken::new(251, 113, 133),
+                text: ColorToken::new(253, 164, 175),
+                soft: ColorToken::new(77, 29, 42),
+            },
+        }
+    }
+}
+
+fn dark_palette(accent: Accent) -> Palette {
+    let accent = accent_colors(false, accent);
+    Palette {
+        bg_top: colors::BG_TOP,
+        bg_bottom: colors::BG_BOTTOM,
+        bg: colors::BG,
+        sidebar: colors::SIDEBAR,
+        card: colors::CARD,
+        card_hover: colors::CARD_HOVER,
+        field: colors::FIELD,
+        field_hover: colors::FIELD_HOVER,
+        hover: colors::HOVER,
+        selected: colors::SELECTED,
+        chip_on: colors::CHIP_ON,
+        chip_on_text: colors::CHIP_ON_TEXT,
+        track: colors::TRACK,
+        text: colors::TEXT,
+        muted: colors::MUTED,
+        subtle: colors::SUBTLE,
+        accent: accent.accent,
+        accent_hover: accent.hover,
+        accent_text: accent.text,
+        accent_soft: accent.soft,
+        danger: colors::DANGER,
+        danger_text: colors::DANGER_TEXT,
+        success: colors::SUCCESS,
+        warning: colors::WARNING,
+        keycap: colors::KEYCAP,
+        hairline: colors::HAIRLINE,
+        hairline_strong: colors::HAIRLINE_STRONG,
+        tile: colors::TILE,
+        launcher_selection_fill: colors::LAUNCHER_SELECTION_FILL,
+        scrollbar_track: colors::SCROLLBAR_TRACK,
+        scrollbar_thumb: colors::SCROLLBAR_THUMB,
+        scrollbar_thumb_hover: colors::SCROLLBAR_THUMB_HOVER,
+    }
+}
+
+fn light_palette(accent: Accent) -> Palette {
+    let accent = accent_colors(true, accent);
+    Palette {
+        bg_top: ColorToken::new(247, 248, 251),
+        bg_bottom: ColorToken::new(238, 241, 246),
+        bg: ColorToken::new(244, 245, 248),
+        sidebar: ColorToken::new(235, 238, 244),
+        card: ColorToken::new(255, 255, 255),
+        card_hover: ColorToken::new(243, 246, 251),
+        field: ColorToken::new(255, 255, 255),
+        field_hover: ColorToken::new(240, 244, 250),
+        hover: ColorToken::new(232, 237, 246),
+        selected: ColorToken::new(215, 229, 250),
+        chip_on: accent.soft,
+        chip_on_text: accent.text,
+        track: ColorToken::new(221, 226, 234),
+        text: ColorToken::new(27, 31, 39),
+        muted: ColorToken::new(78, 89, 105),
+        subtle: ColorToken::new(90, 101, 119),
+        accent: accent.accent,
+        accent_hover: accent.hover,
+        accent_text: accent.text,
+        accent_soft: accent.soft,
+        danger: ColorToken::new(220, 38, 38),
+        danger_text: ColorToken::new(185, 28, 28),
+        success: ColorToken::new(21, 128, 61),
+        warning: ColorToken::new(180, 83, 9),
+        keycap: ColorToken::new(232, 236, 243),
+        hairline: ColorToken::new(216, 222, 232),
+        hairline_strong: ColorToken::new(181, 190, 204),
+        tile: ColorToken::new(248, 249, 252),
+        launcher_selection_fill: ColorToken::new(215, 229, 250),
+        scrollbar_track: ColorToken::new(229, 233, 240),
+        scrollbar_thumb: ColorToken::new(167, 176, 191),
+        scrollbar_thumb_hover: ColorToken::new(127, 138, 156),
+    }
+}
+
+/// Builds the palette for an explicit appearance without reading global state.
+pub fn palette_for(appearance: Appearance) -> Palette {
+    match resolve_theme(appearance.theme) {
+        ThemeMode::Light => light_palette(appearance.accent),
+        _ => dark_palette(appearance.accent),
+    }
+}
+
+static APPEARANCE: std::sync::RwLock<Appearance> = std::sync::RwLock::new(Appearance {
+    theme: ThemeMode::Dark,
+    accent: Accent::Blue,
+    density: Density::Comfortable,
+});
+
+pub fn appearance() -> Appearance {
+    *APPEARANCE.read().unwrap_or_else(|error| error.into_inner())
+}
+
+pub fn set_appearance(appearance: Appearance) {
+    *APPEARANCE
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = appearance;
+}
+
+/// Palette for the current global appearance. Reads the Windows
+/// `AppsUseLightTheme` value when the theme mode is `system`.
+pub fn palette() -> Palette {
+    palette_for(appearance())
+}
+
+/// Effective theme (never returns `System`).
+pub fn effective_theme() -> ThemeMode {
+    resolve_theme(appearance().theme)
+}
+
+pub fn effective_density() -> Density {
+    appearance().density
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::Styled;
@@ -492,5 +950,183 @@ mod tests {
             contrast_ratio(ColorToken::new(0, 0, 0), ColorToken::new(255, 255, 255)),
             21.0
         );
+    }
+
+    #[test]
+    fn default_appearance_palette_matches_existing_dark_tokens() {
+        let pal = super::palette_for(super::Appearance::default());
+        assert_eq!(pal.bg, super::colors::BG);
+        assert_eq!(pal.card, super::colors::CARD);
+        assert_eq!(pal.text, super::colors::TEXT);
+        assert_eq!(pal.accent, super::colors::ACCENT);
+        assert_eq!(pal.accent_text, super::colors::ACCENT_TEXT);
+        assert_eq!(pal.danger_text, super::colors::DANGER_TEXT);
+        assert_eq!(pal.bg_top, BG_TOP);
+        assert_eq!(pal.bg_bottom, BG_BOTTOM);
+    }
+
+    #[test]
+    fn light_palette_meets_wcag_aa_for_text_and_semantics() {
+        for accent in super::Accent::ALL {
+            let pal = super::palette_for(super::Appearance {
+                theme: super::ThemeMode::Light,
+                accent,
+                density: super::Density::Comfortable,
+            });
+            for surface in [
+                pal.bg,
+                pal.card,
+                pal.sidebar,
+                pal.field,
+                pal.selected,
+                pal.tile,
+            ] {
+                assert!(
+                    contrast_ratio(pal.text, surface) >= 4.5,
+                    "text on light {accent:?} surface {surface:?} failed: {}",
+                    contrast_ratio(pal.text, surface)
+                );
+            }
+            for surface in [pal.bg, pal.card, pal.field] {
+                assert!(
+                    contrast_ratio(pal.muted, surface) >= 4.5,
+                    "muted on {accent:?} failed: {}",
+                    contrast_ratio(pal.muted, surface)
+                );
+                assert!(
+                    contrast_ratio(pal.subtle, surface) >= 4.5,
+                    "subtle on {accent:?} failed: {}",
+                    contrast_ratio(pal.subtle, surface)
+                );
+                assert!(
+                    contrast_ratio(pal.accent_text, surface) >= 4.5,
+                    "accent_text on {accent:?} failed: {}",
+                    contrast_ratio(pal.accent_text, surface)
+                );
+                assert!(
+                    contrast_ratio(pal.danger_text, surface) >= 4.5,
+                    "danger_text on {accent:?} failed: {}",
+                    contrast_ratio(pal.danger_text, surface)
+                );
+            }
+            assert!(
+                contrast_ratio(pal.accent_text, pal.accent_soft) >= 4.5,
+                "accent_text on soft {accent:?} failed: {}",
+                contrast_ratio(pal.accent_text, pal.accent_soft)
+            );
+            assert!(
+                contrast_ratio(pal.chip_on_text, pal.chip_on) >= 4.5,
+                "chip {accent:?} failed: {}",
+                contrast_ratio(pal.chip_on_text, pal.chip_on)
+            );
+        }
+    }
+
+    #[test]
+    fn dark_palette_accent_text_meets_wcag_aa_for_every_accent() {
+        for accent in super::Accent::ALL {
+            let pal = super::palette_for(super::Appearance {
+                theme: super::ThemeMode::Dark,
+                accent,
+                density: super::Density::Comfortable,
+            });
+            assert!(
+                contrast_ratio(pal.accent_text, pal.card) >= 4.5,
+                "{accent:?}"
+            );
+            assert!(contrast_ratio(pal.accent_text, pal.bg) >= 4.5, "{accent:?}");
+            assert!(
+                contrast_ratio(pal.accent_text, pal.accent_soft) >= 4.5,
+                "{accent:?}"
+            );
+            assert!(
+                contrast_ratio(pal.danger_text, pal.card) >= 4.5,
+                "{accent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn density_compact_scales_metrics_by_about_eighteen_percent() {
+        let comfortable = super::density_scale(super::Density::Comfortable);
+        let compact = super::density_scale(super::Density::Compact);
+        assert_eq!(comfortable, 1.0);
+        assert!((0.80..=0.85).contains(&compact), "{compact}");
+        assert_eq!(
+            super::density_row_height(super::Density::Comfortable, 64.0),
+            64.0
+        );
+        assert!(super::density_row_height(super::Density::Compact, 64.0) < 64.0);
+        assert!(super::density_space(super::Density::Compact, 12.0) < 12.0);
+        assert_eq!(
+            super::Appearance {
+                density: super::Density::Compact,
+                ..Default::default()
+            }
+            .density_scale(),
+            compact
+        );
+    }
+
+    #[test]
+    fn system_theme_reads_apps_use_light_theme_value() {
+        assert_eq!(
+            super::system_theme_from_registry_value(Some(1)),
+            super::ThemeMode::Light
+        );
+        assert_eq!(
+            super::system_theme_from_registry_value(Some(0)),
+            super::ThemeMode::Dark
+        );
+        assert_eq!(
+            super::system_theme_from_registry_value(None),
+            super::ThemeMode::Dark
+        );
+        assert_eq!(
+            super::resolve_theme(super::ThemeMode::Light),
+            super::ThemeMode::Light
+        );
+        assert_eq!(
+            super::resolve_theme(super::ThemeMode::Dark),
+            super::ThemeMode::Dark
+        );
+    }
+
+    #[test]
+    fn appearance_parses_lenient_event_payloads() {
+        let parsed = super::Appearance::from_value(&serde_json::json!({
+            "theme": "light",
+            "accent": "rose",
+            "density": "compact"
+        }))
+        .unwrap();
+        assert_eq!(parsed.theme, super::ThemeMode::Light);
+        assert_eq!(parsed.accent, super::Accent::Rose);
+        assert_eq!(parsed.density, super::Density::Compact);
+        let nested = super::Appearance::from_value(&serde_json::json!({
+            "appearance": {"theme": "system", "accent": "bogus"}
+        }))
+        .unwrap();
+        assert_eq!(nested.theme, super::ThemeMode::System);
+        assert_eq!(nested.accent, super::Accent::Blue);
+        assert_eq!(nested.density, super::Density::Comfortable);
+        assert!(super::Appearance::from_value(&serde_json::json!("light")).is_none());
+    }
+
+    #[test]
+    fn set_appearance_updates_global_palette_without_touching_dark_constants() {
+        let previous = super::appearance();
+        let light = super::Appearance {
+            theme: super::ThemeMode::Light,
+            accent: super::Accent::Emerald,
+            density: super::Density::Compact,
+        };
+        super::set_appearance(light);
+        assert_eq!(super::appearance(), light);
+        assert_eq!(super::palette(), super::palette_for(light));
+        assert_eq!(super::effective_theme(), super::ThemeMode::Light);
+        assert_eq!(super::effective_density(), super::Density::Compact);
+        super::set_appearance(previous);
+        assert_eq!(super::colors::BG, ColorToken::new(26, 29, 38));
     }
 }

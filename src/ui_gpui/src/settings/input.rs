@@ -8,12 +8,26 @@ use gpui::{
 
 use super::window::{SettingsView, HOTKEY_TEXT_INSET, INPUT_PADDING};
 use crate::settings_model::SettingsPage;
-use crate::theme::{colors, layout, typography};
+use crate::theme::{layout, palette, typography};
 use crate::ui_kit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum InputField {
     Hotkey(SettingsPage),
+    HotkeyEntry(usize),
+    HotkeyName(&'static str),
+    ExcludedApps,
+}
+
+pub(super) fn field_id(field: Option<InputField>) -> usize {
+    match field {
+        None => 0,
+        Some(InputField::Hotkey(_)) => 1,
+        Some(InputField::HotkeyEntry(index)) => 100 + index,
+        Some(InputField::HotkeyName("Toggle Spotlight")) => 2,
+        Some(InputField::HotkeyName(_)) => 3,
+        Some(InputField::ExcludedApps) => 4,
+    }
 }
 
 /// A focusable text field registered with the platform IME through GPUI's
@@ -33,7 +47,10 @@ impl Element for HotkeyInput {
     type PrepaintState = (<gpui::Div as Element>::PrepaintState, Option<ShapedLine>);
 
     fn id(&self) -> Option<ElementId> {
-        Some(gpui::ElementId::named_usize("settings-hotkey-input", 0))
+        Some(gpui::ElementId::named_usize(
+            "settings-hotkey-input",
+            field_id(self.field),
+        ))
     }
 
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
@@ -47,6 +64,7 @@ impl Element for HotkeyInput {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        let pal = palette();
         let mut field = div()
             .w_full()
             .h(px(36.))
@@ -58,25 +76,21 @@ impl Element for HotkeyInput {
             .rounded(px(layout::RADIUS_SMALL))
             .border_1()
             .border_color(rgb(if self.has_error {
-                colors::DANGER_TEXT.to_rgb_u32()
+                pal.danger_text.to_rgb_u32()
             } else {
-                colors::HAIRLINE.to_rgb_u32()
+                pal.hairline.to_rgb_u32()
             }))
-            .bg(rgb(colors::FIELD.to_rgb_u32()))
-            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+            .bg(rgb(pal.field.to_rgb_u32()))
+            .text_color(rgb(pal.text.to_rgb_u32()))
             .text_size(px(15.))
             .line_height(px(20.))
-            .hover(|style| style.bg(rgb(colors::FIELD_HOVER.to_rgb_u32())))
+            .hover(|style| style.bg(rgb(pal.field_hover.to_rgb_u32())))
             .track_focus(&self.focus)
             .tab_stop(!self.disabled)
-            .focus(|style| {
-                style
-                    .border_2()
-                    .border_color(rgb(colors::ACCENT.to_rgb_u32()))
-            })
+            .focus(|style| style.border_2().border_color(rgb(pal.accent.to_rgb_u32())))
             .when(self.disabled, |this| this.opacity(0.55).cursor_default());
         if self.focused {
-            field = field.border_color(rgb(colors::ACCENT.to_rgb_u32()));
+            field = field.border_color(rgb(pal.accent.to_rgb_u32()));
         }
         if !self.disabled {
             if let (Some(view), Some(field_id)) = (self.view.upgrade(), self.field) {
@@ -110,11 +124,7 @@ impl Element for HotkeyInput {
             }
         }
         field = field.child(div().absolute().left(px(INPUT_PADDING)).top(px(10.)).child(
-            ui_kit::icon(
-                ui_kit::icons::KEYBOARD,
-                16.,
-                rgb(colors::MUTED.to_rgb_u32()),
-            ),
+            ui_kit::icon(ui_kit::icons::KEYBOARD, 16., rgb(pal.muted.to_rgb_u32())),
         ));
         let (id, frame) =
             <gpui::Div as Element>::request_layout(&mut field, global_id, inspector_id, window, cx);
@@ -197,6 +207,7 @@ impl Element for HotkeyInput {
             let view = view.read(cx);
             (view.selection.clone(), view.input_scroll)
         };
+        let pal = palette();
         let line_height = window.line_height();
         let origin = point(
             text_bounds.left() - px(scroll),
@@ -218,7 +229,7 @@ impl Element for HotkeyInput {
                                 point(origin.x + start_x, origin.y),
                                 gpui::size(px(2.0), line_height),
                             ),
-                            rgb(colors::ACCENT.to_rgb_u32()),
+                            rgb(pal.accent.to_rgb_u32()),
                         ));
                     } else {
                         window.paint_quad(fill(
@@ -226,7 +237,12 @@ impl Element for HotkeyInput {
                                 point(origin.x + start_x, origin.y),
                                 gpui::size((end_x - start_x).max(px(1.0)), line_height),
                             ),
-                            rgba(0x0A84_FF55),
+                            rgba(
+                                (u32::from(pal.accent.r) << 24)
+                                    | (u32::from(pal.accent.g) << 16)
+                                    | (u32::from(pal.accent.b) << 8)
+                                    | 0x55,
+                            ),
                         ));
                     }
                 }
@@ -246,7 +262,7 @@ impl Element for HotkeyInput {
 }
 
 fn shape_input(window: &Window, text: &str, marked: Option<Range<usize>>) -> ShapedLine {
-    let color = gpui::Hsla::from(rgb(colors::TEXT.to_rgb_u32()));
+    let color = gpui::Hsla::from(rgb(palette().text.to_rgb_u32()));
     let run = TextRun {
         len: text.len(),
         font: typography::font(gpui::FontWeight::NORMAL),

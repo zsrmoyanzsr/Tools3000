@@ -39,20 +39,21 @@ pub(crate) fn handle_command(message: &HostMessage, bridge: &Bridge, cx: &mut As
             true,
         ),
         "appearance.changed" => {
-            // The current theme is deliberately dark. Acknowledge valid host
-            // appearance payloads without pretending to switch palettes yet.
-            SETTINGS_WINDOW.with(|slot| {
-                if let Some(handle) = *slot.borrow() {
-                    if let Ok(()) = handle.update(cx, |view, _, cx| {
-                        view.set_appearance(message.params.get("appearance"));
-                        cx.notify();
-                    }) {
-                        return;
+            let payload = message.params.get("appearance").unwrap_or(&message.params);
+            if let Some(appearance) = crate::theme::Appearance::from_value(payload) {
+                crate::theme::set_appearance(appearance);
+                SETTINGS_WINDOW.with(|slot| {
+                    if let Some(handle) = *slot.borrow() {
+                        if let Ok(()) = handle.update(cx, |view, _, cx| {
+                            view.set_appearance(appearance);
+                            cx.notify();
+                        }) {
+                            return;
+                        }
+                        slot.borrow_mut().take();
                     }
-                    slot.borrow_mut().take();
-                }
-            });
-            ()
+                });
+            }
         }
         _ => return false,
     }
@@ -241,6 +242,12 @@ fn page_from_navigation(value: Option<&str>) -> Option<SettingsPage> {
     } else if value.contains("capture") || value.contains("screenshot") || value.contains("截图")
     {
         SettingsPage::Capture
+    } else if value.contains("appearance") || value.contains("theme") || value.contains("外观") {
+        SettingsPage::Appearance
+    } else if value.contains("hotkey") || value.contains("快捷键") {
+        SettingsPage::Hotkeys
+    } else if value.contains("about") || value.contains("关于") {
+        SettingsPage::About
     } else if value.contains("general") || value.contains("常规") {
         SettingsPage::General
     } else {
@@ -282,6 +289,12 @@ mod tests {
             ("搜索", SettingsPage::Search),
             ("截图", SettingsPage::Capture),
             ("常规", SettingsPage::General),
+            ("/appearance", SettingsPage::Appearance),
+            ("外观", SettingsPage::Appearance),
+            ("hotkeys", SettingsPage::Hotkeys),
+            ("快捷键", SettingsPage::Hotkeys),
+            ("about", SettingsPage::About),
+            ("关于", SettingsPage::About),
         ] {
             assert_eq!(page_from_navigation(Some(value)), Some(expected));
         }

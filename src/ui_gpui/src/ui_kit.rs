@@ -6,11 +6,11 @@
 use std::time::Duration;
 
 use gpui::{
-    div, ease_in_out, ease_out_quint, px, rgb, rgba, Animation, AnimationExt, AnyElement,
-    ElementId, InteractiveElement, IntoElement, ParentElement, Styled,
+    div, ease_in_out, ease_out_quint, px, rgb, Animation, AnimationExt, AnyElement, ElementId,
+    InteractiveElement, IntoElement, ParentElement, Styled,
 };
 
-use crate::theme::{colors, typography};
+use crate::theme::{palette, typography};
 
 pub const SCROLLBAR_TRACK_WIDTH: f32 = 8.0;
 pub const SCROLLBAR_THUMB_WIDTH: f32 = 5.0;
@@ -142,6 +142,7 @@ pub fn render_scrollbar(
     track_height: f32,
     active: bool,
 ) -> AnyElement {
+    let pal = palette();
     div()
         .id(id)
         .absolute()
@@ -150,7 +151,7 @@ pub fn render_scrollbar(
         .w(px(SCROLLBAR_TRACK_WIDTH))
         .h(px(track_height))
         .rounded_full()
-        .bg(rgba(0xFFFFFF10))
+        .bg(rgb(pal.scrollbar_track.to_rgb_u32()))
         .child(
             div()
                 .absolute()
@@ -160,9 +161,9 @@ pub fn render_scrollbar(
                 .h(px(geometry.thumb_height))
                 .rounded_full()
                 .bg(rgb(if active {
-                    colors::SCROLLBAR_THUMB_HOVER.to_rgb_u32()
+                    pal.scrollbar_thumb_hover.to_rgb_u32()
                 } else {
-                    colors::SCROLLBAR_THUMB.to_rgb_u32()
+                    pal.scrollbar_thumb.to_rgb_u32()
                 })),
         )
         .into_any_element()
@@ -352,6 +353,7 @@ where
 
 /// Three-dot pulsing spinner used by loading states.
 pub fn spinner(size: f32) -> AnyElement {
+    let pal = palette();
     let dot = (size * 0.24).max(4.0);
     div()
         .flex()
@@ -362,7 +364,7 @@ pub fn spinner(size: f32) -> AnyElement {
             div()
                 .size(px(dot))
                 .rounded_full()
-                .bg(rgb(colors::ACCENT.to_rgb_u32()))
+                .bg(rgb(pal.accent.to_rgb_u32()))
                 .with_animation(
                     ("gpui-spinner-dot", index as usize),
                     loop_animation(SPINNER_PERIOD_MS),
@@ -378,13 +380,14 @@ pub fn spinner(size: f32) -> AnyElement {
 
 /// Rounded shimmer placeholder used for loading rows/cards.
 pub fn loading_shimmer(id: &'static str, width: f32, height: f32) -> AnyElement {
+    let pal = palette();
     let highlight = (width * 0.4).max(24.0);
     div()
         .relative()
         .w(px(width))
         .h(px(height))
         .rounded_full()
-        .bg(rgb(colors::FIELD.to_rgb_u32()))
+        .bg(rgb(pal.field.to_rgb_u32()))
         .overflow_hidden()
         .child(
             div()
@@ -393,7 +396,7 @@ pub fn loading_shimmer(id: &'static str, width: f32, height: f32) -> AnyElement 
                 .h_full()
                 .w(px(highlight))
                 .rounded_full()
-                .bg(rgb(colors::ACCENT_SOFT.to_rgb_u32()))
+                .bg(rgb(pal.accent_soft.to_rgb_u32()))
                 .with_animation(id, loop_animation(SHIMMER_PERIOD_MS), move |el, delta| {
                     el.left(px(-highlight + (width + highlight) * delta))
                 }),
