@@ -12,6 +12,8 @@
 #ifndef TOOLS3000_SEARCH_INSTALLEDAPPINDEX_H
 #define TOOLS3000_SEARCH_INSTALLEDAPPINDEX_H
 
+#include "core/utils/Export.h"
+
 #include <nlohmann/json.hpp>
 
 #include <atomic>
@@ -57,10 +59,10 @@ enum class RankingProfile {
     LauncherFirst = 2      // 启动器优先：所有命中的应用与系统命令处于最高梯队，文件紧随其后
 };
 
-RankingProfile parseRankingProfile(std::string_view raw) noexcept;
-const char* rankingProfileToString(RankingProfile profile) noexcept;
+TOOLS3000CORE_API RankingProfile parseRankingProfile(std::string_view raw) noexcept;
+TOOLS3000CORE_API const char* rankingProfileToString(RankingProfile profile) noexcept;
 
-class InstalledAppIndex final {
+class TOOLS3000CORE_API InstalledAppIndex final {
 public:
     static InstalledAppIndex& instance();
 
@@ -170,7 +172,7 @@ struct FrecencyRecord {
     int64_t lastRunEpochMs = 0;
 };
 
-class LauncherFrecencyStore final {
+class TOOLS3000CORE_API LauncherFrecencyStore final {
 public:
     static LauncherFrecencyStore& instance();
 
@@ -240,7 +242,7 @@ struct FusionOptions {
 };
 
 /// 3 档可配置结果优先级融合与去重引擎（纯函数，可直接用于防回退单元测试）
-nlohmann::json fuseSearchResults(
+TOOLS3000CORE_API nlohmann::json fuseSearchResults(
     const nlohmann::json& filesJson,
     const nlohmann::json& appsJson,
     const nlohmann::json& commandsJson,

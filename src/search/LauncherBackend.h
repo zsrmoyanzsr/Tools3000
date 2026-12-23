@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/utils/Export.h"
+
 #include <nlohmann/json.hpp>
 
 #include <cstddef>
@@ -53,7 +55,7 @@ struct LauncherActivationResult {
     std::string message;
 };
 
-class LauncherBackend final {
+class TOOLS3000CORE_API LauncherBackend final {
 public:
     // Call query/activate on the host UI thread. A GPUI bridge should post via
     // MainThreadDispatcher and copy the returned UTF-8 DTOs into its own thread.
@@ -73,6 +75,12 @@ public:
     // Persists/removes a pinned row snapshot in /search/launcherPins.
     bool setPinned(const LauncherRow& row, bool pinned, std::string* error = nullptr);
 
+    // Background uninstall-command cache diagnostics. Lookup never waits for the
+    // registry scan; callers can observe readiness/generation to refresh rows.
+    static std::wstring lookupUninstallCommand(std::wstring_view appName);
+    static bool uninstallLookupReady() noexcept;
+    static std::uint64_t uninstallRefreshGeneration() noexcept;
+
     const std::vector<LauncherRow>& rows() const noexcept { return m_rows; }
 
 private:
@@ -80,25 +88,25 @@ private:
 };
 
 // Pure helpers are exposed for offline regression tests and bridge adapters.
-LauncherDiskQuery parseLauncherDiskQuery(std::string_view query);
-std::vector<LauncherRow> launcherRowsFromJson(
+TOOLS3000CORE_API LauncherDiskQuery parseLauncherDiskQuery(std::string_view query);
+TOOLS3000CORE_API std::vector<LauncherRow> launcherRowsFromJson(
     const nlohmann::json& items,
     std::string_view query,
     std::string_view fallbackAction,
     bool fileLocation,
     std::size_t limit = 0);
-void appendLauncherRows(
+TOOLS3000CORE_API void appendLauncherRows(
     std::vector<LauncherRow>& rows,
     const nlohmann::json& items,
     std::string_view query,
     std::string_view fallbackAction,
     bool fileLocation,
     std::size_t limit = 0);
-void sortLauncherApps(nlohmann::json& apps);
-bool shouldHideAfterLauncherActivation(const LauncherActivationResult& result) noexcept;
+TOOLS3000CORE_API void sortLauncherApps(nlohmann::json& apps);
+TOOLS3000CORE_API bool shouldHideAfterLauncherActivation(const LauncherActivationResult& result) noexcept;
 
 // Normalizes the pin identity key (normalized path first, then id/title).
-std::string launcherPinKey(const LauncherRow& row);
-std::vector<LauncherRow> loadLauncherPinnedRows();
+TOOLS3000CORE_API std::string launcherPinKey(const LauncherRow& row);
+TOOLS3000CORE_API std::vector<LauncherRow> loadLauncherPinnedRows();
 
 }  // namespace tools3000::search

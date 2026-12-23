@@ -9,6 +9,7 @@
 
 #include "common/AtomicFile.h"
 #include "core/config/ConfigManager.h"
+#include "core/logger/Logger.h"
 #include "core/stats/FeatureUsage.h"
 #include "core/utils/WinUtils.h"
 
@@ -29,6 +30,7 @@
 #include <filesystem>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -2998,28 +3000,8 @@ bool runCommandLine(const std::wstring& command) {
     return ok;
 }
 
-std::mutex& uninstallMutex() {
-    static std::mutex mutex;
-    return mutex;
-}
-
-std::unordered_map<std::wstring, std::wstring>& uninstallCommandMap() {
-    static std::unordered_map<std::wstring, std::wstring> commands;
-    return commands;
-}
-
-std::atomic<bool>& uninstallReady() {
-    static std::atomic<bool> ready{false};
-    return ready;
-}
-
-std::atomic<bool>& uninstallLoading() {
-    static std::atomic<bool> loading{false};
-    return loading;
-}
-
-void loadUninstallCommandsLocked() {
-    auto scan = [](HKEY root, const wchar_t* path) {
+void scanUninstallCommands(std::unordered_map<std::wstring, std::wstring>& out) {
+    auto scan = [&out](HKEY root, const wchar_t* path) {
         HKEY key = nullptr;
         if (RegOpenKeyExW(root, path, 0, KEY_READ, &key) != ERROR_SUCCESS) return;
         for (DWORD index = 0;; ++index) {
@@ -3054,8 +3036,8 @@ void loadUninstallCommandsLocked() {
             wchar_t expanded[2048]{};
             ExpandEnvironmentStringsW(command, expanded, static_cast<DWORD>(std::size(expanded)));
             std::wstring keyName = lowerWide(display);
-            if (!keyName.empty() && uninstallCommandMap().find(keyName) == uninstallCommandMap().end()) {
-                uninstallCommandMap().emplace(std::move(keyName), expanded);
+            if (!keyName.empty() && out.find(keyName) == out.end()) {
+                out.emplace(std::move(keyName), expanded);
             }
         }
         RegCloseKey(key);
@@ -3063,51 +3045,143 @@ void loadUninstallCommandsLocked() {
     scan(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
     scan(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
     scan(HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
-    uninstallReady().store(true, std::memory_order_release);
 }
+
+// Registry uninstall cache: queries only read the current immutable snapshot
+// and never wait for a scan. Warmup/refresh runs on one owned background
+// worker (no detached threads), commits atomically and is joined on shutdown.
+class UninstallCommandCache final {
+public:
+    using CommandMap = std::unordered_map<std::wstring, std::wstring>;
+
+    static UninstallCommandCache& instance() {
+        static UninstallCommandCache cache;
+        return cache;
+    }
+
+    void warmup() { requestRefresh(); }
+
+    bool ready() const noexcept { return m_ready.load(std::memory_order_acquire); }
+    std::uint64_t generation() const noexcept { return m_generation.load(std::memory_order_acquire); }
+
+    // Never waits for the background scan. Returns the best cached command
+    // (empty while no snapshot exists or when the cached lookup is ambiguous).
+    std::wstring find(const std::wstring& appName) {
+        if (appName.size() < 2) return {};
+        const std::wstring key = lowerWide(appName);
+
+        std::shared_ptr<const CommandMap> snapshot;
+        bool stale = false;
+        {
+            std::lock_guard lock(m_snapshotMutex);
+            snapshot = m_commands;
+            stale = !snapshot || isStaleLocked();
+        }
+        if (stale) requestRefresh();
+        if (!snapshot) return {};
+
+        const auto exact = snapshot->find(key);
+        if (exact != snapshot->end()) return exact->second;
+        const std::wstring* matched = nullptr;
+        for (const auto& [display, command] : *snapshot) {
+            if (!uninstallDisplayMatchesForCache(display, key)) continue;
+            if (matched) return {};
+            matched = &command;
+        }
+        return matched ? *matched : std::wstring{};
+    }
+
+    void shutdown() {
+        m_stopping.store(true, std::memory_order_release);
+        std::thread workerToJoin;
+        {
+            std::lock_guard lock(m_workerMutex);
+            workerToJoin = std::move(m_worker);
+        }
+        if (workerToJoin.joinable()) workerToJoin.join();
+        m_workerRunning.store(false, std::memory_order_release);
+    }
+
+private:
+    UninstallCommandCache() = default;
+    ~UninstallCommandCache() { shutdown(); }
+
+    static bool uninstallDisplayMatchesForCache(const std::wstring& display, const std::wstring& app) {
+        if (display == app) return true;
+        if (app.size() < 2 || display.size() <= app.size()) return false;
+        if (display.compare(0, app.size(), app) != 0) return false;
+        const wchar_t sep = display[app.size()];
+        if (sep != L' ' && sep != L'(') return false;
+        bool versionHint = display.find(L"版本", app.size()) != std::wstring::npos;
+        for (size_t i = app.size(); i < display.size() && !versionHint; ++i) {
+            if (display[i] >= L'0' && display[i] <= L'9') versionHint = true;
+        }
+        return versionHint;
+    }
+
+    bool isStaleLocked() const noexcept {
+        constexpr uint64_t kRefreshTtlMs = 5ULL * 60ULL * 1000ULL;
+        const uint64_t now = GetTickCount64();
+        if (m_loadedTickMs == 0 || now < m_loadedTickMs) return true;
+        return (now - m_loadedTickMs) >= kRefreshTtlMs;
+    }
+
+    void requestRefresh() {
+        std::lock_guard workerLock(m_workerMutex);
+        if (m_stopping.load(std::memory_order_acquire)) return;
+        if (m_workerRunning.load(std::memory_order_acquire)) return;
+        {
+            std::lock_guard lock(m_snapshotMutex);
+            if (m_commands && !isStaleLocked()) return;
+        }
+        if (m_worker.joinable()) m_worker.join();
+        m_workerRunning.store(true, std::memory_order_release);
+        try {
+            m_worker = std::thread([this]() { runScan(); });
+        } catch (...) {
+            m_workerRunning.store(false, std::memory_order_release);
+            LOG_WARN("UninstallCommandCache: failed to start background registry scan");
+        }
+    }
+
+    void runScan() {
+        auto commands = std::make_shared<CommandMap>();
+        try {
+            scanUninstallCommands(*commands);
+        } catch (...) {
+            commands->clear();
+        }
+        const uint64_t completedTick = GetTickCount64();
+        {
+            std::lock_guard lock(m_snapshotMutex);
+            if (!m_stopping.load(std::memory_order_acquire)) {
+                m_commands = std::move(commands);
+                m_loadedTickMs = completedTick == 0 ? 1 : completedTick;
+                m_ready.store(true, std::memory_order_release);
+                m_generation.fetch_add(1, std::memory_order_acq_rel);
+            }
+        }
+        m_workerRunning.store(false, std::memory_order_release);
+    }
+
+    std::mutex m_snapshotMutex;
+    std::shared_ptr<const CommandMap> m_commands;
+    uint64_t m_loadedTickMs = 0;
+    std::atomic<bool> m_ready{false};
+    std::atomic<std::uint64_t> m_generation{0};
+
+    std::mutex m_workerMutex;
+    std::thread m_worker;
+    std::atomic<bool> m_workerRunning{false};
+    std::atomic<bool> m_stopping{false};
+};
 
 void prefetchUninstallCommands() {
-    if (uninstallReady().load(std::memory_order_acquire)) return;
-    bool expected = false;
-    if (!uninstallLoading().compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
-    std::thread([]() {
-        std::lock_guard lock(uninstallMutex());
-        loadUninstallCommandsLocked();
-        uninstallLoading().store(false, std::memory_order_release);
-    }).detach();
-}
-
-bool uninstallDisplayMatches(const std::wstring& display, const std::wstring& app) {
-    if (display == app) return true;
-    if (app.size() < 2 || display.size() <= app.size()) return false;
-    if (display.compare(0, app.size(), app) != 0) return false;
-    const wchar_t sep = display[app.size()];
-    if (sep != L' ' && sep != L'(') return false;
-    bool versionHint = display.find(L"版本", app.size()) != std::wstring::npos;
-    for (size_t i = app.size(); i < display.size() && !versionHint; ++i) {
-        if (display[i] >= L'0' && display[i] <= L'9') versionHint = true;
-    }
-    return versionHint;
+    UninstallCommandCache::instance().warmup();
 }
 
 std::wstring findUninstallCommand(const std::wstring& appName) {
-    if (!uninstallReady().load(std::memory_order_acquire)) {
-        prefetchUninstallCommands();
-        return {};
-    }
-    const std::wstring key = lowerWide(appName);
-    if (key.size() < 2) return {};
-    std::lock_guard lock(uninstallMutex());
-    const auto& commands = uninstallCommandMap();
-    const auto exact = commands.find(key);
-    if (exact != commands.end()) return exact->second;
-    const std::wstring* matched = nullptr;
-    for (const auto& [display, command] : commands) {
-        if (!uninstallDisplayMatches(display, key)) continue;
-        if (matched) return {};
-        matched = &command;
-    }
-    return matched ? *matched : std::wstring{};
+    return UninstallCommandCache::instance().find(appName);
 }
 
 LauncherRow makeEverythingRow(std::string_view query, bool chinese, bool installed) {
@@ -3225,6 +3299,18 @@ bool shouldHideAfterLauncherActivation(const LauncherActivationResult& result) n
 void LauncherBackend::warmup() {
     InstalledAppIndex::instance().warmupAsync();
     launcher_backend_detail::prefetchUninstallCommands();
+}
+
+std::wstring LauncherBackend::lookupUninstallCommand(std::wstring_view appName) {
+    return launcher_backend_detail::UninstallCommandCache::instance().find(std::wstring(appName));
+}
+
+bool LauncherBackend::uninstallLookupReady() noexcept {
+    return launcher_backend_detail::UninstallCommandCache::instance().ready();
+}
+
+std::uint64_t LauncherBackend::uninstallRefreshGeneration() noexcept {
+    return launcher_backend_detail::UninstallCommandCache::instance().generation();
 }
 
 namespace {

@@ -160,7 +160,17 @@ set_property(SOURCE src/Tools3000.rc PROPERTY OBJECT_DEPENDS
 )
 
 # ── 1. Tools3000Core (动态库) ───────────────────────────────────────────────────────
-add_library(Tools3000Core SHARED ${CORE_SOURCES} "${CMAKE_BINARY_DIR}/generated/Tools3000Version.cpp")
+# Shared offline search runtime: the host exe, Plugin_Search and search unit tests
+# all import this single InstalledAppIndex / LauncherBackend / Frecency instance.
+set(TOOLS3000_CORE_SEARCH_SOURCES
+    src/search/InstalledAppIndex.cpp
+    src/search/BrowserBookmarkIndex.cpp
+    src/search/SystemCommandCatalog.cpp
+    src/search/GhostDownloadBridge.cpp
+    src/search/LinkOpenRules.cpp
+    src/service/PinyinEngine.cpp
+)
+add_library(Tools3000Core SHARED ${CORE_SOURCES} ${TOOLS3000_CORE_SEARCH_SOURCES} "${CMAKE_BINARY_DIR}/generated/Tools3000Version.cpp")
 tools3000_add_version_resource(Tools3000Core "Tools3000 Core Runtime" "Tools3000Core.dll" VFT_DLL)
 target_compile_definitions(Tools3000Core PRIVATE TOOLS3000CORE_EXPORTS)
 target_include_directories(Tools3000Core PUBLIC
@@ -171,6 +181,7 @@ target_include_directories(Tools3000Core PUBLIC
 target_link_libraries(Tools3000Core PUBLIC
     spdlog::spdlog nlohmann_json::nlohmann_json sol2::sol2 ${LUA_LIBRARIES} fmt::fmt ZLIB::ZLIB
     user32 shell32 advapi32 dbghelp psapi shlwapi winhttp crypt32 bcrypt uiautomationcore oleaut32 ole32 dwmapi gdiplus imm32 shcore propsys windowsapp
+    version windowscodecs
     d2d1 dwrite d3d11 dxgi dcomp wbemuuid
 )
 
@@ -543,12 +554,11 @@ target_link_libraries(ocr_objects PUBLIC Tools3000Core
     d2d1 dwrite d3d11 dxgi dwmapi windowscodecs shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 winhttp windowsapp Shcore
 )
 
-# 8. search_objects (共享索引/属性源文件 — 供 Plugin_Search 与 Search 单测零重复编译共享)
+# 8. search_objects (共享搜索辅助源文件 — InstalledAppIndex/LauncherBackend 已收敛到 Tools3000Core)
 set(SEARCH_OBJECT_SOURCES
     src/search/SearchPropertyExtractor.cpp
     src/search/BrowserBookmarkIndex.cpp
     src/search/SystemCommandCatalog.cpp
-    src/search/InstalledAppIndex.cpp
     src/search/GhostDownloadBridge.cpp
     src/search/LinkOpenRules.cpp
 )

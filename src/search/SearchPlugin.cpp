@@ -1331,7 +1331,8 @@ public:
         if (!initializePipeEndpoint()) return false;
         g_searchWindowExplicitlyShown.store(false);
         tools3000::search::InstalledAppIndex::instance().setPortableAppDirs(readPortableAppDirsFromConfig());
-        // Alt+Space 走主进程原生启动器自己的索引。插件这份单例等旧搜索窗真正打开再预热，避免双份常驻。
+        // InstalledAppIndex 由 Tools3000Core 单实例托管，主进程启动器与插件共享同一份缓存；
+        // 这里仅在旧搜索窗真正打开时触发预热（warmupAsync 幂等，不重复扫描）。
         syncSearchPreviewShortcutToHook(
             tools3000::core::ConfigManager::instance().get<std::string>(
                 "/search/previewShortcut", tools3000::core::kDefaultSearchPreviewShortcut));
@@ -2698,7 +2699,9 @@ public:
         g_memoryPolicySynced.store(false, std::memory_order_release);
         closeAllPooledPipes();
         tools3000::search::BrowserBookmarkIndex::instance().clearCache();
-        tools3000::search::InstalledAppIndex::instance().shutdown();
+        // InstalledAppIndex is process-wide in Tools3000Core and shared with the
+        // host launcher; unloading this plugin must not tear down host state.
+        // The process exit path owns its shutdown via the singleton destructor.
         tools3000::search::LauncherFrecencyStore::instance().flush();
         tools3000::core::MessageBridge::instance().unregisterHandlersByPrefix("search.");
         // 索引服务一旦因显式搜索需求启动，即独立常驻。
