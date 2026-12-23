@@ -256,6 +256,7 @@ pub enum ClipboardAction {
     PastePlainText,
     Copy,
     TogglePin,
+    PinToDesktop,
     OpenLocation,
     Delete,
     Close,
@@ -584,6 +585,11 @@ pub fn should_hide_after_paste(hide_on_paste: bool) -> bool {
 
 pub fn can_open_location(kind: ClipboardKind) -> bool {
     matches!(kind, ClipboardKind::Image | ClipboardKind::Files)
+}
+
+/// Only image entries can be pinned to the desktop as temporary picture windows.
+pub fn can_pin_to_desktop(kind: ClipboardKind) -> bool {
+    matches!(kind, ClipboardKind::Image)
 }
 
 /// Deterministic relative time formatter. `now_ms` is injected by the caller.
@@ -1038,6 +1044,7 @@ mod tests {
         assert_eq!(ClipboardKind::Files.as_str(), "files");
         assert_eq!(ClipboardKind::Color.as_str(), "color");
         assert_eq!(ClipboardAction::Copy, ClipboardAction::Copy);
+        assert_eq!(ClipboardAction::PinToDesktop, ClipboardAction::PinToDesktop);
         assert_eq!(ClipboardAction::OpenLocation, ClipboardAction::OpenLocation);
         assert!(should_paste_on_single_click(true));
         assert!(!should_paste_on_single_click(false));
@@ -1047,6 +1054,10 @@ mod tests {
         assert!(can_open_location(ClipboardKind::Files));
         assert!(!can_open_location(ClipboardKind::Text));
         assert!(!can_open_location(ClipboardKind::Color));
+        assert!(can_pin_to_desktop(ClipboardKind::Image));
+        assert!(!can_pin_to_desktop(ClipboardKind::Text));
+        assert!(!can_pin_to_desktop(ClipboardKind::Files));
+        assert!(!can_pin_to_desktop(ClipboardKind::Color));
     }
 
     #[test]
