@@ -27,8 +27,9 @@ use crate::launcher_model::{
     LauncherQueryState, LauncherRow, LOCAL_CALC_ACTION, LOCAL_WEB_ACTION,
 };
 use crate::theme::{
-    colors, layout as geometry,
+    density_row_height, density_space, effective_density, layout as geometry,
     typography::{self, font as configured_font},
+    Density,
 };
 use crate::ui_kit::{self, icons, ScrollbarGeometry};
 use crate::window_shell::{hide_window, is_window_visible, show_window, window_hwnd};
@@ -63,23 +64,75 @@ impl WorkArea {
     }
 }
 
-fn launcher_height(result_rows: usize) -> f32 {
-    let visible = result_rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
-    geometry::LAUNCHER_QUERY_HEIGHT
-        + visible as f32 * geometry::LAUNCHER_ROW_HEIGHT
-        + geometry::LAUNCHER_FOOTER_HEIGHT
-        + geometry::LAUNCHER_BOTTOM_GAP
+fn query_height_for(density: Density) -> f32 {
+    density_space(density, geometry::LAUNCHER_QUERY_HEIGHT)
 }
 
-fn launcher_scrollbar(first_visible: usize, total_rows: usize) -> Option<ScrollbarGeometry> {
+fn row_height_for(density: Density) -> f32 {
+    density_row_height(density, geometry::LAUNCHER_ROW_HEIGHT)
+}
+
+fn footer_height_for(density: Density) -> f32 {
+    density_space(density, geometry::LAUNCHER_FOOTER_HEIGHT)
+}
+
+fn bottom_gap_for(density: Density) -> f32 {
+    density_space(density, geometry::LAUNCHER_BOTTOM_GAP)
+}
+
+/// Launcher window height in DIP for the active density. The 640 DIP width,
+/// 8 visible row cap and scrolling contract are unaffected by density.
+fn launcher_height_for(density: Density, result_rows: usize) -> f32 {
+    let visible = result_rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
+    query_height_for(density)
+        + visible as f32 * row_height_for(density)
+        + footer_height_for(density)
+        + bottom_gap_for(density)
+}
+
+fn launcher_height(result_rows: usize) -> f32 {
+    launcher_height_for(effective_density(), result_rows)
+}
+
+fn query_height() -> f32 {
+    query_height_for(effective_density())
+}
+
+fn row_height() -> f32 {
+    row_height_for(effective_density())
+}
+
+fn footer_height() -> f32 {
+    footer_height_for(effective_density())
+}
+
+fn bottom_gap() -> f32 {
+    bottom_gap_for(effective_density())
+}
+
+/// Scales a base spacing/padding metric (DIP) for the active density.
+fn sp(base: f32) -> f32 {
+    density_space(effective_density(), base)
+}
+
+fn launcher_scrollbar_for(
+    density: Density,
+    first_visible: usize,
+    total_rows: usize,
+) -> Option<ScrollbarGeometry> {
     let viewport_rows = total_rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
-    let track_height = viewport_rows as f32 * geometry::LAUNCHER_ROW_HEIGHT;
+    let row_height = row_height_for(density);
+    let track_height = viewport_rows as f32 * row_height;
     ui_kit::vertical_scrollbar(
         track_height,
         track_height,
-        total_rows as f32 * geometry::LAUNCHER_ROW_HEIGHT,
-        first_visible as f32 * geometry::LAUNCHER_ROW_HEIGHT,
+        total_rows as f32 * row_height,
+        first_visible as f32 * row_height,
     )
+}
+
+fn launcher_scrollbar(first_visible: usize, total_rows: usize) -> Option<ScrollbarGeometry> {
+    launcher_scrollbar_for(effective_density(), first_visible, total_rows)
 }
 
 fn scrollbar_hit_test(
@@ -92,8 +145,12 @@ fn scrollbar_hit_test(
         && (list_top..=list_top + list_height).contains(&position.1)
 }
 
+fn scrollbar_selection_for(density: Density, offset: f32) -> usize {
+    (offset / row_height_for(density)).round() as usize
+}
+
 fn scrollbar_selection(offset: f32) -> usize {
-    (offset / geometry::LAUNCHER_ROW_HEIGHT).round() as usize
+    scrollbar_selection_for(effective_density(), offset)
 }
 
 fn launcher_position(work_area: WorkArea, window_width: i32, window_height: i32) -> (i32, i32) {
@@ -106,7 +163,9 @@ fn launcher_position(work_area: WorkArea, window_width: i32, window_height: i32)
 fn launcher_geometry(work_area: WorkArea, dpi: u32, height: f32) -> (i32, i32, i32, i32) {
     let scale = dpi.max(96) as f32 / 96.0;
     let width = (geometry::LAUNCHER_WIDTH * scale).round() as i32;
-    let height = (height * scale).round() as i32;
+    // Density-scaled heights are fractional DIP; round the physical height
+    // up so the last row and footer are never clipped by a sub-pixel shortfall.
+    let height = (height * scale).ceil() as i32;
     let (x, y) = launcher_position(work_area, width, height);
     (x, y, width, height)
 }
@@ -213,8 +272,21 @@ struct LauncherNotice {
     is_error: bool,
 }
 
+fn context_menu_item_height_for(density: Density) -> f32 {
+    density_row_height(density, CONTEXT_MENU_ITEM_HEIGHT)
+}
+
+fn context_menu_padding_for(density: Density) -> f32 {
+    density_space(density, CONTEXT_MENU_PADDING)
+}
+
+fn context_menu_height_for(density: Density, item_count: usize) -> f32 {
+    item_count as f32 * context_menu_item_height_for(density)
+        + context_menu_padding_for(density) * 2.0
+}
+
 fn context_menu_height(item_count: usize) -> f32 {
-    item_count as f32 * CONTEXT_MENU_ITEM_HEIGHT + CONTEXT_MENU_PADDING * 2.0
+    context_menu_height_for(effective_density(), item_count)
 }
 
 fn launcher_context_menu_position(
@@ -236,9 +308,7 @@ fn keyboard_context_menu_pointer(row_index: usize, scroll_offset: usize) -> (f32
     let visible = row_index.saturating_sub(scroll_offset);
     (
         geometry::LAUNCHER_WIDTH * 0.5,
-        geometry::LAUNCHER_QUERY_HEIGHT
-            + visible as f32 * geometry::LAUNCHER_ROW_HEIGHT
-            + geometry::LAUNCHER_ROW_HEIGHT * 0.5,
+        query_height() + visible as f32 * row_height() + row_height() * 0.5,
     )
 }
 
@@ -538,7 +608,8 @@ fn launcher_icon_glyph(row: &LauncherRow) -> &'static str {
 }
 
 fn launcher_icon_placeholder(glyph: &'static str) -> AnyElement {
-    ui_kit::icon(glyph, 20.0, rgb(colors::MUTED.to_rgb_u32()).into())
+    let pal = crate::theme::palette();
+    ui_kit::icon(glyph, 20.0, rgb(pal.muted.to_rgb_u32()).into())
 }
 
 /// Only hand local image files to GPUI. The host also supplies executable and
@@ -588,61 +659,64 @@ fn launcher_icon(icon_path: &str, glyph: &'static str) -> AnyElement {
 }
 
 fn keycap(text: impl Into<SharedString>, selected: bool) -> AnyElement {
+    let pal = crate::theme::palette();
     div()
-        .h(px(24.0))
-        .px(px(8.0))
+        .h(px(sp(24.0)))
+        .px(px(sp(8.0)))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(6.0))
         .border_1()
-        .border_color(rgba(0xFFFFFF0C))
-        .bg(rgb(colors::KEYCAP.to_rgb_u32()))
+        .border_color(rgb(pal.hairline.to_rgb_u32()))
+        .bg(rgb(pal.keycap.to_rgb_u32()))
         .text_size(px(typography::LAUNCHER_BADGE_SIZE))
         .line_height(px(typography::LAUNCHER_BADGE_LINE))
         .text_color(rgb(if selected {
-            colors::TEXT.to_rgb_u32()
+            pal.text.to_rgb_u32()
         } else {
-            colors::MUTED.to_rgb_u32()
+            pal.muted.to_rgb_u32()
         }))
         .child(text.into())
         .into_any_element()
 }
 
 fn footer_keycap(text: &'static str) -> AnyElement {
+    let pal = crate::theme::palette();
     div()
-        .h(px(18.0))
-        .px(px(6.0))
+        .h(px(sp(18.0)))
+        .px(px(sp(6.0)))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(4.0))
-        .bg(rgb(colors::KEYCAP.to_rgb_u32()))
+        .bg(rgb(pal.keycap.to_rgb_u32()))
         .text_size(px(typography::LAUNCHER_FOOTER_SIZE))
         .line_height(px(typography::LAUNCHER_FOOTER_LINE))
-        .text_color(rgb(colors::MUTED.to_rgb_u32()))
+        .text_color(rgb(pal.muted.to_rgb_u32()))
         .child(text)
         .into_any_element()
 }
 
 fn launcher_footer_hints() -> AnyElement {
+    let pal = crate::theme::palette();
     div()
-        .h(px(geometry::LAUNCHER_FOOTER_HEIGHT))
+        .h(px(footer_height()))
         .w_full()
         .flex_shrink_0()
-        .px(px(20.0))
+        .px(px(sp(20.0)))
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(6.0))
+        .gap(px(sp(6.0)))
         .border_t_1()
-        .border_color(rgba(0xFFFFFF12))
-        .bg(rgba(0x00000012))
+        .border_color(rgb(pal.hairline.to_rgb_u32()))
+        .bg(rgb(pal.track.to_rgb_u32()))
         .text_size(px(typography::LAUNCHER_FOOTER_SIZE))
         .line_height(px(typography::LAUNCHER_FOOTER_LINE))
-        .text_color(rgb(colors::MUTED.to_rgb_u32()))
+        .text_color(rgb(pal.muted.to_rgb_u32()))
         .child(footer_keycap("↑↓"))
         .child("选择")
         .child("·")
@@ -731,7 +805,7 @@ fn initial_launcher_bounds() -> Bounds<Pixels> {
     let Some((work_area, monitor)) = cursor_monitor() else {
         return Bounds::new(
             point(px(0.0), px(0.0)),
-            size(px(geometry::LAUNCHER_WIDTH), px(height)),
+            size(px(geometry::LAUNCHER_WIDTH), px(height.ceil())),
         );
     };
     let (mut dpi_x, mut dpi_y) = (96, 96);
@@ -742,7 +816,7 @@ fn initial_launcher_bounds() -> Bounds<Pixels> {
     let (x, y, _, _) = launcher_geometry(work_area, dpi_x, height);
     Bounds::new(
         point(px(x as f32 / scale), px(y as f32 / scale)),
-        size(px(geometry::LAUNCHER_WIDTH), px(height)),
+        size(px(geometry::LAUNCHER_WIDTH), px(height.ceil())),
     )
 }
 
@@ -750,7 +824,7 @@ fn initial_launcher_bounds() -> Bounds<Pixels> {
 fn initial_launcher_bounds() -> Bounds<Pixels> {
     Bounds::new(
         point(px(0.0), px(0.0)),
-        size(px(geometry::LAUNCHER_WIDTH), px(launcher_height(0))),
+        size(px(geometry::LAUNCHER_WIDTH), px(launcher_height(0).ceil())),
     )
 }
 
@@ -1544,7 +1618,7 @@ impl Launcher {
         // uses positive step counts for moving toward later rows, so flip it.
         let lines = -match event.delta {
             ScrollDelta::Lines(lines) => lines.y,
-            ScrollDelta::Pixels(pixels) => pixels.y / px(geometry::LAUNCHER_ROW_HEIGHT),
+            ScrollDelta::Pixels(pixels) => pixels.y / px(row_height()),
         };
         let steps = if lines.abs() < 0.5 {
             if lines == 0.0 {
@@ -1574,10 +1648,7 @@ impl Launcher {
             self.query_state.list().rows().len()
         };
         let visible_rows = rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
-        (
-            geometry::LAUNCHER_QUERY_HEIGHT,
-            visible_rows as f32 * geometry::LAUNCHER_ROW_HEIGHT,
-        )
+        (query_height(), visible_rows as f32 * row_height())
     }
 
     fn scrollbar_geometry(&self) -> Option<ScrollbarGeometry> {
@@ -2311,7 +2382,8 @@ impl EntityInputHandler for Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (glass_top, glass_bottom) = crate::theme::glass_gradient();
+        let pal = crate::theme::palette();
+        let (glass_top, glass_bottom) = (pal.bg_top, pal.bg_bottom);
         let selected_category = self.query_state.category();
         let mut root = div()
             .size_full()
@@ -2319,7 +2391,7 @@ impl Render for Launcher {
             .flex_col()
             .overflow_hidden()
             .font(configured_font(FontWeight::NORMAL))
-            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+            .text_color(rgb(pal.text.to_rgb_u32()))
             .bg(linear_gradient(
                 180.0,
                 linear_color_stop(rgb(glass_top.to_rgb_u32()), 0.0),
@@ -2327,7 +2399,7 @@ impl Render for Launcher {
             ))
             .rounded(px(geometry::RADIUS_MEDIUM))
             .border_1()
-            .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+            .border_color(rgb(pal.hairline.to_rgb_u32()))
             .shadow(vec![gpui::BoxShadow {
                 color: rgba(0x00000066).into(),
                 offset: point(px(0.0), px(8.0)),
@@ -2470,15 +2542,15 @@ impl Render for Launcher {
             )
             .child(
                 div()
-                    .h(px(geometry::LAUNCHER_QUERY_HEIGHT))
+                    .h(px(query_height()))
                     .w_full()
                     .flex()
                     .items_center()
-                    .px(px(20.0))
-                    .gap(px(geometry::SPACE_MD))
+                    .px(px(sp(20.0)))
+                    .gap(px(sp(geometry::SPACE_MD)))
                     .border_b_1()
-                    .border_color(rgba(0xFFFFFF12))
-                    .bg(rgba(0xFFFFFF05))
+                    .border_color(rgb(pal.hairline.to_rgb_u32()))
+                    .bg(rgb(pal.field.to_rgb_u32()))
                     .cursor(CursorStyle::IBeam)
                     .on_mouse_down(
                         gpui::MouseButton::Left,
@@ -2511,7 +2583,7 @@ impl Render for Launcher {
                     .child(ui_kit::icon(
                         icons::SEARCH,
                         18.0,
-                        rgb(colors::MUTED.to_rgb_u32()).into(),
+                        rgb(pal.muted.to_rgb_u32()).into(),
                     ))
                     .child(
                         div()
@@ -2529,35 +2601,35 @@ impl Render for Launcher {
                             .flex()
                             .flex_shrink_0()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(px(sp(4.0)))
                             .children(LauncherCategory::CHIPS.into_iter().enumerate().map(
                                 |(index, category)| {
                                     let selected = selected_category == category;
                                     let chip = div()
                                         .id(ElementId::named_usize("launcher-chip", index))
-                                        .h(px(24.0))
-                                        .px(px(8.0))
+                                        .h(px(sp(24.0)))
+                                        .px(px(sp(8.0)))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .rounded(px(6.0))
                                         .border_1()
                                         .border_color(if selected {
-                                            rgba(0x0A84FF66)
+                                            rgba(pal.accent.with_alpha(0x66))
                                         } else {
                                             rgba(0x00000000)
                                         })
                                         .bg(if selected {
-                                            rgb(colors::CHIP_ON.to_rgb_u32())
+                                            rgb(pal.chip_on.to_rgb_u32())
                                         } else {
                                             rgba(0x00000000)
                                         })
                                         .text_size(px(12.0))
                                         .line_height(px(16.0))
                                         .text_color(rgb(if selected {
-                                            colors::CHIP_ON_TEXT
+                                            pal.chip_on_text
                                         } else {
-                                            colors::MUTED
+                                            pal.muted
                                         }
                                         .to_rgb_u32()))
                                         .cursor(CursorStyle::PointingHand)
@@ -2571,9 +2643,7 @@ impl Render for Launcher {
                                     let chip = if selected {
                                         chip
                                     } else {
-                                        chip.hover(|style| {
-                                            style.bg(rgb(colors::HOVER.to_rgb_u32()))
-                                        })
+                                        chip.hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
                                     };
                                     chip.child(category.label())
                                 },
@@ -2586,8 +2656,8 @@ impl Render for Launcher {
             root = root.child(
                 div()
                     .flex_1()
-                    .px(px(geometry::SPACE_LG))
-                    .py(px(geometry::SPACE_XS))
+                    .px(px(sp(geometry::SPACE_LG)))
+                    .py(px(sp(geometry::SPACE_XS)))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2595,20 +2665,20 @@ impl Render for Launcher {
                         div()
                             .w_full()
                             .max_w(px(440.0))
-                            .px(px(geometry::SPACE_LG))
-                            .py(px(geometry::SPACE_SM))
+                            .px(px(sp(geometry::SPACE_LG)))
+                            .py(px(sp(geometry::SPACE_SM)))
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(geometry::SPACE_MD))
+                            .gap(px(sp(geometry::SPACE_MD)))
                             .rounded(px(10.0))
                             .border_1()
-                            .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-                            .bg(rgb(colors::CARD.to_rgb_u32()))
+                            .border_color(rgb(pal.hairline.to_rgb_u32()))
+                            .bg(rgb(pal.card.to_rgb_u32()))
                             .child(ui_kit::icon(
                                 icons::WARNING,
                                 22.0,
-                                rgb(colors::WARNING.to_rgb_u32()).into(),
+                                rgb(pal.warning.to_rgb_u32()).into(),
                             ))
                             .child(
                                 div()
@@ -2616,24 +2686,24 @@ impl Render for Launcher {
                                     .min_w_0()
                                     .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
                                     .line_height(px(typography::LAUNCHER_SUBTITLE_LINE))
-                                    .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                                    .text_color(rgb(pal.text.to_rgb_u32()))
                                     .child(error.message()),
                             )
                             .child(
                                 div()
                                     .id("launcher-query-retry")
-                                    .h(px(32.0))
-                                    .px(px(geometry::SPACE_LG))
+                                    .h(px(sp(32.0)))
+                                    .px(px(sp(geometry::SPACE_LG)))
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .rounded(px(6.0))
-                                    .bg(rgb(colors::ACCENT_SOFT.to_rgb_u32()))
+                                    .bg(rgb(pal.accent_soft.to_rgb_u32()))
                                     .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
                                     .line_height(px(typography::LAUNCHER_SUBTITLE_LINE))
-                                    .text_color(rgb(colors::ACCENT_TEXT.to_rgb_u32()))
+                                    .text_color(rgb(pal.accent_text.to_rgb_u32()))
                                     .cursor(CursorStyle::PointingHand)
-                                    .hover(|style| style.bg(rgba(0x0A84FF33)))
+                                    .hover(|style| style.bg(rgba(pal.accent.with_alpha(0x33))))
                                     .on_click(cx.listener(|view, _, window, cx| {
                                         window.focus(&view.focus_handle, cx);
                                         view.start_query(window, cx);
@@ -2651,10 +2721,10 @@ impl Render for Launcher {
                     .flex_row()
                     .items_center()
                     .justify_center()
-                    .gap(px(geometry::SPACE_MD))
+                    .gap(px(sp(geometry::SPACE_MD)))
                     .text_size(px(typography::LAUNCHER_EMPTY_SIZE))
                     .line_height(px(typography::LAUNCHER_EMPTY_LINE))
-                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .text_color(rgb(pal.muted.to_rgb_u32()))
                     .child(ui_kit::spinner(22.0))
                     .child("正在搜索…"),
             );
@@ -2675,20 +2745,20 @@ impl Render for Launcher {
             root = root.child(
                 div()
                     .flex_1()
-                    .px(px(geometry::SPACE_XL))
+                    .px(px(sp(geometry::SPACE_XL)))
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_center()
-                    .gap(px(geometry::SPACE_MD))
+                    .gap(px(sp(geometry::SPACE_MD)))
                     .text_size(px(typography::LAUNCHER_EMPTY_SIZE))
                     .line_height(px(typography::LAUNCHER_EMPTY_LINE))
                     .text_center()
-                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .text_color(rgb(pal.muted.to_rgb_u32()))
                     .child(ui_kit::icon(
                         empty_state_glyph(hint),
                         30.0,
-                        rgb(colors::MUTED.to_rgb_u32()).into(),
+                        rgb(pal.muted.to_rgb_u32()).into(),
                     ))
                     .child(message),
             );
@@ -2748,24 +2818,24 @@ impl Render for Launcher {
                 };
                 let row_element = div()
                     .id(ElementId::named_usize("launcher-row", absolute_index))
-                    .h(px(geometry::LAUNCHER_ROW_HEIGHT))
-                    .mx(px(geometry::SPACE_SM))
+                    .h(px(row_height()))
+                    .mx(px(sp(geometry::SPACE_SM)))
                     .flex()
                     .items_center()
-                    .pl(px(geometry::SPACE_MD))
-                    .pr(px(geometry::SPACE_MD))
-                    .gap(px(geometry::SPACE_MD))
+                    .pl(px(sp(geometry::SPACE_MD)))
+                    .pr(px(sp(geometry::SPACE_MD)))
+                    .gap(px(sp(geometry::SPACE_MD)))
                     .relative()
                     .rounded(px(10.0))
                     .border_1()
                     .border_color(rgba(0x00000000))
                     .when(is_selected, |row| {
-                        row.bg(rgb(colors::LAUNCHER_SELECTION_FILL.to_rgb_u32()))
-                            .border_color(rgba(0x0A84FF66))
+                        row.bg(rgb(pal.launcher_selection_fill.to_rgb_u32()))
+                            .border_color(rgba(pal.accent.with_alpha(0x66)))
                     })
                     .when(
                         !is_selected && self.hovered_row == Some(absolute_index),
-                        |row| row.bg(rgb(colors::HOVER.to_rgb_u32())),
+                        |row| row.bg(rgb(pal.hover.to_rgb_u32())),
                     )
                     .cursor(CursorStyle::PointingHand)
                     .on_mouse_move(cx.listener(move |view, _, _, cx| {
@@ -2807,24 +2877,24 @@ impl Render for Launcher {
                             div()
                                 .absolute()
                                 .left_0()
-                                .top(px(8.0))
-                                .bottom(px(8.0))
+                                .top(px(sp(8.0)))
+                                .bottom(px(sp(8.0)))
                                 .w(px(3.0))
                                 .rounded_full()
-                                .bg(rgb(colors::ACCENT.to_rgb_u32())),
+                                .bg(rgb(pal.accent.to_rgb_u32())),
                         ))
                     })
                     .child(
                         div()
-                            .size(px(36.0))
+                            .size(px(sp(36.0)))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_center()
                             .rounded(px(8.0))
-                            .bg(rgb(colors::TILE.to_rgb_u32()))
+                            .bg(rgb(pal.tile.to_rgb_u32()))
                             .border_1()
-                            .border_color(rgba(0xFFFFFF12))
+                            .border_color(rgb(pal.hairline.to_rgb_u32()))
                             .child(launcher_icon(&row.icon_path, launcher_icon_glyph(row))),
                     )
                     .child(
@@ -2833,13 +2903,13 @@ impl Render for Launcher {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
+                            .gap(px(sp(2.0)))
                             .child(
                                 div()
                                     .w_full()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(px(sp(6.0)))
                                     .child(
                                         div()
                                             .flex_1()
@@ -2856,27 +2926,27 @@ impl Render for Launcher {
                                         title_row.child(
                                             div()
                                                 .flex_shrink_0()
-                                                .h(px(18.0))
-                                                .px(px(6.0))
+                                                .h(px(sp(18.0)))
+                                                .px(px(sp(6.0)))
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(3.0))
+                                                .gap(px(sp(3.0)))
                                                 .rounded(px(5.0))
-                                                .bg(rgb(colors::ACCENT_SOFT.to_rgb_u32()))
+                                                .bg(rgb(pal.accent_soft.to_rgb_u32()))
                                                 .border_1()
-                                                .border_color(rgba(0x0A84FF55))
+                                                .border_color(rgba(pal.accent.with_alpha(0x55)))
                                                 .child(ui_kit::icon(
                                                     icons::PIN,
                                                     10.0,
-                                                    rgb(colors::ACCENT_TEXT.to_rgb_u32()).into(),
+                                                    rgb(pal.accent_text.to_rgb_u32()).into(),
                                                 ))
                                                 .child(
                                                     div()
                                                         .text_size(px(10.0))
                                                         .line_height(px(14.0))
-                                                        .text_color(rgb(
-                                                            colors::ACCENT_TEXT.to_rgb_u32()
-                                                        ))
+                                                        .text_color(rgb(pal
+                                                            .accent_text
+                                                            .to_rgb_u32()))
                                                         .child("已固定"),
                                                 ),
                                         )
@@ -2887,12 +2957,9 @@ impl Render for Launcher {
                                     .w_full()
                                     .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
                                     .line_height(px(typography::LAUNCHER_SUBTITLE_LINE))
-                                    .text_color(rgb(if is_selected {
-                                        colors::TEXT
-                                    } else {
-                                        colors::MUTED
-                                    }
-                                    .to_rgb_u32()))
+                                    .text_color(rgb(
+                                        if is_selected { pal.text } else { pal.muted }.to_rgb_u32()
+                                    ))
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
@@ -2919,21 +2986,21 @@ impl Render for Launcher {
         }
         let footer: AnyElement = if let Some(notice) = self.notice.clone() {
             let color = if notice.is_error {
-                colors::DANGER_TEXT
+                pal.danger_text
             } else {
-                colors::SUCCESS
+                pal.success
             };
             div()
-                .h(px(geometry::LAUNCHER_FOOTER_HEIGHT))
+                .h(px(footer_height()))
                 .w_full()
                 .flex_shrink_0()
-                .px(px(20.0))
+                .px(px(sp(20.0)))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(sp(6.0)))
                 .border_t_1()
-                .border_color(rgba(0xFFFFFF12))
-                .bg(rgba(0x00000012))
+                .border_color(rgb(pal.hairline.to_rgb_u32()))
+                .bg(rgb(pal.track.to_rgb_u32()))
                 .text_size(px(typography::LAUNCHER_FOOTER_SIZE))
                 .line_height(px(typography::LAUNCHER_FOOTER_LINE))
                 .text_color(rgb(color.to_rgb_u32()))
@@ -2961,30 +3028,30 @@ impl Render for Launcher {
                 let path = launcher_row_detail_path(&row).to_owned();
                 let hint = launcher_row_action_hint(&row);
                 div()
-                    .h(px(geometry::LAUNCHER_FOOTER_HEIGHT))
+                    .h(px(footer_height()))
                     .w_full()
                     .flex_shrink_0()
-                    .px(px(20.0))
+                    .px(px(sp(20.0)))
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(sp(8.0)))
                     .border_t_1()
-                    .border_color(rgba(0xFFFFFF12))
-                    .bg(rgba(0x00000012))
+                    .border_color(rgb(pal.hairline.to_rgb_u32()))
+                    .bg(rgb(pal.track.to_rgb_u32()))
                     .text_size(px(typography::LAUNCHER_FOOTER_SIZE))
                     .line_height(px(typography::LAUNCHER_FOOTER_LINE))
-                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .text_color(rgb(pal.muted.to_rgb_u32()))
                     .child(
                         div()
                             .flex_shrink_0()
-                            .h(px(18.0))
-                            .px(px(6.0))
+                            .h(px(sp(18.0)))
+                            .px(px(sp(6.0)))
                             .flex()
                             .items_center()
                             .justify_center()
                             .rounded(px(4.0))
-                            .bg(rgb(colors::CHIP_ON.to_rgb_u32()))
-                            .text_color(rgb(colors::CHIP_ON_TEXT.to_rgb_u32()))
+                            .bg(rgb(pal.chip_on.to_rgb_u32()))
+                            .text_color(rgb(pal.chip_on_text.to_rgb_u32()))
                             .child(type_label),
                     )
                     .child(
@@ -2994,7 +3061,7 @@ impl Render for Launcher {
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                            .text_color(rgb(pal.text.to_rgb_u32()))
                             .child(path),
                     )
                     .child(div().flex_shrink_0().child(hint))
@@ -3005,9 +3072,7 @@ impl Render for Launcher {
         } else {
             launcher_footer_hints()
         };
-        root = root
-            .child(footer)
-            .child(div().h(px(geometry::LAUNCHER_BOTTOM_GAP)).w_full());
+        root = root.child(footer).child(div().h(px(bottom_gap())).w_full());
 
         if let Some(menu) = self.context_menu.clone() {
             let (menu_x, menu_y) = launcher_context_menu_position(
@@ -3049,6 +3114,7 @@ impl Launcher {
         y: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let pal = crate::theme::palette();
         let pinned = menu.row.pinned;
         div()
             .id("launcher-context-menu")
@@ -3057,11 +3123,11 @@ impl Launcher {
             .top(px(y))
             .w(px(CONTEXT_MENU_WIDTH))
             .h(px(context_menu_height(menu.actions.len())))
-            .p(px(CONTEXT_MENU_PADDING))
+            .p(px(sp(CONTEXT_MENU_PADDING)))
             .rounded(px(geometry::RADIUS_MEDIUM))
-            .bg(rgb(colors::SIDEBAR.to_rgb_u32()))
+            .bg(rgb(pal.sidebar.to_rgb_u32()))
             .border_1()
-            .border_color(rgb(colors::HAIRLINE_STRONG.to_rgb_u32()))
+            .border_color(rgb(pal.hairline_strong.to_rgb_u32()))
             .shadow(vec![gpui::BoxShadow {
                 color: rgba(0x00000066).into(),
                 offset: point(px(0.0), px(8.0)),
@@ -3075,24 +3141,24 @@ impl Launcher {
                 let label = action.label(pinned);
                 div()
                     .id(ElementId::named_usize("launcher-menu-item", index))
-                    .h(px(CONTEXT_MENU_ITEM_HEIGHT))
+                    .h(px(sp(CONTEXT_MENU_ITEM_HEIGHT)))
                     .w_full()
                     .flex()
                     .items_center()
-                    .px(px(geometry::SPACE_SM))
-                    .gap(px(geometry::SPACE_SM))
+                    .px(px(sp(geometry::SPACE_SM)))
+                    .gap(px(sp(geometry::SPACE_SM)))
                     .rounded(px(geometry::RADIUS_SMALL))
                     .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
                     .line_height(px(typography::LAUNCHER_SUBTITLE_LINE))
-                    .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                    .text_color(rgb(pal.text.to_rgb_u32()))
                     .border_1()
                     .border_color(if selected {
-                        rgba(0x0A84FF66)
+                        rgba(pal.accent.with_alpha(0x66))
                     } else {
                         rgba(0x00000000)
                     })
-                    .when(selected, |item| item.bg(rgb(colors::SELECTED.to_rgb_u32())))
-                    .hover(|style| style.bg(rgb(colors::HOVER.to_rgb_u32())))
+                    .when(selected, |item| item.bg(rgb(pal.selected.to_rgb_u32())))
+                    .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
                     .cursor(CursorStyle::PointingHand)
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |view, _, _, cx| {
@@ -3102,7 +3168,7 @@ impl Launcher {
                     .child(ui_kit::icon(
                         action.glyph(),
                         14.0,
-                        rgb(colors::MUTED.to_rgb_u32()).into(),
+                        rgb(pal.muted.to_rgb_u32()).into(),
                     ))
                     .child(div().flex_1().min_w_0().child(label))
                     .child(
@@ -3110,7 +3176,7 @@ impl Launcher {
                             .flex_shrink_0()
                             .text_size(px(typography::LAUNCHER_FOOTER_SIZE))
                             .line_height(px(typography::LAUNCHER_FOOTER_LINE))
-                            .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                            .text_color(rgb(pal.muted.to_rgb_u32()))
                             .child(action.shortcut()),
                     )
             }))
@@ -3164,6 +3230,7 @@ impl Element for LauncherInputElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        let pal = crate::theme::palette();
         let Some(view) = self.entity.upgrade() else {
             return None;
         };
@@ -3180,9 +3247,9 @@ impl Element for LauncherInputElement {
             )
         };
         let color = if query.is_empty() {
-            Hsla::from(rgb(colors::MUTED.to_rgb_u32()))
+            Hsla::from(rgb(pal.muted.to_rgb_u32()))
         } else {
-            Hsla::from(rgb(colors::TEXT.to_rgb_u32()))
+            Hsla::from(rgb(pal.text.to_rgb_u32()))
         };
         let run = TextRun {
             len: text.len(),
@@ -3271,6 +3338,7 @@ impl Element for LauncherInputElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let pal = crate::theme::palette();
         let Some(entity) = self.entity.upgrade() else {
             return;
         };
@@ -3291,7 +3359,7 @@ impl Element for LauncherInputElement {
                         origin + point(px(start), px(0.0)),
                         origin + point(px(end), state.line_height),
                     ),
-                    rgba(0x0A84FF55),
+                    rgba(pal.accent.with_alpha(0x55)),
                 ));
             }
         }
@@ -3304,7 +3372,7 @@ impl Element for LauncherInputElement {
                     origin + point(state.line.x_for_index(state.caret_index), px(0.0)),
                     size(px(2.0), state.line_height),
                 ),
-                rgb(colors::ACCENT.to_rgb_u32()),
+                rgb(pal.accent.to_rgb_u32()),
             ));
         }
     }
@@ -3390,6 +3458,28 @@ fn toggle_launcher(bridge: &Bridge, cx: &mut AsyncApp) {
     show_launcher(bridge, cx);
 }
 
+/// Re-applies theme-dependent chrome and repaints an existing launcher window.
+/// Called after `appearance.changed` is applied so visible launchers switch
+/// palette and density immediately without waiting for the next show.
+pub(crate) fn refresh_for_appearance(cx: &mut AsyncApp) {
+    let Some(handle) = LAUNCHER_WINDOW.with(|slot| *slot.borrow()) else {
+        return;
+    };
+    if handle
+        .update(cx, |view, window, cx| {
+            crate::window_shell::apply_titlebar_theme(crate::window_shell::window_hwnd(window));
+            if view.visible {
+                view.sync_window_height(window, cx);
+            }
+            window.refresh();
+            cx.notify();
+        })
+        .is_err()
+    {
+        LAUNCHER_WINDOW.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
 pub(crate) fn handle_command(message: &HostMessage, bridge: &Bridge, cx: &mut AsyncApp) -> bool {
     match message.name.as_str() {
         "launcher.show" => show_launcher(bridge, cx),
@@ -3441,10 +3531,62 @@ mod tests {
 
     #[test]
     fn height_tracks_results_and_caps_at_eight_rows() {
-        assert_eq!(launcher_height(0), 162.0);
-        assert_eq!(launcher_height(1), 162.0);
-        assert_eq!(launcher_height(8), 582.0);
-        assert_eq!(launcher_height(80), 582.0);
+        let comfortable = crate::theme::Density::Comfortable;
+        assert_eq!(launcher_height_for(comfortable, 0), 162.0);
+        assert_eq!(launcher_height_for(comfortable, 1), 162.0);
+        assert_eq!(launcher_height_for(comfortable, 8), 582.0);
+        assert_eq!(launcher_height_for(comfortable, 80), 582.0);
+    }
+
+    #[test]
+    fn compact_density_shrinks_launcher_metrics_and_keeps_eight_row_cap() {
+        use crate::theme::Density::{Comfortable, Compact};
+        assert_eq!(row_height_for(Comfortable), geometry::LAUNCHER_ROW_HEIGHT);
+        assert!(row_height_for(Compact) < row_height_for(Comfortable));
+        assert!((row_height_for(Compact) / row_height_for(Comfortable) - 0.82).abs() < 0.001);
+        assert!(query_height_for(Compact) < query_height_for(Comfortable));
+        assert!(footer_height_for(Compact) < footer_height_for(Comfortable));
+        assert!(bottom_gap_for(Compact) < bottom_gap_for(Comfortable));
+        assert_eq!(
+            launcher_height_for(Compact, 0),
+            launcher_height_for(Compact, 1)
+        );
+        let eight = launcher_height_for(Compact, 8);
+        assert_eq!(launcher_height_for(Compact, 80), eight);
+        assert!((eight - launcher_height_for(Comfortable, 8) * 0.82).abs() < 0.001);
+        let work = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let (_, _, width, physical_height) = launcher_geometry(work, 96, eight);
+        assert_eq!(width, 640);
+        assert!(physical_height as f32 >= eight);
+        // The search field keeps centering the same search line height, and
+        // compact mode never grows the 640 DIP width or the 8 row cap.
+        assert_eq!(geometry::LAUNCHER_WIDTH, 640.0);
+        assert_eq!(geometry::LAUNCHER_MAX_VISIBLE_ROWS, 8);
+        assert_eq!(
+            input_line_origin_y(query_height_for(Compact)),
+            (query_height_for(Compact) - typography::LAUNCHER_SEARCH_LINE) / 2.0
+        );
+        let compact_scrollbar = launcher_scrollbar_for(Compact, 0, 20).unwrap();
+        assert!(
+            (compact_scrollbar.thumb_height - row_height_for(Compact) * 8.0 * 8.0 / 20.0).abs()
+                < 0.01
+        );
+        assert!((compact_scrollbar.max_scroll - row_height_for(Compact) * 12.0).abs() < 0.01);
+        assert_eq!(
+            scrollbar_selection_for(Compact, row_height_for(Compact) * 6.0),
+            6
+        );
+        assert!(
+            (context_menu_height_for(Compact, 4)
+                - (4.0 * CONTEXT_MENU_ITEM_HEIGHT + CONTEXT_MENU_PADDING * 2.0) * 0.82)
+                .abs()
+                < 0.001
+        );
     }
 
     #[test]
@@ -3605,15 +3747,16 @@ mod tests {
 
     #[test]
     fn scrollbar_tracks_the_first_visible_row_over_the_complete_result_set() {
-        assert!(launcher_scrollbar(0, 8).is_none());
-        let start = launcher_scrollbar(0, 20).unwrap();
+        let comfortable = crate::theme::Density::Comfortable;
+        assert!(launcher_scrollbar_for(comfortable, 0, 8).is_none());
+        let start = launcher_scrollbar_for(comfortable, 0, 20).unwrap();
         assert_eq!(start.thumb_top, 0.0);
         assert_eq!(start.thumb_height, 192.0);
         assert_eq!(start.max_scroll, 720.0);
 
-        let middle = launcher_scrollbar(6, 20).unwrap();
+        let middle = launcher_scrollbar_for(comfortable, 6, 20).unwrap();
         assert_eq!(middle.thumb_top, 144.0);
-        let end = launcher_scrollbar(12, 20).unwrap();
+        let end = launcher_scrollbar_for(comfortable, 12, 20).unwrap();
         assert_eq!(end.thumb_top, 288.0);
     }
 
@@ -3627,7 +3770,8 @@ mod tests {
 
     #[test]
     fn scrollbar_drag_maps_pixels_to_the_nearest_result_row() {
-        let geometry = launcher_scrollbar(0, 20).unwrap();
+        let comfortable = crate::theme::Density::Comfortable;
+        let geometry = launcher_scrollbar_for(comfortable, 0, 20).unwrap();
         let offset = ui_kit::scrollbar_drag_offset(
             144.0,
             0.0,
@@ -3635,8 +3779,11 @@ mod tests {
             geometry.thumb_height,
             geometry.max_scroll,
         );
-        assert_eq!(scrollbar_selection(offset), 6);
-        assert_eq!(scrollbar_selection(geometry.max_scroll), 12);
+        assert_eq!(scrollbar_selection_for(comfortable, offset), 6);
+        assert_eq!(
+            scrollbar_selection_for(comfortable, geometry.max_scroll),
+            12
+        );
     }
 
     #[test]
@@ -3655,7 +3802,7 @@ mod tests {
             empty_state_glyph(LauncherEmptyHint::EverythingUnavailable)
         );
         assert_eq!(
-            launcher_height(0),
+            launcher_height_for(crate::theme::Density::Comfortable, 0),
             geometry::LAUNCHER_QUERY_HEIGHT
                 + geometry::LAUNCHER_ROW_HEIGHT
                 + geometry::LAUNCHER_FOOTER_HEIGHT
@@ -3804,11 +3951,20 @@ mod tests {
 
     #[test]
     fn selected_row_text_meets_aa_on_the_selection_fill() {
-        use crate::theme::{colors, contrast_ratio};
-        assert!(
-            contrast_ratio(colors::TEXT, colors::LAUNCHER_SELECTION_FILL) >= 4.5,
-            "selected subtitles must not use low-contrast MUTED text"
-        );
+        use crate::theme::{contrast_ratio, palette_for, Accent, Appearance, Density, ThemeMode};
+        for theme in [ThemeMode::Dark, ThemeMode::Light] {
+            for accent in Accent::ALL {
+                let pal = palette_for(Appearance {
+                    theme,
+                    accent,
+                    density: Density::Comfortable,
+                });
+                assert!(
+                    contrast_ratio(pal.text, pal.launcher_selection_fill) >= 4.5,
+                    "{theme:?}/{accent:?} selected subtitles must not use low-contrast MUTED text"
+                );
+            }
+        }
     }
 
     #[test]

@@ -25,6 +25,11 @@ impl ColorToken {
         ((self.r as u32) << 16) | ((self.g as u32) << 8) | self.b as u32
     }
 
+    /// Returns the `0xRRGGBBAA` value expected by `gpui::rgba`.
+    pub const fn with_alpha(self, alpha: u8) -> u32 {
+        (self.to_rgb_u32() << 8) | alpha as u32
+    }
+
     /// Returns an uppercase CSS-style color, for example `#242428`.
     pub fn to_hex(self) -> String {
         format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
@@ -689,6 +694,15 @@ pub fn set_appearance(appearance: Appearance) {
     *APPEARANCE
         .write()
         .unwrap_or_else(|error| error.into_inner()) = appearance;
+    APPEARANCE_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
+static APPEARANCE_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Monotonic counter bumped by every [`set_appearance`] call. Windows use it
+/// to detect appearance changes that happened while they were hidden.
+pub fn appearance_revision() -> u64 {
+    APPEARANCE_REVISION.load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// Palette for the current global appearance. Reads the Windows
@@ -1128,5 +1142,38 @@ mod tests {
         assert_eq!(super::effective_density(), super::Density::Compact);
         super::set_appearance(previous);
         assert_eq!(super::colors::BG, ColorToken::new(26, 29, 38));
+    }
+
+    #[test]
+    fn color_tokens_pack_rgba_and_appearance_revision_advances() {
+        assert_eq!(ColorToken::new(10, 132, 255).with_alpha(0x66), 0x0A84FF66);
+        assert_eq!(ColorToken::new(0, 0, 0).with_alpha(0x00), 0x00000000);
+        assert_eq!(ColorToken::new(255, 255, 255).with_alpha(0x12), 0xFFFFFF12);
+
+        let before = super::appearance_revision();
+        let previous = super::appearance();
+        super::set_appearance(super::Appearance {
+            theme: super::ThemeMode::Light,
+            accent: super::Accent::Rose,
+            density: super::Density::Compact,
+        });
+        assert!(super::appearance_revision() > before);
+        super::set_appearance(previous);
+        assert!(super::appearance_revision() > before);
+    }
+
+    #[test]
+    fn light_palette_accent_and_status_colors_stay_readable_on_cards() {
+        for accent in super::Accent::ALL {
+            let pal = super::palette_for(super::Appearance {
+                theme: super::ThemeMode::Light,
+                accent,
+                density: super::Density::Comfortable,
+            });
+            assert!(contrast_ratio(pal.warning, pal.card) >= 3.0);
+            assert!(contrast_ratio(pal.danger_text, pal.card) >= 4.5);
+            assert!(contrast_ratio(pal.success, pal.card) >= 3.0);
+            assert!(contrast_ratio(pal.chip_on_text, pal.chip_on) >= 4.5);
+        }
     }
 }

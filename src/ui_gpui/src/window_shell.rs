@@ -51,8 +51,10 @@ fn settings_placement(
             let saved = saved.sanitized();
             let scale = current_dpi as f64 / f64::from(saved.dpi);
             (
-                (f64::from(work.left) + ((f64::from(saved.x) - f64::from(work.left)) * scale)).round() as i64,
-                (f64::from(work.top) + ((f64::from(saved.y) - f64::from(work.top)) * scale)).round() as i64,
+                (f64::from(work.left) + ((f64::from(saved.x) - f64::from(work.left)) * scale))
+                    .round() as i64,
+                (f64::from(work.top) + ((f64::from(saved.y) - f64::from(work.top)) * scale)).round()
+                    as i64,
                 (f64::from(saved.width) * scale).round() as i64,
                 (f64::from(saved.height) * scale).round() as i64,
             )
@@ -160,10 +162,27 @@ pub(crate) fn apply_window_geometry(window: &Window, _saved: Option<WindowGeomet
 #[cfg(not(windows))]
 pub(crate) fn apply_hwnd_geometry(_hwnd: Option<isize>, _saved: Option<WindowGeometry>) {}
 
-/// Force a dark native caption bar on the frameless-dark settings window even
+/// Whether a resolved theme (`Dark` or `Light`, never `System`) wants the
+/// native caption bar drawn in dark mode.
+pub(crate) fn titlebar_dark_for_resolved(theme: crate::theme::ThemeMode) -> bool {
+    matches!(theme, crate::theme::ThemeMode::Dark)
+}
+
+/// Applies the native caption bar appearance for the active GPUI appearance.
+/// Light themes clear DWM's immersive dark mode; dark themes keep the existing
+/// dark caption bar. `system` resolves through `AppsUseLightTheme`.
+pub(crate) fn apply_titlebar_theme(hwnd: Option<isize>) {
+    apply_titlebar_theme_for(hwnd, crate::theme::effective_theme());
+}
+
+/// Forces a dark native caption bar on the frameless-dark settings window even
 /// when Windows itself is using the light app theme.
-#[cfg(windows)]
 pub(crate) fn force_dark_titlebar(hwnd: Option<isize>) {
+    apply_titlebar_theme_for(hwnd, crate::theme::ThemeMode::Dark);
+}
+
+#[cfg(windows)]
+fn set_dwm_dark_titlebar(hwnd: Option<isize>, dark: bool) {
     #[link(name = "dwmapi")]
     extern "system" {
         fn DwmSetWindowAttribute(
@@ -177,7 +196,7 @@ pub(crate) fn force_dark_titlebar(hwnd: Option<isize>) {
     let Some(hwnd) = hwnd else {
         return;
     };
-    let enabled: i32 = 1;
+    let enabled: i32 = i32::from(dark);
     unsafe {
         let result = DwmSetWindowAttribute(
             hwnd,
@@ -197,8 +216,13 @@ pub(crate) fn force_dark_titlebar(hwnd: Option<isize>) {
     }
 }
 
+/// Applies the native caption bar appearance for an explicit resolved theme.
+pub(crate) fn apply_titlebar_theme_for(hwnd: Option<isize>, resolved: crate::theme::ThemeMode) {
+    set_dwm_dark_titlebar(hwnd, titlebar_dark_for_resolved(resolved));
+}
+
 #[cfg(not(windows))]
-pub(crate) fn force_dark_titlebar(_hwnd: Option<isize>) {}
+fn set_dwm_dark_titlebar(_hwnd: Option<isize>, _dark: bool) {}
 
 /// Captures outer window bounds in physical pixels. Hidden/minimized windows
 /// are never persisted, and the caller decides when to deduplicate requests.
@@ -294,6 +318,23 @@ mod tests {
             NonZeroIsize::new(42).unwrap(),
         ));
         assert_eq!(hwnd_from_raw(raw), Some(42));
+    }
+
+    #[test]
+    fn titlebar_follows_resolved_theme() {
+        use crate::theme::ThemeMode;
+        assert!(titlebar_dark_for_resolved(ThemeMode::Dark));
+        assert!(!titlebar_dark_for_resolved(ThemeMode::Light));
+        // `system` resolves before this point (`effective_theme()`);
+        // unreadable registry values fall back to dark in theme.rs.
+        assert!(titlebar_dark_for_resolved(crate::theme::resolve_theme(
+            ThemeMode::Dark
+        )));
+        assert!(!titlebar_dark_for_resolved(crate::theme::resolve_theme(
+            ThemeMode::Light
+        )));
+        apply_titlebar_theme(None);
+        apply_titlebar_theme_for(None, ThemeMode::Light);
     }
 
     fn work_area() -> WorkArea {
@@ -415,7 +456,10 @@ mod tests {
             height: 640,
             dpi: 96,
         };
-        assert_eq!(settings_placement(Some(saved), work, 96), (10, 20, 640, 480));
+        assert_eq!(
+            settings_placement(Some(saved), work, 96),
+            (10, 20, 640, 480)
+        );
     }
 
     #[test]
