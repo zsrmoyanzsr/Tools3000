@@ -4845,6 +4845,91 @@ TEST(LauncherBackendTest, MixedCategoryHonorsTotalLimit) {
     EXPECT_LE(result.rows.size(), 8u);
 }
 
+TEST(LauncherPinTest, NormalizesPathIdentityBeforeIdAndTitle) {
+    tools3000::search::LauncherRow row;
+    row.id = "app:first";
+    row.title = "First";
+    row.path = "C:/Apps/MyApp.exe";
+    const std::string keyA = tools3000::search::launcherPinKey(row);
+    row.path = "c:\\apps\\myapp.exe";
+    row.id = "app:second";
+    row.title = "Second";
+    const std::string keyB = tools3000::search::launcherPinKey(row);
+    EXPECT_EQ(keyA, keyB);
+    EXPECT_EQ(keyA.rfind("path:", 0), 0u);
+
+    row.path.clear();
+    row.id = "row-42";
+    EXPECT_EQ(tools3000::search::launcherPinKey(row), "id:row-42");
+    row.id.clear();
+    row.resultType = "app";
+    row.title = "OnlyTitle";
+    EXPECT_EQ(tools3000::search::launcherPinKey(row), "title:app\x1fOnlyTitle");
+}
+
+TEST(LauncherPinTest, PersistsPinnedRowsAndPrependsThemToAppQueries) {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_LauncherPinTest_" + std::to_wstring(GetCurrentProcessId()) +
+         L"_" + std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempDir, ec);
+    ASSERT_TRUE(cfg.initialize(tempDir, "search_pin_test.json"));
+    struct Cleanup {
+        std::filesystem::path dir;
+        ~Cleanup() {
+            tools3000::core::ConfigManager::instance().clearCallbacks();
+            tools3000::core::ConfigManager::instance().reset();
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code cleanupEc;
+            std::filesystem::remove_all(dir, cleanupEc);
+        }
+    } cleanup{tempDir};
+    cfg.set<std::string>("/general/language", "zh-CN");
+
+    tools3000::search::LauncherRow row;
+    row.id = "app:C:\\Fake\\PinnedApp.exe";
+    row.title = "PinnedApp";
+    row.subtitle = "Fake Publisher";
+    row.path = "C:\\Fake\\PinnedApp.exe";
+    row.iconPath = row.path;
+    row.action = "open";
+    row.resultType = "app";
+    row.actionData = {{"name", "PinnedApp"}, {"path", row.path}};
+
+    tools3000::search::LauncherBackend backend;
+    std::string error;
+    ASSERT_TRUE(backend.setPinned(row, true, &error)) << error;
+    const auto stored = cfg.get<nlohmann::json>("/search/launcherPins", nlohmann::json::array());
+    ASSERT_TRUE(stored.is_array());
+    ASSERT_EQ(stored.size(), 1u);
+    EXPECT_EQ(stored[0].value("path", ""), row.path);
+    EXPECT_FALSE(stored[0].contains("pinned"));
+
+    auto pins = tools3000::search::loadLauncherPinnedRows();
+    ASSERT_EQ(pins.size(), 1u);
+    EXPECT_TRUE(pins[0].pinned);
+
+    const auto emptyResult = backend.query("", "app", 0);
+    ASSERT_FALSE(emptyResult.rows.empty());
+    EXPECT_TRUE(emptyResult.rows[0].pinned);
+    EXPECT_EQ(emptyResult.rows[0].path, row.path);
+    EXPECT_EQ(emptyResult.rows[0].subtitle, "已固定");
+
+    const auto fileResult = backend.query("", "file", 0);
+    for (const auto& fileRow : fileResult.rows) {
+        EXPECT_FALSE(fileRow.pinned);
+    }
+
+    ASSERT_TRUE(backend.setPinned(row, false, &error)) << error;
+    EXPECT_TRUE(tools3000::search::loadLauncherPinnedRows().empty());
+    const auto afterUnpin = backend.query("", "app", 0);
+    for (const auto& recentRow : afterUnpin.rows) {
+        EXPECT_FALSE(recentRow.pinned);
+        EXPECT_NE(recentRow.path, row.path);
+    }
+}
+
 TEST(LauncherBackendTest, KeepsExactAliasAheadOfFrecencyAndEverythingFailureVisible) {
     using tools3000::search::LauncherActivationResult;
     using tools3000::search::LauncherActivationStatus;

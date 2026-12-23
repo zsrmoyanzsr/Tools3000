@@ -1102,8 +1102,21 @@ void TrayIcon::showNativeContextMenu(POINT pt) {
         }
     }
 
-    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Search), isEn ? L"Search" : L"搜索");
-    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Clipboard), isEn ? L"Clipboard History" : L"历史剪贴板");
+    auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
+    const std::string searchShortcut = hotkeyMgr.resolveHotkeyDisplayString("Toggle Search", "Alt+Space");
+    const std::string clipboardShortcut = hotkeyMgr.resolveHotkeyDisplayString("Toggle Clipboard", "Win+V");
+    std::wstring searchLabel = isEn ? L"Search" : L"搜索";
+    if (!searchShortcut.empty()) {
+        searchLabel += L"  (" + tools3000::core::WinUtils::utf8ToWstring(searchShortcut) + L")";
+    }
+    std::wstring clipboardLabel = isEn ? L"Clipboard History" : L"历史剪贴板";
+    if (!clipboardShortcut.empty()) {
+        clipboardLabel += L"  (" + tools3000::core::WinUtils::utf8ToWstring(clipboardShortcut) + L")";
+    }
+    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Search), searchLabel.c_str());
+    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Clipboard), clipboardLabel.c_str());
+    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::CheckUpdate),
+                isEn ? L"Check for Updates" : L"检查更新");
     if (!tools3000::core::WinUtils::isProcessElevated()) {
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::RestartElevated),

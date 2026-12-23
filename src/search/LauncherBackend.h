@@ -23,6 +23,7 @@ struct LauncherRow {
     std::string resultType;
     std::uint64_t clipId = 0;
     nlohmann::json actionData;
+    bool pinned = false;
 };
 
 struct LauncherDiskQuery {
@@ -69,6 +70,9 @@ public:
     // Ctrl+Enter / direct Everything action. Failure leaves the launcher open.
     LauncherActivationResult openEverything(std::string_view query);
 
+    // Persists/removes a pinned row snapshot in /search/launcherPins.
+    bool setPinned(const LauncherRow& row, bool pinned, std::string* error = nullptr);
+
     const std::vector<LauncherRow>& rows() const noexcept { return m_rows; }
 
 private:
@@ -92,5 +96,9 @@ void appendLauncherRows(
     std::size_t limit = 0);
 void sortLauncherApps(nlohmann::json& apps);
 bool shouldHideAfterLauncherActivation(const LauncherActivationResult& result) noexcept;
+
+// Normalizes the pin identity key (normalized path first, then id/title).
+std::string launcherPinKey(const LauncherRow& row);
+std::vector<LauncherRow> loadLauncherPinnedRows();
 
 }  // namespace tools3000::search
