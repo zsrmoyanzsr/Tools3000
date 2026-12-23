@@ -77,6 +77,97 @@ metadata when the path is absent or asynchronous image decoding fails.
 | `settings.updateWindowGeometry` | All five integer fields are required. Coordinates must be within ±1,000,000; width 720..16384; height 540..16384; DPI 24..960. Invalid input returns `{success:false,error}` without writing. Success returns `{success:true}` after `ConfigManager::mergePatch` to `/ui/settingsWindow`; unknown sibling keys are preserved. This method is explicitly separate from the `settings.update` whitelist. |
 | `app.quit` | Empty object. Requests normal host shutdown through the Win32 message window; may also be sent fire-and-forget. |
 
+### GPUI v2 extensions (settings, launcher, clipboard, appearance, backups)
+
+`settings.get` keeps all previous fields and adds the following objects. The
+host always returns complete objects with defaults when keys are absent; older
+GPUI clients ignore unknown fields.
+
+| Field | Shape |
+| --- | --- |
+| `clipboard` | Full clipboard settings: `enabled`, `hotkey`, `maxItems`, `maxDays`, `maxImageMb`, `autoPaste`, `plainTextByDefault`, `captureImages`, `captureFiles`, `hidePinnedInOtherCategories`, `hideOnBlur`, `hideOnPaste`, `keepOpenAfterDrag`, `singleClickPaste`, `windowPositionMode` (`follow_mouse` / `remember_last` / `fixed`), `windowWidthDip`, `windowHeightDip`, `excludedApps`, `pasteQueuePasteHotkey`, `pasteQueueRecordHotkey`, `pasteQueueAutoFillHotkey`, `pasteQueueHijackCtrlV`, `pasteQueueShowOverlay`, `pasteQueueTabDelayMs`, `pinPasteHotkey`. |
+| `hotkeys` | `toggleClipboard`, `toggleSearch`, `screenshot`, `pasteQueuePaste`, `pasteQueueRecord`, `pasteQueueAutoFill`, `pinPaste`, `toggleSpotlight`. |
+| `spotlight` | `enabled`, `triggerHotkey`. |
+| `dialogEnhancer` | `enabled`, `quickSwitch`, `autoSwitch`, `perAppMemory`, `ribbonEnabled`, `inlineSearchEnabled`, `directTypeInDialog`, `directTypeInExplorer`, `quickJumpHotkey`, `inlineSearchHotkey`. Mirrors `dialog.getConfig`. |
+| `pluginList` | Array of allowed built-in modules only: `capture`, `search`, `clipboard`, `dialogenhancer`, `spotlight`. Each entry has `id`, `name`, `enabled`, `active`, `editable`, `restartRequired`, `state`, `error` (plus `version`/`isExtension`). Dropped plugins are never listed. |
+| `appearance` | `{ "theme": "dark"\|"light"\|"system", "accent": "blue"\|"violet"\|"emerald"\|"amber"\|"rose", "density": "comfortable"\|"compact" }`, persisted at `/ui/appearance/*`. |
+| `about` | `{ "version", "updateChannel", "configPath", "logDir", "deployDir" }`. `updateChannel` stays `local` by default. |
+
+`clipboard.updateSettings` accepts every field shown in the `clipboard` object
+above and hot-applies them (hotkeys, excluded apps, plain-text default, paste
+queue options, placement mode, and pin-paste hotkey). `clipboard.query` and
+`clipboard.getItem` always include `sourceApp` on every item.
+
+New request methods (all called through `invoke_host`; unknown methods return
+`{success:false,error}`):
+
+| Method | Params | Response |
+| --- | --- | --- |
+| `hotkey.getAll` | `{}` | Pass-through of the host hotkey array `[{name,shortcut,registered,armed,scope,conflict,conflictType,conflictWith,...}]`. |
+| `hotkey.check` | `{name,hotkey}` | Pass-through `{conflict,conflictType,conflictWith}`. |
+| `hotkey.rebind` | `{name,hotkey}` | Pass-through host result; empty `hotkey` disables, failures return `{success:false,error}`. |
+| `plugins.getAll` | `{}` | `{ "plugins": [...] }`; only allowed ids and never dropped plugins. |
+| `plugins.setEnabled` | `{id,enabled}` | Pass-through host result. The dropped-plugin guard still rejects re-enabling removed modules with `success:false`. |
+| `dialog.updateConfig` | `{enabled?,quickSwitch?,autoSwitch?,perAppMemory?,ribbonEnabled?,inlineSearchEnabled?,directTypeInDialog?,directTypeInExplorer?,quickJumpHotkey?,inlineSearchHotkey?}` | Pass-through of the dialog enhancer handler; unknown keys follow its existing behavior. |
+| `appearance.update` | `{theme?,accent?,density?}` | Validates enum values, persists `/ui/appearance/*`, broadcasts `appearance.changed`, returns `{success:true,appearance:{theme,accent,density}}`. Invalid input returns `{success:false,error}` without writing. |
+| `app.about` | `{}` | The same object as `settings.get`'s `about`. |
+| `app.openConfigDir` | `{}` | `{success,error?}` opens the config directory in Explorer. |
+| `app.openLogDir` | `{}` | `{success,error?}` opens the log directory in Explorer. |
+| `app.checkUpdate` | `{}` | Asynchronous; see below. |
+| `config.listBackups` | `{}` | `{success,backups:[{name,sizeBytes,modifiedUnix}]}` from the config `backups/` directory (newest first). |
+| `config.createBackup` | `{}` | `{success,name,error?}` copies the current in-memory config to a timestamped JSON file under the config `backups/` directory. |
+| `config.restoreBackup` | `{name}` | `{success,restartRequired,error?}`. `name` must be a plain `.json` file name with no path separators or `..`. The host keeps a `pre-restore-<timestamp>.json` safety backup before restoring. Runtime settings are fully refreshed after restart; the response reports `restartRequired:true`. |
+| `launcher.pin` | `{row?,rowId?,pinned}` | `{success,pinned,error?}`; persists `/search/launcherPins` as row snapshots `{path,id,title,subtitle,iconPath,action,ruleId,resultType,actionData}`. Pin identity prefers the normalized path, then id, then title. |
+| `launcher.action` | `{action,row?,rowId?,query?,url?}` | Asynchronous; see below. Actions: `runAsAdmin`, `openLocation`, `properties`, `webSearch`, `openUrl`. Copy path/name stays on the GPUI side via `cx.write_to_clipboard`. |
+| `clipboard.ocr` | `{id}` | Asynchronous; only `kind=="image"` items with a validated PNG blob inside `blobs/`. Returns `{success:true,text}` or `{success:false,error}`. |
+| `clipboard.exportHistory` | `{path?}` | `{success,path?,count?,cancelled?,error?}`. Without `path`, opens a native save dialog. Writes validated JSON atomically (full text plus base64 PNG blobs for images). |
+| `clipboard.importHistory` | `{path?}` | `{success,imported?,skipped?,path?,cancelled?,error?}`. Without `path`, opens a native open dialog. Validates format/version/items and skips invalid entries; text, files, color and PNG image items are added through the clipboard store. |
+
+`launcher.query` rows now carry `"pinned": bool`. For application searches
+(`category` `app` or `all`, not file/bookmark or Everything routing), pinned
+snapshots are placed first in pin order with `pinned:true`, followed by the
+normal ranked results with duplicates removed. With an empty query, pinned rows
+come first with subtitle `已固定`/`Pinned`, followed by the existing recent
+list. `category=file` and `category=bookmark` are unaffected by pins.
+
+`launcher.action` runs on a worker thread so it never blocks the host UI:
+
+- `runAsAdmin`: only `.exe`, `.lnk`, `.msi`, `.bat`, `.cmd`; `ShellExecuteExW`
+  with verb `runas`. UAC cancellation or failure returns `{success:false,error}`.
+- `openLocation`: a file opens `explorer.exe /select,"<path>"`; a directory opens
+  directly; missing paths fail with an error.
+- `properties`: `SHObjectProperties`.
+- `webSearch`: builds the existing web-search URL from `query` (Bing fallback),
+  accepts only `http`/`https`, and opens the default browser.
+- `openUrl`: accepts only `http://` or `https://` and opens the default browser;
+  all other schemes are rejected.
+
+### Deferred host responses
+
+A host handler may return the sentinel `{"__deferred":true}` for a non-zero
+`request_id`. The adapter then does not call `t3k_gpui_host_response`
+immediately; a worker completes the request later through the adapter's
+generation-checked helper. If the runtime stopped/restarted or the host is
+exiting, the stale completion is dropped. Currently deferred: `clipboard.ocr`
+(WinRT `Windows.Media.Ocr` on a background MTA thread), `app.checkUpdate`
+(polls `UpdateChecker` state after `checkAsync(true)` without blocking the UI;
+returns `{success,status,message,version?,url?,error?}`), and `launcher.action`.
+
+### Appearance event
+
+The host broadcasts `{"event":"appearance.changed","params":{"theme":"...","accent":"...","density":"..."}}`
+both once when GPUI reports `app.ready` and after every successful
+`appearance.update`. Legacy WebView `appearance:changed` payloads
+(`general/theme`, `accentColor`, ...) are not forwarded to GPUI as v2
+appearance payloads.
+
+### Tray menu
+
+The native tray menu appends the current `Toggle Search` and `Toggle Clipboard`
+hotkeys to their menu labels and includes a `检查更新` / `Check for Updates`
+entry that triggers a forced background update check. Dropped features are not
+restored by the menu.
+
 `launcher.query` returns the complete `LauncherQueryResult` JSON in its host
 response; the host does not truncate the result to the Win32 visible-row limit.
 Unknown methods return `{success:false,error}` rather than terminating the host.

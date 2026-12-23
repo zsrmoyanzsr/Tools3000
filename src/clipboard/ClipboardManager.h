@@ -100,6 +100,13 @@ public:
                               const std::string& groupId = {},
                               bool excludePinned = false) const;
     nlohmann::json getItem(uint64_t id) const;
+
+    // JSON history export/import used by the GPUI clipboard menu. Export
+    // includes full text plus base64 PNG blobs for image items; import
+    // validates the payload and adds items through the Rust store.
+    bool buildHistoryExportJson(std::string& outJson, uint32_t& outCount) const;
+    nlohmann::json importHistoryFromJson(const std::string& jsonText);
+
     int togglePin(uint64_t id);
     bool deleteItem(uint64_t id);
     uint32_t deleteItems(const std::vector<uint64_t>& ids, bool skipPinned = false);

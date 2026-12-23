@@ -3227,6 +3227,123 @@ void LauncherBackend::warmup() {
     launcher_backend_detail::prefetchUninstallCommands();
 }
 
+namespace {
+
+std::string trimPinText(std::string value) {
+    const auto isSpace = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; };
+    while (!value.empty() && isSpace(value.front())) value.erase(value.begin());
+    while (!value.empty() && isSpace(value.back())) value.pop_back();
+    return value;
+}
+
+nlohmann::json launcherPinSnapshotJson(const tools3000::search::LauncherRow& row) {
+    return {
+        {"path", row.path},
+        {"id", row.id},
+        {"title", row.title},
+        {"subtitle", row.subtitle},
+        {"iconPath", row.iconPath},
+        {"action", row.action},
+        {"ruleId", row.ruleId},
+        {"resultType", row.resultType},
+        {"actionData", row.actionData},
+    };
+}
+
+bool launcherRowFromPinJson(const nlohmann::json& value, tools3000::search::LauncherRow& out) {
+    if (!value.is_object()) return false;
+    auto readString = [&](const char* key) -> std::string {
+        const auto it = value.find(key);
+        return (it != value.end() && it->is_string()) ? it->get<std::string>() : std::string{};
+    };
+    tools3000::search::LauncherRow row;
+    row.path = readString("path");
+    row.id = readString("id");
+    row.title = readString("title");
+    row.subtitle = readString("subtitle");
+    row.iconPath = readString("iconPath");
+    row.action = readString("action");
+    row.ruleId = readString("ruleId");
+    row.resultType = readString("resultType");
+    if (value.contains("actionData")) row.actionData = value["actionData"];
+    else row.actionData = nlohmann::json::object();
+    row.pinned = true;
+    if (row.path.empty() && row.id.empty() && row.title.empty()) return false;
+    out = std::move(row);
+    return true;
+}
+
+}  // namespace
+
+std::string launcherPinKey(const tools3000::search::LauncherRow& row) {
+    const std::string path = trimPinText(row.path);
+    if (!path.empty()) {
+        std::wstring wide = tools3000::core::WinUtils::utf8ToWstring(path);
+        if (!wide.empty()) CharLowerBuffW(wide.data(), static_cast<DWORD>(wide.size()));
+        std::string normalized = tools3000::core::WinUtils::wstringToUtf8(wide);
+        for (char& ch : normalized) {
+            if (ch == '/') ch = '\\';
+        }
+        while (normalized.size() > 3 && normalized.back() == '\\') normalized.pop_back();
+        return "path:" + normalized;
+    }
+    const std::string id = trimPinText(row.id);
+    if (!id.empty()) return "id:" + id;
+    const std::string title = trimPinText(row.title);
+    if (!title.empty()) return "title:" + trimPinText(row.resultType) + "\x1f" + title;
+    return {};
+}
+
+std::vector<tools3000::search::LauncherRow> loadLauncherPinnedRows() {
+    std::vector<tools3000::search::LauncherRow> rows;
+    const auto stored = tools3000::core::ConfigManager::instance().get<nlohmann::json>(
+        "/search/launcherPins", nlohmann::json::array());
+    if (!stored.is_array()) return rows;
+    std::unordered_set<std::string> seen;
+    rows.reserve(std::min<size_t>(stored.size(), 256));
+    for (const auto& entry : stored) {
+        tools3000::search::LauncherRow row;
+        if (!launcherRowFromPinJson(entry, row)) continue;
+        const std::string key = tools3000::search::launcherPinKey(row);
+        if (key.empty() || !seen.insert(key).second) continue;
+        rows.push_back(std::move(row));
+        if (rows.size() >= 256) break;
+    }
+    return rows;
+}
+
+bool LauncherBackend::setPinned(const LauncherRow& row, bool pinned, std::string* error) {
+    const std::string key = launcherPinKey(row);
+    if (key.empty()) {
+        if (error) *error = "row is empty";
+        return false;
+    }
+    auto pins = loadLauncherPinnedRows();
+    if (pinned) {
+        auto it = std::find_if(pins.begin(), pins.end(), [&](const LauncherRow& item) {
+            return launcherPinKey(item) == key;
+        });
+        LauncherRow snapshot = row;
+        snapshot.pinned = true;
+        if (it != pins.end()) {
+            *it = std::move(snapshot);
+        } else {
+            pins.push_back(std::move(snapshot));
+        }
+    } else {
+        pins.erase(std::remove_if(pins.begin(), pins.end(), [&](const LauncherRow& item) {
+            return launcherPinKey(item) == key;
+        }), pins.end());
+    }
+    nlohmann::json array = nlohmann::json::array();
+    for (const auto& item : pins) array.push_back(launcherPinSnapshotJson(item));
+    if (!tools3000::core::ConfigManager::instance().set("/search/launcherPins", array)) {
+        if (error) *error = "failed to persist launcher pins";
+        return false;
+    }
+    return true;
+}
+
 LauncherQueryResult LauncherBackend::query(std::string_view rawQuery, std::string_view category, std::size_t limit) {
     using namespace launcher_backend_detail;
     LauncherQueryResult result;
@@ -3243,6 +3360,7 @@ LauncherQueryResult LauncherBackend::query(std::string_view rawQuery, std::strin
         result.routesToEverything = true;
         result.rows.push_back(makeEverythingRow(everythingQuery, chinese, result.everythingAvailable));
     };
+    bool pinEligible = result.category != "file" && result.category != "bookmark";
 
     if (query.empty()) {
         if (result.category == "file") {
@@ -3276,12 +3394,15 @@ LauncherQueryResult LauncherBackend::query(std::string_view rawQuery, std::strin
         const auto appParsed = InstalledAppIndex::parseAppQuery(query);
         if (fileQuery.matched) {
             appendEverything(fileQuery.everythingQuery);
+            pinEligible = false;
         } else if (commandQuery) {
             append(SystemCommandCatalog::searchCommandsToJson(
                 commandRest, sourceLimit, true, chinese), "open", false);
+            pinEligible = false;
         } else if (bookmarkParsed.isExplicitBookmarkQuery) {
             append(BrowserBookmarkIndex::instance().searchLocalBookmarks(
                 bookmarkParsed.cleanQuery, sourceLimit, 1), "open", false);
+            pinEligible = false;
         } else {
             nlohmann::json shortcut;
             const bool hasShortcut = !appParsed.isExplicitAppQuery &&
@@ -3328,6 +3449,33 @@ LauncherQueryResult LauncherBackend::query(std::string_view rawQuery, std::strin
                 }
             }
         }
+    }
+
+    if (pinEligible) {
+        const auto pins = loadLauncherPinnedRows();
+        if (!pins.empty()) {
+            std::unordered_set<std::string> pinnedKeys;
+            pinnedKeys.reserve(pins.size());
+            std::vector<LauncherRow> merged;
+            merged.reserve(pins.size() + result.rows.size());
+            const std::string pinnedSubtitle = chinese ? "已固定" : "Pinned";
+            for (auto pinRow : pins) {
+                const std::string key = launcherPinKey(pinRow);
+                if (key.empty() || !pinnedKeys.insert(key).second) continue;
+                pinRow.pinned = true;
+                if (query.empty()) pinRow.subtitle = pinnedSubtitle;
+                merged.push_back(std::move(pinRow));
+            }
+            for (auto& row : result.rows) {
+                const std::string key = launcherPinKey(row);
+                if (!key.empty() && pinnedKeys.contains(key)) continue;
+                row.pinned = false;
+                merged.push_back(std::move(row));
+            }
+            result.rows = std::move(merged);
+        }
+    } else {
+        for (auto& row : result.rows) row.pinned = false;
     }
 
     // Defensive final cap: every source and the uninstall insertion must share

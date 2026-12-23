@@ -28,6 +28,7 @@ extern "C" char* t3k_clip_query_json_v2(
 #include <shlobj.h>
 #include <tlhelp32.h>
 #include <wincodec.h>
+#include <wincrypt.h>
 #include <winver.h>
 #include <wrl/client.h>
 
@@ -1241,6 +1242,14 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
     tools3000::core::MessageBridge::instance().pushEvent(
         "clipboard:settingsChanged",
         {
+            {"enabled", clamped.enabled},
+            {"hotkey", clamped.hotkey},
+            {"maxItems", clamped.maxItems},
+            {"maxDays", clamped.maxDays},
+            {"maxImageMb", clamped.maxImageMb},
+            {"captureImages", clamped.captureImages},
+            {"captureFiles", clamped.captureFiles},
+            {"excludedApps", clamped.excludedApps},
             {"autoPaste", clamped.autoPaste},
             {"plainTextByDefault", clamped.plainTextByDefault},
             {"hidePinnedInOtherCategories", clamped.hidePinnedInOtherCategories},
@@ -2165,6 +2174,262 @@ nlohmann::json ClipboardManager::getItem(uint64_t id) const {
     } catch (...) {
         return nlohmann::json();
     }
+}
+
+namespace {
+
+bool decodeBase64Limited(std::string_view encoded, size_t maxBytes, std::vector<uint8_t>& out) {
+    out.clear();
+    if (encoded.empty() || encoded.size() > 64u * 1024u * 1024u) return false;
+    DWORD chars = static_cast<DWORD>(encoded.size());
+    DWORD bytes = 0;
+    if (!CryptStringToBinaryA(encoded.data(), chars, CRYPT_STRING_BASE64, nullptr, &bytes, nullptr, nullptr) ||
+        bytes == 0 || bytes > maxBytes) {
+        return false;
+    }
+    out.resize(bytes);
+    DWORD written = bytes;
+    if (!CryptStringToBinaryA(encoded.data(), chars, CRYPT_STRING_BASE64, out.data(), &written, nullptr, nullptr)) {
+        out.clear();
+        return false;
+    }
+    out.resize(written);
+    return written > 0;
+}
+
+bool readFileLimited(const std::filesystem::path& path, size_t maxBytes, std::vector<uint8_t>& out) {
+    out.clear();
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec) return false;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec || size == 0 || size > maxBytes) return false;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    out.resize(static_cast<size_t>(size));
+    in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()));
+    if (static_cast<size_t>(in.gcount()) != out.size()) {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+bool isPngBytes(const std::vector<uint8_t>& bytes) {
+    static constexpr uint8_t kSignature[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    return bytes.size() >= sizeof(kSignature) &&
+           std::equal(std::begin(kSignature), std::end(kSignature), bytes.begin());
+}
+
+}  // namespace
+
+bool ClipboardManager::buildHistoryExportJson(std::string& outJson, uint32_t& outCount) const {
+    outJson.clear();
+    outCount = 0;
+    if (!m_initialized.load(std::memory_order_acquire)) return false;
+    nlohmann::json items = nlohmann::json::array();
+    std::unordered_set<uint64_t> seenIds;
+    constexpr uint32_t kPageSize = 500;
+    constexpr size_t kMaxExportItems = 50000;
+    constexpr size_t kMaxImageBlobBytes = 32u * 1024u * 1024u;
+    uint32_t offset = 0;
+    try {
+    while (items.size() < kMaxExportItems) {
+        auto page = queryItems("", "all", kPageSize, offset, "", false);
+        if (!page.is_object() || !page.contains("items") || !page["items"].is_array()) break;
+        const auto& pageItems = page["items"];
+        if (pageItems.empty()) break;
+        size_t advanced = 0;
+        for (const auto& summary : pageItems) {
+            if (!summary.is_object()) continue;
+            const uint64_t id = summary.value("id", uint64_t{0});
+            if (id == 0 || !seenIds.insert(id).second) continue;
+            const auto full = getItem(id);
+            if (!full.is_object()) continue;
+            nlohmann::json entry = {
+                {"kind", full.value("kind", std::string{"text"})},
+                {"text", full.value("text", std::string{})},
+                {"preview", full.value("preview", std::string{})},
+                {"sourceApp", full.value("sourceApp", std::string{})},
+                {"colorHex", full.value("colorHex", std::string{})},
+                {"pinned", full.value("pinned", false)},
+                {"createdAt", full.value("createdAt", uint64_t{0})},
+                {"updatedAt", full.value("updatedAt", uint64_t{0})},
+                {"copyCount", full.value("copyCount", uint32_t{0})},
+                {"imageWidth", full.value("imageWidth", uint32_t{0})},
+                {"imageHeight", full.value("imageHeight", uint32_t{0})},
+                {"contentHash", full.value("contentHash", std::string{})},
+                {"groupId", full.value("groupId", std::string{})},
+            };
+            if (entry["kind"] == "image") {
+                const auto blob = resolveSafeBlobFile(full.value("imageFile", std::string{}));
+                std::vector<uint8_t> pngBytes;
+                if (!blob.empty() && readFileLimited(blob, kMaxImageBlobBytes, pngBytes) && !pngBytes.empty()) {
+                    entry["imagePngBase64"] = tools3000::core::WinUtils::base64Encode(pngBytes);
+                }
+            }
+            items.push_back(std::move(entry));
+            if (items.size() >= kMaxExportItems) break;
+            ++advanced;
+        }
+        if (advanced == 0 || pageItems.size() < kPageSize) break;
+        offset += static_cast<uint32_t>(pageItems.size());
+    }
+    } catch (...) {
+        return false;
+    }
+    outCount = static_cast<uint32_t>(items.size());
+    SYSTEMTIME st{};
+    GetSystemTime(&st);
+    FILETIME ft{};
+    SystemTimeToFileTime(&st, &ft);
+    ULARGE_INTEGER t{};
+    t.LowPart = ft.dwLowDateTime;
+    t.HighPart = ft.dwHighDateTime;
+    const uint64_t nowMs = (t.QuadPart - 116444736000000000ULL) / 10000ULL;
+    nlohmann::json root = {
+        {"format", "tools3000-clipboard-history"},
+        {"version", 1},
+        {"exportedAt", nowMs},
+        {"count", outCount},
+        {"items", std::move(items)},
+    };
+    try {
+        outJson = root.dump(2);
+    } catch (...) {
+        outJson.clear();
+        outCount = 0;
+        return false;
+    }
+    return true;
+}
+
+nlohmann::json ClipboardManager::importHistoryFromJson(const std::string& jsonText) {
+    if (!m_initialized.load(std::memory_order_acquire)) {
+        return {{"success", false}, {"error", "clipboard store is not initialized"}};
+    }
+    if (jsonText.empty() || jsonText.size() > 64u * 1024u * 1024u) {
+        return {{"success", false}, {"error", "clipboard history file is empty or too large"}};
+    }
+    nlohmann::json root;
+    try {
+        root = nlohmann::json::parse(jsonText, nullptr, /*allow_exceptions=*/true);
+    } catch (const std::exception& e) {
+        return {{"success", false}, {"error", std::string("invalid clipboard history JSON: ") + e.what()}};
+    }
+    if (!root.is_object()) {
+        return {{"success", false}, {"error", "clipboard history root must be an object"}};
+    }
+    if (root.contains("format") && root["format"].is_string() &&
+        root["format"].get<std::string>() != "tools3000-clipboard-history") {
+        return {{"success", false}, {"error", "unsupported clipboard history format"}};
+    }
+    if (root.contains("version")) {
+        if (!root["version"].is_number_integer() || root["version"].get<int64_t>() != 1) {
+            return {{"success", false}, {"error", "unsupported clipboard history version"}};
+        }
+    }
+    if (!root.contains("items") || !root["items"].is_array()) {
+        return {{"success", false}, {"error", "clipboard history items must be an array"}};
+    }
+    const auto& items = root["items"];
+    if (items.size() > 50000) {
+        return {{"success", false}, {"error", "clipboard history contains too many items"}};
+    }
+    const ClipboardSettings settings = getSettings();
+    const uint32_t maxItems = static_cast<uint32_t>(std::clamp(settings.maxItems, 20, 5000));
+    const uint32_t maxDays = static_cast<uint32_t>(std::clamp(settings.maxDays, 0, 3650));
+    constexpr size_t kMaxImageBlobBytes = 32u * 1024u * 1024u;
+    uint32_t imported = 0;
+    uint32_t skipped = 0;
+    for (const auto& item : items) {
+        try {
+        if (!item.is_object()) {
+            ++skipped;
+            continue;
+        }
+        const std::string kind = item.value("kind", std::string{"text"});
+        const std::string sourceApp = item.value("sourceApp", std::string{});
+        const bool wantPinned = item.value("pinned", false);
+        uint64_t addedId = 0;
+        if (kind == "image") {
+            const std::string encoded = item.value("imagePngBase64", std::string{});
+            std::vector<uint8_t> pngBytes;
+            if (!decodeBase64Limited(encoded, kMaxImageBlobBytes, pngBytes) || !isPngBytes(pngBytes)) {
+                ++skipped;
+                continue;
+            }
+            const std::string hash = [&]() {
+                const auto storedHash = item.value("contentHash", std::string{});
+                if (storedHash.size() >= 16 && storedHash.size() <= 128) {
+                    bool validHex = true;
+                    for (const unsigned char ch : storedHash) {
+                        if (!std::isxdigit(ch)) { validHex = false; break; }
+                    }
+                    if (validHex) return storedHash;
+                }
+                return ClipboardManager::fnv1a128Hex(pngBytes.data(), pngBytes.size());
+            }();
+            const std::string fileName = "imp_" + hash.substr(0, 20) + ".png";
+            const auto blobsDir = getBlobsDir();
+            std::error_code ec;
+            std::filesystem::create_directories(blobsDir, ec);
+            const auto target = blobsDir / tools3000::core::WinUtils::utf8ToWstring(fileName);
+            if (!std::filesystem::exists(target, ec)) {
+                const auto temp = target.wstring() + L".tmp";
+                {
+                    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+                    if (!out) { ++skipped; continue; }
+                    out.write(reinterpret_cast<const char*>(pngBytes.data()), static_cast<std::streamsize>(pngBytes.size()));
+                    if (!out) { ++skipped; continue; }
+                }
+                std::filesystem::rename(temp, target, ec);
+                if (ec) {
+                    std::error_code ignored;
+                    std::filesystem::remove(temp, ignored);
+                    if (!std::filesystem::exists(target, ec)) { ++skipped; continue; }
+                }
+            }
+            addedId = t3k_clip_add_item(
+                1, "", fileName.c_str(),
+                item.value("imageWidth", uint32_t{0}),
+                item.value("imageHeight", uint32_t{0}),
+                hash.c_str(), sourceApp.c_str(),
+                static_cast<uint64_t>(pngBytes.size()),
+                maxItems, maxDays, "", "");
+        } else if (kind == "text" || kind == "files" || kind == "color") {
+            std::string text = item.value("text", std::string{});
+            if (text.empty() && kind == "color") text = item.value("colorHex", std::string{});
+            if (text.empty() || text.size() > 512u * 1024u) {
+                ++skipped;
+                continue;
+            }
+            const uint8_t kindCode = kind == "files" ? 2 : (kind == "color" ? 3 : 0);
+            addedId = t3k_clip_add_item(
+                kindCode, text.c_str(), "", 0, 0, "", sourceApp.c_str(),
+                static_cast<uint64_t>(text.size()), maxItems, maxDays, "", "");
+        } else {
+            ++skipped;
+            continue;
+        }
+        if (addedId == 0) {
+            ++skipped;
+            continue;
+        }
+        if (wantPinned) {
+            const auto stored = getItem(addedId);
+            if (stored.is_object() && !stored.value("pinned", false)) {
+                (void)togglePin(addedId);
+            }
+        }
+        ++imported;
+        } catch (...) {
+            ++skipped;
+        }
+    }
+    if (imported > 0) {
+        notifyChanged({{"source", "import"}, {"imported", imported}});
+    }
+    return {{"success", true}, {"imported", imported}, {"skipped", skipped}};
 }
 
 int ClipboardManager::togglePin(uint64_t id) {

@@ -113,7 +113,10 @@ public:
             const char* mapped = nullptr;
             if (name == "clipboard:updated" || name == "clipboard:settingsChanged") mapped = "clipboard.updated";
             else if (name == "settings:navigate") mapped = "settings.navigate";
-            else if (name == "appearance:changed") mapped = "appearance.changed";
+            else if (name == "appearance:changed" && params.is_object() &&
+                     params.contains("theme") && params.contains("accent") && params.contains("density")) {
+                mapped = "appearance.changed";
+            }
             if (!mapped) return;
             const nlohmann::json envelope = {{"event", mapped}, {"params", params}};
             const std::string body = envelope.dump();
@@ -320,6 +323,22 @@ public:
         return m_generation.load(std::memory_order_acquire);
     }
 
+    // Completes a request whose handler returned the deferred sentinel
+    // ({"__deferred":true}) from a worker thread. The response is dropped if
+    // the runtime stopped/restarted or the host is exiting so an old worker
+    // can never complete a request belonging to a newer generation.
+    static bool completeDeferred(std::uint64_t requestId, std::uint64_t generation,
+                                 int32_t status, const nlohmann::json& body) noexcept {
+        if (requestId == 0) return false;
+        auto& self = instance();
+        if (generation != self.generation() || self.m_exiting.load(std::memory_order_acquire) ||
+            !self.m_started.load(std::memory_order_acquire)) {
+            return false;
+        }
+        complete(requestId, status, body);
+        return true;
+    }
+
     static void complete(std::uint64_t requestId, int32_t status, const nlohmann::json& body) noexcept {
         if (requestId == 0) return;
         try {
@@ -484,6 +503,11 @@ private:
                         return;
                     }
                     const nlohmann::json result = self.m_handler(requestId, method, parsed);
+                    if (requestId != 0 && result.is_object() &&
+                        result.contains("__deferred") && result["__deferred"].is_boolean() &&
+                        result["__deferred"].get<bool>()) {
+                        return;  // The handler owns completion from its worker.
+                    }
                     GpuiHostAdapter::complete(requestId, T3K_GPUI_OK, result);
                 } catch (const std::exception& error) {
                     GpuiHostAdapter::complete(requestId, T3K_GPUI_INTERNAL_ERROR,

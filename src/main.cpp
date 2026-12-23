@@ -32,17 +32,21 @@
 #include <sddl.h>
 #include <shellapi.h>
 #include <shldisp.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 #include <wtsapi32.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -77,6 +81,14 @@
 #ifdef TOOLS3000_ENABLE_GPUI
 #include "core/gpui/GpuiHostAdapter.h"
 #include "core/gpui/GpuiIconCache.h"
+#include <unknwn.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Globalization.h>
+#include <winrt/Windows.Graphics.Imaging.h>
+#include <winrt/Windows.Media.Ocr.h>
+#include <winrt/Windows.Storage.h>
+#include <winrt/Windows.Storage.Streams.h>
 #endif
 #include "core/stats/PerformanceMonitor.h"
 #include "core/update/UpdateChecker.h"
@@ -1457,6 +1469,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     });
     tray.onClipboard([]() {
         toggleClipboardWithFallback();
+    });
+    tray.onCheckUpdate([]() {
+        (void)tools3000::core::UpdateChecker::instance().checkAsync(true);
     });
     tray.onPauseGesture([]() { tools3000::core::EventBus::instance().publish(tools3000::core::ActionToggleGesturePauseEvent{}); });
     tray.onRestartElevated([hwnd]() {
@@ -3159,6 +3174,50 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 hotkeyChanged = true;
                 pasteQueueConfigChanged = true;
             }
+            bool pinPasteHotkeyChanged = false;
+            std::string pinPasteHotkeyValue;
+            if (params.contains("pinPasteHotkey") && params["pinPasteHotkey"].is_string()) {
+                const std::string desired = params["pinPasteHotkey"].get<std::string>();
+                const std::string configured = tools3000::core::ConfigManager::instance().get<std::string>(
+                    "/hotkeys/Pin Paste", "F3");
+                if (desired != configured) {
+                    bool rebound = false;
+                    std::string rebindError;
+                    if (tools3000::core::MessageBridge::instance().hasHandler("hotkey.rebind")) {
+                        const auto rebindResult = tools3000::core::MessageBridge::instance().invokeHandler(
+                            "hotkey.rebind", {{"name", "Pin Paste"}, {"hotkey", desired}});
+                        if (rebindResult.value("success", false)) {
+                            rebound = true;
+                        } else {
+                            rebindError = jsonStringOr(rebindResult, "error");
+                            if (rebindError == "unknown hotkey") {
+                                // Capture (which owns Pin Paste) is not loaded; persist the
+                                // preference for the next start without failing the save.
+                                if (tools3000::core::ConfigManager::instance().set(
+                                        "/hotkeys/Pin Paste", desired)) {
+                                    rebound = true;
+                                    rebindError.clear();
+                                }
+                            }
+                        }
+                    } else {
+                        rebound = tools3000::core::ConfigManager::instance().set(
+                            "/hotkeys/Pin Paste", desired);
+                        if (!rebound) rebindError = "failed to persist pin paste hotkey";
+                    }
+                    if (!rebound) {
+                        return {{"success", false},
+                                {"error", rebindError.empty() ? "failed to update pin paste hotkey" : rebindError}};
+                    }
+                    pinPasteHotkeyChanged = true;
+                    hotkeyChanged = true;
+                    pinPasteHotkeyValue = tools3000::core::HotkeyManager::instance()
+                        .resolveHotkeyDisplayString("Pin Paste", "F3");
+                    if (pinPasteHotkeyValue.empty() && !desired.empty()) {
+                        pinPasteHotkeyValue = desired;
+                    }
+                }
+            }
 
             const bool saved = tools3000::clipboard::ClipboardManager::instance().updateSettings(s);
             if (placementChanged) {
@@ -3171,6 +3230,10 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {{"source", "clipboard"}});
             } else if (pasteQueueConfigChanged) {
                 syncPasteQueueOverlayConfig();
+            }
+            if (pinPasteHotkeyChanged) {
+                tools3000::core::MessageBridge::instance().pushEvent(
+                    "clipboard:settingsChanged", {{"pinPasteHotkey", pinPasteHotkeyValue}});
             }
             if (enabledProvided) {
                 if (!s.enabled) {
@@ -3200,6 +3263,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 for (auto& entry : page["items"]) {
                     if (!entry.is_object()) continue;
                     entry.erase("imagePath");
+                    if (!entry.contains("sourceApp")) entry["sourceApp"] = "";
                     const auto id = entry.value("id", static_cast<uint64_t>(0));
                     const auto imagePath = gpuiSafeClipboardImagePath(entry, id);
                     if (!imagePath.empty()) entry["imagePath"] = imagePath;
@@ -3213,6 +3277,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             auto item = tools3000::clipboard::ClipboardManager::instance().getItem(id);
             if (item.is_object()) {
                 item.erase("imagePath");
+                if (!item.contains("sourceApp")) item["sourceApp"] = "";
                 const auto imagePath = gpuiSafeClipboardImagePath(item, id);
                 if (!imagePath.empty()) item["imagePath"] = imagePath;
             }
@@ -4228,8 +4293,14 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
 static nlohmann::json gpuiLauncherRowJson(const tools3000::search::LauncherRow& row) {
     static const auto iconCacheDir =
         tools3000::core::WinUtils::getAppDataDirectory() / L"icon-cache";
-    const std::wstring iconPng = tools3000::core::gpui::ensureIconPng(
-        tools3000::core::WinUtils::utf8ToWstring(row.iconPath), iconCacheDir);
+    const std::wstring iconSource = tools3000::core::WinUtils::utf8ToWstring(row.iconPath);
+    std::error_code iconEc;
+    const bool alreadyPng = !iconSource.empty() &&
+        tools3000::core::WinUtils::toLower(std::filesystem::path(iconSource).extension().wstring()) == L".png" &&
+        std::filesystem::is_regular_file(std::filesystem::path(iconSource), iconEc) && !iconEc;
+    const std::wstring iconPng = alreadyPng
+        ? iconSource
+        : tools3000::core::gpui::ensureIconPng(iconSource, iconCacheDir);
     const std::string iconPath = iconPng.empty()
         ? row.iconPath
         : tools3000::core::WinUtils::wstringToUtf8(iconPng);
@@ -4244,6 +4315,7 @@ static nlohmann::json gpuiLauncherRowJson(const tools3000::search::LauncherRow& 
         {"resultType", row.resultType},
         {"clipId", row.clipId},
         {"actionData", row.actionData},
+        {"pinned", row.pinned},
     };
 }
 
@@ -4364,6 +4436,798 @@ static nlohmann::json updateGpuiSettingsWindowGeometry(const nlohmann::json& par
     return {{"success", true}};
 }
 
+static bool gpuiIsAllowedAppearanceValue(std::string_view value,
+                                         std::initializer_list<std::string_view> allowed) {
+    for (const auto candidate : allowed) {
+        if (value == candidate) return true;
+    }
+    return false;
+}
+
+static nlohmann::json gpuiAppearanceJson() {
+    auto& config = tools3000::core::ConfigManager::instance();
+    std::string theme = config.get<std::string>("/ui/appearance/theme", "dark");
+    if (!gpuiIsAllowedAppearanceValue(theme, {"dark", "light", "system"})) theme = "dark";
+    std::string accent = config.get<std::string>("/ui/appearance/accent", "blue");
+    if (!gpuiIsAllowedAppearanceValue(accent, {"blue", "violet", "emerald", "amber", "rose"})) accent = "blue";
+    std::string density = config.get<std::string>("/ui/appearance/density", "comfortable");
+    if (!gpuiIsAllowedAppearanceValue(density, {"comfortable", "compact"})) density = "comfortable";
+    return {{"theme", theme}, {"accent", accent}, {"density", density}};
+}
+
+static void gpuiBroadcastAppearanceEvent() {
+    const nlohmann::json envelope = {
+        {"event", "appearance.changed"},
+        {"params", gpuiAppearanceJson()},
+    };
+    const std::string body = envelope.dump();
+    if (body.size() <= UINT32_MAX) {
+        (void)t3k_gpui_post_event(body.data(), static_cast<std::uint32_t>(body.size()));
+    }
+}
+
+static nlohmann::json gpuiAboutJson() {
+    auto& config = tools3000::core::ConfigManager::instance();
+    std::filesystem::path configPath = config.configFilePath();
+    if (configPath.empty()) configPath = tools3000::core::WinUtils::getConfigDirectory() / L"config.json";
+    const std::filesystem::path logDir = tools3000::core::WinUtils::getLogDirectory();
+    const std::filesystem::path deployDir = tools3000::core::WinUtils::getExePath().parent_path();
+    std::string updateChannel = config.get<std::string>("/update/channel", "local");
+    if (updateChannel.empty()) updateChannel = "local";
+    return {
+        {"version", tools3000::version::string()},
+        {"updateChannel", updateChannel},
+        {"configPath", tools3000::core::WinUtils::pathToUtf8(configPath)},
+        {"logDir", tools3000::core::WinUtils::pathToUtf8(logDir)},
+        {"deployDir", tools3000::core::WinUtils::pathToUtf8(deployDir)},
+    };
+}
+
+static std::string gpuiNormalizeAllowedPluginId(const std::string& id) {
+    std::string normalized = tools3000::core::PluginManager::normalizePluginId(id);
+    if (normalized == "dialog_enhancer" || normalized == "dialogenhancer") return "dialogenhancer";
+    if (normalized == "quick_look") return "quicklook";
+    if (normalized == "remote_boost") return "remoteboost";
+    if (normalized == "picasa_viewer") return "picasaviewer";
+    if (normalized == "file_locksmith") return "filelocksmith";
+    if (normalized == "window_manager") return "windowmanager";
+    if (normalized == "keyboard_remapper") return "keyboardremapper";
+    if (normalized == "text_expander") return "textexpander";
+    return normalized;
+}
+
+static bool gpuiIsAllowedPluginId(const std::string& rawId, std::string& normalizedOut) {
+    const std::string normalized = gpuiNormalizeAllowedPluginId(rawId);
+    normalizedOut = normalized;
+    if (tools3000::core::PluginManager::isDroppedPluginId(rawId)) return false;
+    return normalized == "capture" || normalized == "search" || normalized == "clipboard" ||
+           normalized == "dialogenhancer" || normalized == "spotlight";
+}
+
+static nlohmann::json gpuiAllowedPluginsArray() {
+    static constexpr std::array<std::string_view, 5> kOrder = {
+        "capture", "search", "clipboard", "dialogenhancer", "spotlight"};
+    struct Entry {
+        std::string id;
+        nlohmann::json value;
+    };
+    std::vector<Entry> entries;
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    if (bridge.hasHandler("plugins.getAll")) {
+        const auto all = bridge.invokeHandler("plugins.getAll");
+        if (all.is_array()) {
+            for (const auto& plugin : all) {
+                if (!plugin.is_object()) continue;
+                std::string normalized;
+                if (!gpuiIsAllowedPluginId(jsonStringOr(plugin, "id"), normalized)) continue;
+                const bool exists = std::any_of(entries.begin(), entries.end(), [&](const Entry& e) {
+                    return e.id == normalized;
+                });
+                if (exists) continue;
+                nlohmann::json entry = plugin;
+                entry["id"] = normalized;
+                entry["name"] = jsonStringOr(plugin, "name", normalized);
+                entry["version"] = jsonStringOr(plugin, "version", tools3000::version::string());
+                entry["enabled"] = jsonBoolOr(plugin, "enabled", true);
+                entry["active"] = jsonBoolOr(plugin, "active", entry["enabled"].get<bool>());
+                entry["restartRequired"] = jsonBoolOr(plugin, "restartRequired", false);
+                entry["state"] = jsonStringOr(plugin, "state", entry["active"].get<bool>() ? "running" : "disabled");
+                entry["error"] = jsonStringOr(plugin, "error", "");
+                entry["isExtension"] = jsonBoolOr(plugin, "isExtension", false);
+                entry["editable"] = jsonBoolOr(plugin, "editable", true);
+                entries.push_back({normalized, std::move(entry)});
+                if (entries.size() >= kOrder.size()) break;
+            }
+        }
+    }
+    auto& config = tools3000::core::ConfigManager::instance();
+    auto ensureBuiltin = [&](std::string_view id, const char* name, bool enabled) {
+        if (std::any_of(entries.begin(), entries.end(), [&](const Entry& e) { return e.id == id; })) return;
+        entries.push_back({
+            std::string(id),
+            nlohmann::json{
+                {"id", std::string(id)},
+                {"name", name},
+                {"version", tools3000::version::string()},
+                {"enabled", enabled},
+                {"active", enabled},
+                {"restartRequired", false},
+                {"state", enabled ? "running" : "disabled"},
+                {"error", ""},
+                {"isExtension", false},
+                {"editable", true},
+            },
+        });
+    };
+    const bool captureEnabled = config.get<bool>("/plugins/capture/enabled", true);
+    const bool searchEnabled = config.has("/plugins/search/enabled")
+        ? config.get<bool>("/plugins/search/enabled", true)
+        : config.get<bool>("/search/enabled", true);
+    const bool clipboardEnabled = config.has("/plugins/clipboard/enabled")
+        ? config.get<bool>("/plugins/clipboard/enabled", true)
+        : config.get<bool>("/clipboard/enabled", true);
+    const bool dialogEnabled = config.has("/plugins/dialogenhancer/enabled")
+        ? config.get<bool>("/plugins/dialogenhancer/enabled", true)
+        : config.get<bool>("/dialog/enabled", true);
+    const bool spotlightEnabled = config.has("/plugins/spotlight/enabled")
+        ? config.get<bool>("/plugins/spotlight/enabled", true)
+        : config.get<bool>("/spotlight/enabled", true);
+    ensureBuiltin("capture", "Capture", captureEnabled);
+    ensureBuiltin("search", "Search", searchEnabled);
+    ensureBuiltin("clipboard", "剪贴板历史", clipboardEnabled);
+    ensureBuiltin("dialogenhancer", "文件对话框助手", dialogEnabled);
+    ensureBuiltin("spotlight", "鼠标演示与特效", spotlightEnabled);
+    nlohmann::json result = nlohmann::json::array();
+    for (const auto id : kOrder) {
+        for (const auto& entry : entries) {
+            if (entry.id == id) {
+                result.push_back(entry.value);
+                break;
+            }
+        }
+    }
+    return result;
+}
+
+static std::string gpuiSpotlightTriggerHotkey() {
+    auto& config = tools3000::core::ConfigManager::instance();
+    if (config.has("/hotkeys/Toggle Spotlight")) {
+        return config.get<std::string>("/hotkeys/Toggle Spotlight", "");
+    }
+    if (config.has("/spotlight/triggerHotkey")) {
+        return config.get<std::string>("/spotlight/triggerHotkey", "");
+    }
+    return config.get<bool>("/spotlight/triggerDoubleCtrl", true) ? "Double+Ctrl" : "";
+}
+
+static bool gpuiSpotlightEnabled() {
+    auto& config = tools3000::core::ConfigManager::instance();
+    return config.has("/plugins/spotlight/enabled")
+        ? config.get<bool>("/plugins/spotlight/enabled", true)
+        : config.get<bool>("/spotlight/enabled", true);
+}
+
+static nlohmann::json gpuiSpotlightJson() {
+    return {
+        {"enabled", gpuiSpotlightEnabled()},
+        {"triggerHotkey", gpuiSpotlightTriggerHotkey()},
+    };
+}
+
+static nlohmann::json gpuiHotkeysSettingsJson() {
+    auto& config = tools3000::core::ConfigManager::instance();
+    const auto clipboard = tools3000::clipboard::ClipboardManager::instance().getSettings();
+    return {
+        {"toggleClipboard", clipboard.hotkey},
+        {"toggleSearch", config.get<std::string>("/hotkeys/Toggle Search", "Alt+Space")},
+        {"screenshot", config.get<std::string>("/hotkeys/Screenshot", "Shift+Win+S")},
+        {"pasteQueuePaste", clipboard.pasteQueuePasteHotkey},
+        {"pasteQueueRecord", clipboard.pasteQueueRecordHotkey},
+        {"pasteQueueAutoFill", clipboard.pasteQueueAutoFillHotkey},
+        {"pinPaste", tools3000::core::HotkeyManager::instance().resolveHotkeyDisplayString("Pin Paste", "F3")},
+        {"toggleSpotlight", gpuiSpotlightTriggerHotkey()},
+    };
+}
+
+static nlohmann::json gpuiClipboardSettingsJson() {
+    const auto s = tools3000::clipboard::ClipboardManager::instance().getSettings();
+    return {
+        {"enabled", s.enabled},
+        {"hotkey", s.hotkey},
+        {"maxItems", s.maxItems},
+        {"maxDays", s.maxDays},
+        {"maxImageMb", s.maxImageMb},
+        {"autoPaste", s.autoPaste},
+        {"plainTextByDefault", s.plainTextByDefault},
+        {"captureImages", s.captureImages},
+        {"captureFiles", s.captureFiles},
+        {"hidePinnedInOtherCategories", s.hidePinnedInOtherCategories},
+        {"hideOnBlur", s.hideOnBlur},
+        {"hideOnPaste", s.hideOnPaste},
+        {"keepOpenAfterDrag", s.keepOpenAfterDrag},
+        {"singleClickPaste", s.singleClickPaste},
+        {"windowPositionMode", s.windowPositionMode},
+        {"windowWidthDip", s.windowWidthDip},
+        {"windowHeightDip", s.windowHeightDip},
+        {"excludedApps", s.excludedApps},
+        {"pasteQueuePasteHotkey", s.pasteQueuePasteHotkey},
+        {"pasteQueueRecordHotkey", s.pasteQueueRecordHotkey},
+        {"pasteQueueAutoFillHotkey", s.pasteQueueAutoFillHotkey},
+        {"pasteQueueHijackCtrlV", s.pasteQueueHijackCtrlV},
+        {"pasteQueueShowOverlay", s.pasteQueueShowOverlay},
+        {"pasteQueueTabDelayMs", s.pasteQueueTabDelayMs},
+        {"pinPasteHotkey", tools3000::core::HotkeyManager::instance().resolveHotkeyDisplayString("Pin Paste", "F3")},
+    };
+}
+
+static nlohmann::json gpuiDialogEnhancerJson() {
+    auto& config = tools3000::core::ConfigManager::instance();
+    nlohmann::json reported;
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    if (bridge.hasHandler("dialog.getConfig")) {
+        reported = bridge.invokeHandler("dialog.getConfig");
+    }
+    if (!reported.is_object()) reported = nlohmann::json::object();
+    return {
+        {"enabled", jsonBoolOr(reported, "enabled", config.get<bool>("/dialog/enabled", true))},
+        {"quickSwitch", jsonBoolOr(reported, "quickSwitch", config.get<bool>("/dialog/quickSwitch", true))},
+        {"autoSwitch", jsonBoolOr(reported, "autoSwitch", config.get<bool>("/dialog/autoSwitch", true))},
+        {"perAppMemory", jsonBoolOr(reported, "perAppMemory", config.get<bool>("/dialog/perAppMemory", true))},
+        {"ribbonEnabled", jsonBoolOr(reported, "ribbonEnabled", config.get<bool>("/dialog/ribbonEnabled", true))},
+        {"inlineSearchEnabled", jsonBoolOr(reported, "inlineSearchEnabled",
+                                           config.get<bool>("/dialog/enableInlineSearch", true))},
+        {"directTypeInDialog", jsonBoolOr(reported, "directTypeInDialog",
+                                          config.get<bool>("/dialog/directTypeInDialog", true))},
+        {"directTypeInExplorer", jsonBoolOr(reported, "directTypeInExplorer",
+                                            config.get<bool>("/dialog/directTypeInExplorer", false))},
+        {"quickJumpHotkey", jsonStringOr(reported, "quickJumpHotkey",
+                                         config.get<std::string>("/dialog/quickJumpHotkey", "Ctrl+G"))},
+        {"inlineSearchHotkey", jsonStringOr(reported, "inlineSearchHotkey",
+                                            config.get<std::string>("/dialog/inlineSearchHotkey", "Ctrl+Shift+G"))},
+    };
+}
+
+static bool gpuiParseLauncherRow(const nlohmann::json& value,
+                                 tools3000::search::LauncherRow& row) {
+    if (!value.is_object()) return false;
+    tools3000::search::LauncherRow parsed;
+    parsed.id = jsonStringOr(value, "id");
+    parsed.title = jsonStringOr(value, "title");
+    parsed.subtitle = jsonStringOr(value, "subtitle");
+    parsed.iconPath = jsonStringOr(value, "iconPath");
+    parsed.path = jsonStringOr(value, "path");
+    parsed.action = jsonStringOr(value, "action");
+    parsed.ruleId = jsonStringOr(value, "ruleId");
+    parsed.resultType = jsonStringOr(value, "resultType");
+    if (value.contains("clipId") && value["clipId"].is_number_unsigned()) {
+        parsed.clipId = value["clipId"].get<std::uint64_t>();
+    } else if (value.contains("clipId") && value["clipId"].is_number_integer()) {
+        const auto number = value["clipId"].get<std::int64_t>();
+        if (number > 0) parsed.clipId = static_cast<std::uint64_t>(number);
+    }
+    parsed.actionData = value.contains("actionData") ? value["actionData"] : nlohmann::json::object();
+    parsed.pinned = jsonBoolOr(value, "pinned", false);
+    if (parsed.id.empty() && parsed.title.empty() && parsed.path.empty() && parsed.action.empty()) {
+        return false;
+    }
+    row = std::move(parsed);
+    return true;
+}
+
+static bool gpuiResolveLauncherRow(const nlohmann::json& params,
+                                   tools3000::search::LauncherRow& row) {
+    if (params.contains("row") && gpuiParseLauncherRow(params["row"], row)) return true;
+    if (params.contains("id") && params["id"].is_object() && gpuiParseLauncherRow(params["id"], row)) return true;
+    const std::string rowId = jsonStringOr(params, "rowId", jsonStringOr(params, "id"));
+    if (rowId.empty()) return false;
+    for (const auto& candidate : g_gpuiLauncher.rows()) {
+        if (candidate.id == rowId) {
+            row = candidate;
+            return true;
+        }
+    }
+    for (const auto& candidate : tools3000::search::loadLauncherPinnedRows()) {
+        if (candidate.id == rowId) {
+            row = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+static std::string gpuiTrimWhitespace(std::string value) {
+    const auto isSpace = [](unsigned char ch) { return ch <= 0x20u; };
+    while (!value.empty() && isSpace(static_cast<unsigned char>(value.front()))) value.erase(value.begin());
+    while (!value.empty() && isSpace(static_cast<unsigned char>(value.back()))) value.pop_back();
+    return value;
+}
+
+static bool gpuiHasHttpScheme(const std::string& url) {
+    return url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0 ||
+           url.rfind("HTTP://", 0) == 0 || url.rfind("HTTPS://", 0) == 0;
+}
+
+static bool gpuiShellOpen(const std::wstring& file, const std::wstring& verb,
+                          const std::wstring& parameters, DWORD& errorCode) {
+    errorCode = 0;
+    if (file.empty()) return false;
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS;
+    info.lpVerb = verb.empty() ? nullptr : verb.c_str();
+    info.lpFile = file.c_str();
+    info.lpParameters = parameters.empty() ? nullptr : parameters.c_str();
+    info.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExW(&info)) {
+        errorCode = GetLastError();
+        return false;
+    }
+    if (info.hProcess) CloseHandle(info.hProcess);
+    return true;
+}
+
+static bool gpuiOpenValidatedUrl(const std::string& rawUrl, std::string& error) {
+    const std::string url = gpuiTrimWhitespace(rawUrl);
+    if (url.empty() || url.size() > 8192) {
+        error = "URL is empty or too long";
+        return false;
+    }
+    if (!gpuiHasHttpScheme(url)) {
+        error = "only http/https URLs are allowed";
+        return false;
+    }
+    const size_t schemePos = url.find("://");
+    if (schemePos == std::string::npos || url.size() <= schemePos + 3) {
+        error = "URL is missing a host";
+        return false;
+    }
+    for (const unsigned char ch : url) {
+        if (ch <= 0x20u || ch == 0x7Fu || ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == '`') {
+            error = "URL contains invalid characters";
+            return false;
+        }
+    }
+    DWORD errorCode = 0;
+    if (!gpuiShellOpen(tools3000::core::WinUtils::utf8ToWstring(url), {}, {}, errorCode)) {
+        error = "failed to open URL (error " + std::to_string(errorCode) + ")";
+        return false;
+    }
+    return true;
+}
+
+static nlohmann::json gpuiRunLauncherAction(const std::string& action,
+                                            const tools3000::search::LauncherRow& row,
+                                            const std::string& query,
+                                            const std::string& url) {
+    if (action == "runAsAdmin") {
+        const std::wstring path = tools3000::core::WinUtils::utf8ToWstring(row.path);
+        if (path.empty()) return {{"success", false}, {"error", "row has no path"}};
+        const std::wstring ext = tools3000::core::WinUtils::toLower(
+            std::filesystem::path(path).extension().wstring());
+        if (ext != L".exe" && ext != L".lnk" && ext != L".msi" && ext != L".bat" && ext != L".cmd") {
+            return {{"success", false}, {"error", "this item type cannot run as administrator"}};
+        }
+        const DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            return {{"success", false}, {"error", "file does not exist"}};
+        }
+        DWORD errorCode = 0;
+        if (!gpuiShellOpen(path, L"runas", {}, errorCode)) {
+            if (errorCode == ERROR_CANCELLED) {
+                return {{"success", false}, {"error", "UAC elevation was cancelled"}};
+            }
+            return {{"success", false},
+                    {"error", "failed to run as administrator (error " + std::to_string(errorCode) + ")"}};
+        }
+        return {{"success", true}};
+    }
+    if (action == "openLocation") {
+        const std::wstring path = tools3000::core::WinUtils::utf8ToWstring(row.path);
+        if (path.empty()) return {{"success", false}, {"error", "row has no path"}};
+        if (path.find(L'"') != std::wstring::npos) {
+            return {{"success", false}, {"error", "path contains invalid characters"}};
+        }
+        const DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            return {{"success", false}, {"error", "path does not exist"}};
+        }
+        DWORD errorCode = 0;
+        const bool ok = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0
+            ? gpuiShellOpen(path, {}, {}, errorCode)
+            : gpuiShellOpen(L"explorer.exe", {}, L"/select,\"" + path + L"\"", errorCode);
+        if (!ok) {
+            return {{"success", false},
+                    {"error", "failed to open location (error " + std::to_string(errorCode) + ")"}};
+        }
+        return {{"success", true}};
+    }
+    if (action == "properties") {
+        const std::wstring path = tools3000::core::WinUtils::utf8ToWstring(row.path);
+        if (path.empty()) return {{"success", false}, {"error", "row has no path"}};
+        const DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            return {{"success", false}, {"error", "path does not exist"}};
+        }
+        if (!SHObjectProperties(nullptr, SHOP_FILEPATH, path.c_str(), nullptr)) {
+            return {{"success", false}, {"error", "failed to open file properties"}};
+        }
+        return {{"success", true}};
+    }
+    if (action == "webSearch") {
+        std::string searchQuery = gpuiTrimWhitespace(query);
+        if (searchQuery.empty()) searchQuery = gpuiTrimWhitespace(row.title);
+        if (searchQuery.empty()) return {{"success", false}, {"error", "query is required"}};
+        const std::wstring built = tools3000::core::buildWebSearchUrl(
+            tools3000::core::WinUtils::utf8ToWstring(searchQuery), "");
+        const std::string searchUrl = tools3000::core::WinUtils::wstringToUtf8(built);
+        std::string error;
+        if (!gpuiOpenValidatedUrl(searchUrl, error)) {
+            return {{"success", false}, {"error", error}};
+        }
+        return {{"success", true}};
+    }
+    if (action == "openUrl") {
+        std::string error;
+        if (!gpuiOpenValidatedUrl(url, error)) {
+            return {{"success", false}, {"error", error}};
+        }
+        return {{"success", true}};
+    }
+    return {{"success", false}, {"error", "unsupported launcher action"}};
+}
+
+static std::filesystem::path gpuiConfigBackupsDir() {
+    auto dir = tools3000::core::WinUtils::getConfigDirectory() / L"backups";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir;
+}
+
+static std::wstring gpuiBackupTimestamp(bool preRestore) {
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t buffer[128]{};
+    swprintf_s(buffer, L"%sconfig-%04u%02u%02u-%02u%02u%02u",
+               preRestore ? L"pre-restore-" : L"", st.wYear, st.wMonth, st.wDay,
+               st.wHour, st.wMinute, st.wSecond);
+    return buffer;
+}
+
+static std::wstring gpuiUniqueBackupName(const std::filesystem::path& dir, const std::wstring& baseStem) {
+    std::error_code ec;
+    std::wstring candidate = baseStem + L".json";
+    for (int suffix = 1; suffix < 1000 && std::filesystem::exists(dir / candidate, ec); ++suffix) {
+        candidate = baseStem + L"-" + std::to_wstring(suffix) + L".json";
+    }
+    return candidate;
+}
+
+static std::int64_t gpuiFileModifiedUnix(const std::filesystem::path& path) {
+    std::error_code ec;
+    const auto fileTime = std::filesystem::last_write_time(path, ec);
+    if (ec) return 0;
+    const auto systemTime = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+        fileTime - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now());
+    return static_cast<std::int64_t>(std::chrono::system_clock::to_time_t(systemTime));
+}
+
+static nlohmann::json gpuiListConfigBackups() {
+    const auto dir = gpuiConfigBackupsDir();
+    struct BackupInfo {
+        std::string name;
+        std::uint64_t sizeBytes = 0;
+        std::int64_t modifiedUnix = 0;
+    };
+    std::vector<BackupInfo> backups;
+    std::error_code ec;
+    if (std::filesystem::is_directory(dir, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            std::error_code entryEc;
+            if (!entry.is_regular_file(entryEc) || entryEc) continue;
+            const auto path = entry.path();
+            if (tools3000::core::WinUtils::toLower(path.extension().wstring()) != L".json") continue;
+            BackupInfo info;
+            info.name = tools3000::core::WinUtils::wstringToUtf8(path.filename().wstring());
+            const auto size = std::filesystem::file_size(path, entryEc);
+            info.sizeBytes = entryEc ? 0 : static_cast<std::uint64_t>(size);
+            info.modifiedUnix = gpuiFileModifiedUnix(path);
+            backups.push_back(std::move(info));
+            if (backups.size() >= 500) break;
+        }
+    }
+    std::sort(backups.begin(), backups.end(), [](const BackupInfo& a, const BackupInfo& b) {
+        if (a.modifiedUnix != b.modifiedUnix) return a.modifiedUnix > b.modifiedUnix;
+        return a.name > b.name;
+    });
+    nlohmann::json array = nlohmann::json::array();
+    for (const auto& backup : backups) {
+        array.push_back({
+            {"name", backup.name},
+            {"sizeBytes", backup.sizeBytes},
+            {"modifiedUnix", backup.modifiedUnix},
+        });
+    }
+    return {{"success", true}, {"backups", std::move(array)}};
+}
+
+static nlohmann::json gpuiCreateConfigBackup() {
+    const auto dir = gpuiConfigBackupsDir();
+    const std::wstring name = gpuiUniqueBackupName(dir, gpuiBackupTimestamp(false));
+    const auto path = dir / name;
+    const bool saved = tools3000::core::ConfigManager::instance().exportTo(path);
+    if (!saved) {
+        return {{"success", false}, {"error", "failed to create config backup"}};
+    }
+    return {{"success", true}, {"name", tools3000::core::WinUtils::wstringToUtf8(name)}};
+}
+
+static nlohmann::json gpuiRestoreConfigBackup(const nlohmann::json& params) {
+    const std::string name = jsonStringOr(params, "name");
+    if (name.empty() || name.size() > 200 || name.find('/') != std::string::npos ||
+        name.find('\\') != std::string::npos || name == "." || name == ".." ||
+        name.find("..") != std::string::npos) {
+        return {{"success", false}, {"error", "invalid backup name"}};
+    }
+    const std::filesystem::path namePath = tools3000::core::WinUtils::utf8ToWstring(name);
+    if (namePath.filename().wstring() != namePath.wstring() ||
+        tools3000::core::WinUtils::toLower(namePath.extension().wstring()) != L".json") {
+        return {{"success", false}, {"error", "invalid backup name"}};
+    }
+    const auto dir = gpuiConfigBackupsDir();
+    const auto backupPath = dir / namePath;
+    const DWORD attrs = GetFileAttributesW(backupPath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return {{"success", false}, {"error", "backup file not found"}};
+    }
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(backupPath, ec);
+    if (ec || size == 0 || size > 4u * 1024u * 1024u) {
+        return {{"success", false}, {"error", "backup file is invalid or too large"}};
+    }
+    try {
+        std::ifstream file(backupPath);
+        if (!file) return {{"success", false}, {"error", "failed to read backup file"}};
+        const auto parsed = nlohmann::json::parse(file, nullptr, true, /*ignore_comments=*/true);
+        if (!parsed.is_object()) {
+            return {{"success", false}, {"error", "backup root must be a JSON object"}};
+        }
+    } catch (const std::exception& e) {
+        return {{"success", false}, {"error", std::string("invalid backup JSON: ") + e.what()}};
+    }
+    const std::wstring safetyName = gpuiUniqueBackupName(dir, gpuiBackupTimestamp(true));
+    const auto safetyPath = dir / safetyName;
+    if (!tools3000::core::ConfigManager::instance().exportTo(safetyPath)) {
+        return {{"success", false}, {"error", "failed to create pre-restore safety backup"}};
+    }
+    auto& config = tools3000::core::ConfigManager::instance();
+    if (!config.reset() || !config.importFrom(backupPath)) {
+        (void)config.importFrom(safetyPath);
+        return {{"success", false}, {"error", "failed to restore config backup"}};
+    }
+    gpuiBroadcastAppearanceEvent();
+    return {
+        {"success", true},
+        {"restartRequired", true},
+        {"name", name},
+        {"safetyBackup", tools3000::core::WinUtils::wstringToUtf8(safetyName)},
+    };
+}
+
+static nlohmann::json gpuiUpdateResponseFromState(const nlohmann::json& state) {
+    const std::string status = jsonStringOr(state, "status", "idle");
+    const bool hasUpdate = jsonBoolOr(state, "hasUpdate", false);
+    const std::string latest = jsonStringOr(state, "latestVersion");
+    const std::string current = jsonStringOr(state, "currentVersion");
+    const std::string releaseUrl = jsonStringOr(state, "releaseUrl");
+    const std::string storedError = jsonStringOr(state, "error");
+    const bool ok = status != "error" && status != "unavailable";
+    std::string message;
+    if (status == "upToDate") message = "已是最新版本";
+    else if (hasUpdate || status == "available" || status == "downloading" || status == "readyToInstall") {
+        message = latest.empty() ? "发现新版本" : ("发现新版本 " + latest);
+    } else if (status == "checking") message = "正在检查更新";
+    else if (!ok) message = "检查更新失败";
+    else message = "检查完成";
+    nlohmann::json response = {
+        {"success", ok},
+        {"status", status},
+        {"message", message},
+    };
+    if (hasUpdate && !latest.empty()) response["version"] = latest;
+    else if (!current.empty()) response["version"] = current;
+    if (!releaseUrl.empty()) response["url"] = releaseUrl;
+    if (!ok) response["error"] = storedError.empty() ? message : storedError;
+    else if (!storedError.empty()) response["error"] = storedError;
+    return response;
+}
+
+static nlohmann::json gpuiUpdateStateJson() {
+    auto state = nlohmann::json::parse(
+        tools3000::core::UpdateChecker::instance().getStateJsonString(), nullptr, false);
+    return state.is_object() ? state : nlohmann::json::object();
+}
+
+static nlohmann::json gpuiOcrImageFile(const std::string& pathUtf8) {
+    try {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        const auto file = winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(
+            tools3000::core::WinUtils::utf8ToWstring(pathUtf8)).get();
+        if (!file) return {{"success", false}, {"error", "failed to open image file"}};
+        const auto stream = file.OpenAsync(winrt::Windows::Storage::FileAccessMode::Read).get();
+        const auto decoder = winrt::Windows::Graphics::Imaging::BitmapDecoder::CreateAsync(stream).get();
+        if (!decoder) return {{"success", false}, {"error", "failed to decode image"}};
+        const auto bitmap = decoder.GetSoftwareBitmapAsync().get();
+        if (!bitmap) return {{"success", false}, {"error", "failed to decode image"}};
+        auto engine = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages();
+        if (!engine) {
+            try {
+                const auto languages = winrt::Windows::Media::Ocr::OcrEngine::AvailableRecognizerLanguages();
+                for (const auto& language : languages) {
+                    engine = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(language);
+                    if (engine) break;
+                }
+            } catch (...) {
+            }
+        }
+        if (!engine) {
+            return {{"success", false}, {"error", "Windows OCR language pack is not available"}};
+        }
+        const auto result = engine.RecognizeAsync(bitmap).get();
+        std::string text;
+        for (const auto& line : result.Lines()) {
+            const std::string lineText = winrt::to_string(line.Text());
+            if (lineText.empty()) continue;
+            if (!text.empty()) text.push_back('\n');
+            text += lineText;
+        }
+        try { winrt::uninit_apartment(); } catch (...) {}
+        return {{"success", true}, {"text", std::move(text)}};
+    } catch (const winrt::hresult_error& error) {
+        return {{"success", false},
+                {"error", "OCR failed: " + winrt::to_string(error.message())}};
+    } catch (const std::exception& error) {
+        return {{"success", false}, {"error", std::string("OCR failed: ") + error.what()}};
+    } catch (...) {
+        return {{"success", false}, {"error", "OCR failed"}};
+    }
+}
+
+static bool gpuiValidateClipboardImageBlob(const std::filesystem::path& candidate,
+                                           std::filesystem::path& canonicalOut) {
+    if (candidate.empty()) return false;
+    std::error_code ec;
+    const auto blobDir = tools3000::clipboard::ClipboardManager::instance().getBlobsDir();
+    const auto canonicalDir = std::filesystem::canonical(blobDir, ec);
+    if (ec) return false;
+    const auto canonicalFile = std::filesystem::canonical(candidate, ec);
+    if (ec || !std::filesystem::is_regular_file(canonicalFile, ec) || ec) return false;
+    auto dirIt = canonicalDir.begin();
+    auto fileIt = canonicalFile.begin();
+    for (; dirIt != canonicalDir.end(); ++dirIt, ++fileIt) {
+        if (fileIt == canonicalFile.end() ||
+            tools3000::core::WinUtils::toLower(dirIt->wstring()) !=
+                tools3000::core::WinUtils::toLower(fileIt->wstring())) {
+            return false;
+        }
+    }
+    if (tools3000::core::WinUtils::toLower(canonicalFile.extension().wstring()) != L".png") return false;
+    const auto size = std::filesystem::file_size(canonicalFile, ec);
+    if (ec || size == 0 || size > 64u * 1024u * 1024u) return false;
+    canonicalOut = canonicalFile;
+    return true;
+}
+
+static bool gpuiValidateJsonFilePath(const std::string& pathUtf8, bool mustExist,
+                                     std::filesystem::path& outPath, std::string& error) {
+    if (pathUtf8.empty() || pathUtf8.size() > 4096) {
+        error = "invalid file path";
+        return false;
+    }
+    const std::filesystem::path input = tools3000::core::WinUtils::utf8ToWstring(pathUtf8);
+    if (!input.is_absolute() ||
+        std::any_of(input.begin(), input.end(), [](const auto& part) { return part == L".."; })) {
+        error = "file path must be absolute and must not contain '..'";
+        return false;
+    }
+    if (input.filename().empty() ||
+        tools3000::core::WinUtils::toLower(input.extension().wstring()) != L".json") {
+        error = "file path must end with .json";
+        return false;
+    }
+    std::error_code ec;
+    if (mustExist) {
+        const DWORD attrs = GetFileAttributesW(input.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+            (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            error = "file does not exist";
+            return false;
+        }
+        const auto size = std::filesystem::file_size(input, ec);
+        if (ec || size == 0 || size > 64u * 1024u * 1024u) {
+            error = "file is empty or too large";
+            return false;
+        }
+    } else {
+        const DWORD attrs = GetFileAttributesW(input.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            error = "target path is a directory";
+            return false;
+        }
+        if (!std::filesystem::is_directory(input.parent_path(), ec) || ec) {
+            error = "target directory does not exist";
+            return false;
+        }
+    }
+    outPath = input;
+    return true;
+}
+
+static bool gpuiChooseClipboardHistoryFile(bool save, std::filesystem::path& outPath) {
+    tools3000::core::FileDialogRequest request{};
+    request.mode = save ? tools3000::core::FileDialogMode::SaveFile
+                        : tools3000::core::FileDialogMode::OpenFile;
+    request.filters = {
+        {L"Tools3000 剪贴板历史 (*.json)", L"*.json"},
+        {L"所有文件 (*.*)", L"*.*"},
+    };
+    request.defaultExtension = L"json";
+    if (save) request.defaultFileName = L"Tools3000-clipboard-history.json";
+    request.title = save ? L"导出剪贴板历史" : L"导入剪贴板历史";
+    const auto result = tools3000::core::OutOfProcessFileDialog::show(request);
+    if (!result.accepted || result.selectedPath.empty()) return false;
+    outPath = result.selectedPath;
+    return true;
+}
+
+static nlohmann::json gpuiClipboardExportHistory(const nlohmann::json& params) {
+    std::filesystem::path path;
+    const std::string supplied = jsonStringOr(params, "path");
+    if (!supplied.empty()) {
+        std::string error;
+        if (!gpuiValidateJsonFilePath(supplied, false, path, error)) {
+            return {{"success", false}, {"error", error}};
+        }
+    } else if (!gpuiChooseClipboardHistoryFile(true, path)) {
+        return {{"success", false}, {"cancelled", true}};
+    }
+    std::string jsonText;
+    uint32_t count = 0;
+    if (!tools3000::clipboard::ClipboardManager::instance().buildHistoryExportJson(jsonText, count)) {
+        return {{"success", false}, {"error", "failed to build clipboard history export"}};
+    }
+    if (!tools3000::core::WinUtils::atomicWriteFileWithFlush(path.wstring(), jsonText)) {
+        return {{"success", false}, {"error", "failed to write clipboard history file"}};
+    }
+    return {
+        {"success", true},
+        {"path", tools3000::core::WinUtils::pathToUtf8(path)},
+        {"count", count},
+    };
+}
+
+static nlohmann::json gpuiClipboardImportHistory(const nlohmann::json& params) {
+    std::filesystem::path path;
+    const std::string supplied = jsonStringOr(params, "path");
+    if (!supplied.empty()) {
+        std::string error;
+        if (!gpuiValidateJsonFilePath(supplied, true, path, error)) {
+            return {{"success", false}, {"error", error}};
+        }
+    } else if (!gpuiChooseClipboardHistoryFile(false, path)) {
+        return {{"success", false}, {"cancelled", true}};
+    }
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return {{"success", false}, {"error", "failed to open clipboard history file"}};
+    std::string jsonText((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    auto result = tools3000::clipboard::ClipboardManager::instance().importHistoryFromJson(jsonText);
+    if (!result.value("success", false)) {
+        return {{"success", false}, {"error", result.value("error", std::string{"import failed"})}};
+    }
+    result["path"] = tools3000::core::WinUtils::pathToUtf8(path);
+    return result;
+}
+
 static nlohmann::json handleGpuiHostRequest(
     std::uint64_t requestId, const std::string& method, const nlohmann::json& params) {
     using tools3000::core::gpui::GpuiHostAdapter;
@@ -4374,6 +5238,9 @@ static nlohmann::json handleGpuiHostRequest(
         return {{"success", true}};
     }
     if (method == "window.visibility" || method == "app.ready" || method == "app.stopped") {
+        if (method == "app.ready") {
+            gpuiBroadcastAppearanceEvent();
+        }
         return {{"success", true}};
     }
 
@@ -4494,7 +5361,6 @@ static nlohmann::json handleGpuiHostRequest(
         if (bridge.hasHandler("autoStart.get")) {
             autoStart = bridge.invokeHandler("autoStart.get").value("enabled", autoStart);
         }
-        const auto clipboard = tools3000::clipboard::ClipboardManager::instance().getSettings();
         auto response = nlohmann::json{
             {"general", {
                 {"language", config.get<std::string>("/general/language", "auto")},
@@ -4503,19 +5369,7 @@ static nlohmann::json handleGpuiHostRequest(
                 {"trayLeftClickAction", config.get<std::string>("/general/trayLeftClickAction", "screenshot")},
                 {"logLevel", config.get<std::string>("/general/logLevel", "info")},
             }},
-            {"clipboard", {
-                {"enabled", clipboard.enabled},
-                {"captureImages", clipboard.captureImages},
-                {"captureFiles", clipboard.captureFiles},
-                {"autoPaste", clipboard.autoPaste},
-                {"singleClickPaste", clipboard.singleClickPaste},
-                {"hideOnPaste", clipboard.hideOnPaste},
-                {"hideOnBlur", clipboard.hideOnBlur},
-                {"maxItems", clipboard.maxItems},
-                {"maxDays", clipboard.maxDays},
-                {"windowWidthDip", clipboard.windowWidthDip},
-                {"windowHeightDip", clipboard.windowHeightDip},
-            }},
+            {"clipboard", gpuiClipboardSettingsJson()},
             {"search", {
                 {"defaultCategory", config.get<std::string>("/search/defaultCategory", "app")},
                 {"pinyinEnabled", config.get<bool>("/search/pinyinEnabled", true)},
@@ -4527,14 +5381,254 @@ static nlohmann::json handleGpuiHostRequest(
                 {"includeCursor", config.get<bool>("/capture/includeCursor", false)},
                 {"autoDetectWindow", config.get<bool>("/capture/autoDetectWindow", true)},
             }},
-            {"hotkeys", {
-                {"toggleClipboard", config.get<std::string>("/hotkeys/Toggle Clipboard", "Win+V")},
-                {"toggleSearch", config.get<std::string>("/hotkeys/Toggle Search", "Alt+Space")},
-                {"screenshot", config.get<std::string>("/hotkeys/Screenshot", "Shift+Win+S")},
-            }},
+            {"hotkeys", gpuiHotkeysSettingsJson()},
+            {"spotlight", gpuiSpotlightJson()},
+            {"dialogEnhancer", gpuiDialogEnhancerJson()},
+            {"pluginList", gpuiAllowedPluginsArray()},
+            {"appearance", gpuiAppearanceJson()},
+            {"about", gpuiAboutJson()},
         };
         if (const auto geometry = gpuiSettingsWindowGeometry()) response["windowGeometry"] = *geometry;
         return response;
+    }
+
+    if (method == "hotkey.getAll" || method == "hotkey.check" || method == "hotkey.rebind") {
+        if (!bridge.hasHandler(method)) {
+            return {{"success", false}, {"error", "handler not found"}, {"method", method}};
+        }
+        return bridge.invokeHandler(method, params);
+    }
+
+    if (method == "plugins.getAll") {
+        return {{"plugins", gpuiAllowedPluginsArray()}};
+    }
+
+    if (method == "plugins.setEnabled") {
+        if (!bridge.hasHandler("plugins.setEnabled")) {
+            return {{"success", false}, {"error", "handler not found"}};
+        }
+        return bridge.invokeHandler("plugins.setEnabled", params);
+    }
+
+    if (method == "dialog.updateConfig") {
+        if (!bridge.hasHandler("dialog.updateConfig")) {
+            return {{"success", false}, {"error", "dialog.updateConfig is unavailable"}};
+        }
+        return bridge.invokeHandler("dialog.updateConfig", params);
+    }
+
+    if (method == "appearance.update") {
+        auto& config = tools3000::core::ConfigManager::instance();
+        auto current = gpuiAppearanceJson();
+        if (params.contains("theme")) {
+            if (!params["theme"].is_string() ||
+                !gpuiIsAllowedAppearanceValue(params["theme"].get<std::string>(), {"dark", "light", "system"})) {
+                return {{"success", false}, {"error", "invalid appearance theme"}};
+            }
+            current["theme"] = params["theme"].get<std::string>();
+        }
+        if (params.contains("accent")) {
+            if (!params["accent"].is_string() ||
+                !gpuiIsAllowedAppearanceValue(params["accent"].get<std::string>(),
+                                              {"blue", "violet", "emerald", "amber", "rose"})) {
+                return {{"success", false}, {"error", "invalid appearance accent"}};
+            }
+            current["accent"] = params["accent"].get<std::string>();
+        }
+        if (params.contains("density")) {
+            if (!params["density"].is_string() ||
+                !gpuiIsAllowedAppearanceValue(params["density"].get<std::string>(), {"comfortable", "compact"})) {
+                return {{"success", false}, {"error", "invalid appearance density"}};
+            }
+            current["density"] = params["density"].get<std::string>();
+        }
+        try {
+            if (!config.mergePatch({{"ui", {{"appearance", current}}}}, "/ui/appearance")) {
+                return {{"success", false}, {"error", "failed to persist appearance settings"}};
+            }
+        } catch (const std::exception& e) {
+            return {{"success", false}, {"error", std::string("failed to persist appearance settings: ") + e.what()}};
+        }
+        const auto appearance = gpuiAppearanceJson();
+        gpuiBroadcastAppearanceEvent();
+        return {{"success", true}, {"appearance", appearance}};
+    }
+
+    if (method == "app.about") {
+        return gpuiAboutJson();
+    }
+
+    if (method == "app.openConfigDir" || method == "app.openLogDir") {
+        const bool configDir = method == "app.openConfigDir";
+        std::filesystem::path dir = configDir
+            ? tools3000::core::WinUtils::getConfigDirectory()
+            : tools3000::core::WinUtils::getLogDirectory();
+        std::error_code ec;
+        if (!std::filesystem::exists(dir, ec)) std::filesystem::create_directories(dir, ec);
+        const HINSTANCE result = ShellExecuteW(
+            nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(result) <= 32) {
+            return {{"success", false}, {"error", "failed to open directory"}};
+        }
+        return {{"success", true}, {"path", tools3000::core::WinUtils::pathToUtf8(dir)}};
+    }
+
+    if (method == "app.checkUpdate") {
+        auto& checker = tools3000::core::UpdateChecker::instance();
+        const bool started = checker.checkAsync(true);
+        const auto state = gpuiUpdateStateJson();
+        const std::string status = jsonStringOr(state, "status", "idle");
+        if (!started && status != "checking") {
+            return gpuiUpdateResponseFromState(state);
+        }
+        const std::uint64_t generation = GpuiHostAdapter::instance().generation();
+        try {
+            std::thread([requestId, generation]() {
+                nlohmann::json response;
+                bool completed = false;
+                for (int attempt = 0; attempt < 120; ++attempt) {
+                    Sleep(250);
+                    const auto latestState = gpuiUpdateStateJson();
+                    if (jsonStringOr(latestState, "status", "idle") != "checking") {
+                        response = gpuiUpdateResponseFromState(latestState);
+                        completed = true;
+                        break;
+                    }
+                }
+                if (!completed) {
+                    response = gpuiUpdateResponseFromState(gpuiUpdateStateJson());
+                    response["success"] = false;
+                    response["error"] = "update check timed out";
+                    response["message"] = "检查更新超时";
+                }
+                GpuiHostAdapter::completeDeferred(requestId, generation, T3K_GPUI_OK, response);
+            }).detach();
+        } catch (const std::exception& e) {
+            return {{"success", false}, {"error", std::string("failed to start update check: ") + e.what()}};
+        }
+        return {{"__deferred", true}};
+    }
+
+    if (method == "config.listBackups") {
+        return gpuiListConfigBackups();
+    }
+
+    if (method == "config.createBackup") {
+        return gpuiCreateConfigBackup();
+    }
+
+    if (method == "config.restoreBackup") {
+        return gpuiRestoreConfigBackup(params);
+    }
+
+    if (method == "launcher.pin") {
+        if (!params.contains("pinned") || !params["pinned"].is_boolean()) {
+            return {{"success", false}, {"pinned", false}, {"error", "pinned is required"}};
+        }
+        const bool pinned = params["pinned"].get<bool>();
+        tools3000::search::LauncherRow row;
+        if (!gpuiResolveLauncherRow(params, row)) {
+            return {{"success", false}, {"pinned", pinned}, {"error", "row not found"}};
+        }
+        std::string error;
+        const bool ok = g_gpuiLauncher.setPinned(row, pinned, &error);
+        nlohmann::json response = {
+            {"success", ok},
+            {"pinned", ok ? pinned : !pinned},
+        };
+        if (!ok && !error.empty()) response["error"] = error;
+        return response;
+    }
+
+    if (method == "launcher.action") {
+        const std::string action = jsonStringOr(params, "action");
+        if (action != "runAsAdmin" && action != "openLocation" && action != "properties" &&
+            action != "webSearch" && action != "openUrl") {
+            return {{"success", false}, {"error", "unsupported launcher action"}};
+        }
+        tools3000::search::LauncherRow row;
+        if (action == "runAsAdmin" || action == "openLocation" || action == "properties") {
+            if (!gpuiResolveLauncherRow(params, row)) {
+                return {{"success", false}, {"error", "row not found"}};
+            }
+        } else if (params.contains("row") && params["row"].is_object()) {
+            (void)gpuiParseLauncherRow(params["row"], row);
+        }
+        const std::string query = jsonStringOr(params, "query");
+        const std::string url = jsonStringOr(params, "url");
+        const std::uint64_t generation = GpuiHostAdapter::instance().generation();
+        try {
+            std::thread([requestId, generation, action, row, query, url]() {
+                nlohmann::json response;
+                const HRESULT comResult = CoInitializeEx(
+                    nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+                try {
+                    response = gpuiRunLauncherAction(action, row, query, url);
+                } catch (const std::exception& e) {
+                    response = {{"success", false}, {"error", e.what()}};
+                } catch (...) {
+                    response = {{"success", false}, {"error", "launcher action failed"}};
+                }
+                if (SUCCEEDED(comResult)) CoUninitialize();
+                GpuiHostAdapter::completeDeferred(requestId, generation, T3K_GPUI_OK, response);
+            }).detach();
+        } catch (const std::exception& e) {
+            return {{"success", false}, {"error", std::string("failed to start launcher action: ") + e.what()}};
+        }
+        return {{"__deferred", true}};
+    }
+
+    if (method == "clipboard.ocr") {
+        std::uint64_t id = 0;
+        if (params.contains("id")) {
+            const auto& value = params["id"];
+            if (value.is_number_unsigned()) id = value.get<std::uint64_t>();
+            else if (value.is_number_integer() && value.get<std::int64_t>() > 0) {
+                id = static_cast<std::uint64_t>(value.get<std::int64_t>());
+            } else if (value.is_number_float()) {
+                const double number = value.get<double>();
+                if (number > 0.0 && number < 9007199254740992.0 && std::floor(number) == number) {
+                    id = static_cast<std::uint64_t>(number);
+                }
+            }
+        }
+        if (id == 0) return {{"success", false}, {"error", "clipboard item id is required"}};
+        const auto item = tools3000::clipboard::ClipboardManager::instance().getItem(id);
+        if (!item.is_object()) return {{"success", false}, {"error", "clipboard item not found"}};
+        if (item.value("kind", std::string{}) != "image") {
+            return {{"success", false}, {"error", "clipboard item is not an image"}};
+        }
+        const auto candidate = tools3000::clipboard::ClipboardManager::instance().resolveImageBlobPath(id);
+        std::filesystem::path canonical;
+        if (!gpuiValidateClipboardImageBlob(candidate, canonical)) {
+            return {{"success", false}, {"error", "clipboard image file is unavailable"}};
+        }
+        const std::string pathUtf8 = tools3000::core::WinUtils::pathToUtf8(canonical);
+        const std::uint64_t generation = GpuiHostAdapter::instance().generation();
+        try {
+            std::thread([requestId, generation, pathUtf8]() {
+                nlohmann::json response;
+                try {
+                    response = gpuiOcrImageFile(pathUtf8);
+                } catch (const std::exception& e) {
+                    response = {{"success", false}, {"error", std::string("OCR failed: ") + e.what()}};
+                } catch (...) {
+                    response = {{"success", false}, {"error", "OCR failed"}};
+                }
+                GpuiHostAdapter::completeDeferred(requestId, generation, T3K_GPUI_OK, response);
+            }).detach();
+        } catch (const std::exception& e) {
+            return {{"success", false}, {"error", std::string("failed to start OCR worker: ") + e.what()}};
+        }
+        return {{"__deferred", true}};
+    }
+
+    if (method == "clipboard.exportHistory") {
+        return gpuiClipboardExportHistory(params);
+    }
+
+    if (method == "clipboard.importHistory") {
+        return gpuiClipboardImportHistory(params);
     }
 
     if (method == "settings.updateWindowGeometry") {
