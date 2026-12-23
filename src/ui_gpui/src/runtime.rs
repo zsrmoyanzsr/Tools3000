@@ -567,4 +567,33 @@ mod tests {
         }
         assert_eq!(completed.load(Ordering::Relaxed), 100);
     }
+
+    #[test]
+    fn appearance_events_reach_settings_after_window_dispatch() {
+        // Dispatch order is clipboard -> launcher -> settings. Appearance
+        // changes must not be claimed by the window modules so settings can
+        // apply the theme and refresh every window.
+        assert!(!crate::clipboard::recognizes_command("appearance.changed"));
+        assert!(!crate::launcher::recognizes_command("appearance.changed"));
+        assert!(crate::settings::recognizes_command("appearance.changed"));
+        for name in [
+            "clipboard.show",
+            "clipboard.hide",
+            "clipboard.toggle",
+            "launcher.show",
+            "launcher.hide",
+            "launcher.toggle",
+            "launcher.results",
+            "settings.show",
+            "settings.hide",
+            "settings.navigate",
+        ] {
+            assert!(
+                crate::clipboard::recognizes_command(name)
+                    || crate::launcher::recognizes_command(name)
+                    || crate::settings::recognizes_command(name),
+                "{name} was not routed"
+            );
+        }
+    }
 }

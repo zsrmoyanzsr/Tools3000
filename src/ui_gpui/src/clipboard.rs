@@ -34,7 +34,9 @@ use crate::clipboard_model::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
 };
-use crate::theme::{colors, layout, typography, ColorToken};
+use crate::theme::{
+    density_row_height, density_space, effective_density, layout, typography, ColorToken, Density,
+};
 use crate::ui_kit::{self, icons, ScrollbarGeometry};
 use crate::window_shell;
 
@@ -355,6 +357,69 @@ const SOURCE_MENU_ITEM_HEIGHT: f32 = 34.0;
 const SOURCE_MENU_MAX_HEIGHT: f32 = 260.0;
 const FOOTER_MENU_WIDTH: f32 = 188.0;
 const FOOTER_MENU_ITEM_HEIGHT: f32 = 36.0;
+
+/// Scales a base spacing/padding metric (DIP) for the active density.
+fn sp(base: f32) -> f32 {
+    density_space(effective_density(), base)
+}
+
+fn row_height_for(density: Density) -> f32 {
+    density_row_height(density, layout::CLIPBOARD_ROW_HEIGHT)
+}
+
+fn group_height_for(density: Density) -> f32 {
+    density_space(density, layout::CLIPBOARD_GROUP_HEIGHT)
+}
+
+fn header_height_for(density: Density) -> f32 {
+    density_space(density, CLIPBOARD_HEADER_HEIGHT)
+}
+
+fn search_height_for(density: Density) -> f32 {
+    density_space(density, CLIPBOARD_SEARCH_HEIGHT)
+}
+
+fn search_block_height_for(density: Density) -> f32 {
+    density_space(density, CLIPBOARD_SEARCH_BLOCK_HEIGHT)
+}
+
+fn filter_block_height_for(density: Density) -> f32 {
+    density_space(density, CLIPBOARD_FILTER_BLOCK_HEIGHT)
+}
+
+fn footer_height_for(density: Density) -> f32 {
+    density_space(density, layout::CLIPBOARD_FOOTER_HEIGHT)
+}
+
+fn list_viewport_height_for(density: Density, window_height: f32) -> f32 {
+    (window_height
+        - header_height_for(density)
+        - search_block_height_for(density)
+        - filter_block_height_for(density)
+        - footer_height_for(density))
+    .max(1.0)
+}
+
+fn list_top_for(density: Density) -> f32 {
+    header_height_for(density) + search_block_height_for(density) + filter_block_height_for(density)
+}
+
+fn context_menu_item_height_for(density: Density) -> f32 {
+    density_row_height(density, CONTEXT_MENU_ITEM_HEIGHT)
+}
+
+fn context_menu_padding_for(density: Density) -> f32 {
+    density_space(density, CONTEXT_MENU_PADDING)
+}
+
+fn source_menu_item_height_for(density: Density) -> f32 {
+    density_row_height(density, SOURCE_MENU_ITEM_HEIGHT)
+}
+
+fn footer_menu_item_height_for(density: Density) -> f32 {
+    density_row_height(density, FOOTER_MENU_ITEM_HEIGHT)
+}
+
 const CLIPBOARD_FILTERS: [(ClipboardFilter, &str); 6] = [
     (ClipboardFilter::All, "全部"),
     (ClipboardFilter::Text, "文本"),
@@ -454,6 +519,7 @@ struct ClipboardWindow {
     refresh_generation: u64,
     settings_generation: u64,
     show_generation: u64,
+    appearance_revision: u64,
     visible: bool,
     shown_at: Instant,
     paste_grace_until: Option<Instant>,
@@ -514,6 +580,7 @@ impl ClipboardWindow {
             refresh_generation: 0,
             settings_generation: 0,
             show_generation: 0,
+            appearance_revision: 0,
             visible: false,
             shown_at: Instant::now(),
             paste_grace_until: None,
@@ -1614,7 +1681,7 @@ impl ClipboardWindow {
     fn on_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let delta = match event.delta {
             ScrollDelta::Pixels(delta) => delta.y.as_f32(),
-            ScrollDelta::Lines(delta) => delta.y * layout::CLIPBOARD_ROW_HEIGHT * 3.0,
+            ScrollDelta::Lines(delta) => delta.y * row_height_for(effective_density()) * 3.0,
         };
         // Positive GPUI deltas mean wheel-up; scroll offsets grow downward.
         self.list_scroll_pixels -= delta;
@@ -1647,7 +1714,7 @@ impl ClipboardWindow {
 
 impl ClipboardWindow {
     fn list_geometry(&self, now: u64) -> (Vec<ListRowGeometry>, f32) {
-        list_geometry(&self.list.visible_items(), now)
+        list_geometry_for(&self.list.visible_items(), now, effective_density())
     }
 
     fn sync_list_scroll(&mut self, now: u64) {
@@ -1752,14 +1819,11 @@ impl ClipboardWindow {
 
 impl Render for ClipboardWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = crate::theme::palette();
+        let density = effective_density();
         let now = now_ms();
         let window_height = window.bounds().size.height.as_f32();
-        self.list_viewport_height = (window_height
-            - CLIPBOARD_HEADER_HEIGHT
-            - CLIPBOARD_SEARCH_BLOCK_HEIGHT
-            - CLIPBOARD_FILTER_BLOCK_HEIGHT
-            - layout::CLIPBOARD_FOOTER_HEIGHT)
-            .max(1.0);
+        self.list_viewport_height = list_viewport_height_for(density, window_height);
         self.sync_list_scroll(now);
         let visible = self.list.visible_items();
         let count = visible.len();
@@ -1767,12 +1831,12 @@ impl Render for ClipboardWindow {
         let viewport = self.list_viewport_height;
         let scrollbar =
             ui_kit::vertical_scrollbar(viewport, viewport, content_height, self.list_scroll_pixels);
-        let list_top =
-            CLIPBOARD_HEADER_HEIGHT + CLIPBOARD_SEARCH_BLOCK_HEIGHT + CLIPBOARD_FILTER_BLOCK_HEIGHT;
+        let list_top = list_top_for(density);
+        let list_inset = density_space(density, layout::SPACE_SM);
         self.list_bounds = Some(Bounds::new(
-            point(px(layout::SPACE_SM), px(list_top)),
+            point(px(list_inset), px(list_top)),
             size(
-                px((window.bounds().size.width.as_f32() - layout::SPACE_SM * 2.0).max(1.0)),
+                px((window.bounds().size.width.as_f32() - list_inset * 2.0).max(1.0)),
                 px(viewport),
             ),
         ));
@@ -1786,10 +1850,10 @@ impl Render for ClipboardWindow {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(layout::SPACE_MD))
+                .gap(px(sp(layout::SPACE_MD)))
                 .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
                 .line_height(px(typography::CLIPBOARD_ROW_META_LINE))
-                .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                .text_color(rgb(pal.muted.to_rgb_u32()))
                 .child(ui_kit::spinner(28.0))
                 .child("正在加载…")
                 .into_any_element()
@@ -1814,14 +1878,14 @@ impl Render for ClipboardWindow {
                             .left_0()
                             .right_0()
                             .top(px(row.top - self.list_scroll_pixels))
-                            .h(px(layout::CLIPBOARD_GROUP_HEIGHT))
+                            .h(px(group_height_for(density)))
                             .flex()
                             .items_center()
-                            .px(px(layout::SPACE_LG))
+                            .px(px(sp(layout::SPACE_LG)))
                             .text_size(px(typography::CLIPBOARD_GROUP_SIZE))
                             .line_height(px(typography::CLIPBOARD_GROUP_LINE))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                            .text_color(rgb(pal.muted.to_rgb_u32()))
                             .child(date_group_label(item, now))
                             .into_any_element(),
                     );
@@ -1833,8 +1897,8 @@ impl Render for ClipboardWindow {
                         .left_0()
                         .right_0()
                         .top(px(row.top - self.list_scroll_pixels))
-                        .h(px(layout::CLIPBOARD_ROW_HEIGHT))
-                        .px(px(layout::SPACE_SM))
+                        .h(px(row_height_for(density)))
+                        .px(px(sp(layout::SPACE_SM)))
                         .child(self.render_row(item, row.index, visible_offset, now, cx))
                         .into_any_element(),
                 );
@@ -1910,15 +1974,15 @@ impl Render for ClipboardWindow {
             .flex()
             .flex_col()
             .font(typography::font(FontWeight::NORMAL))
-            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+            .text_color(rgb(pal.text.to_rgb_u32()))
             .bg(gpui::linear_gradient(
                 180.0,
-                gpui::linear_color_stop(rgb(colors::BG_TOP.to_rgb_u32()), 0.0),
-                gpui::linear_color_stop(rgb(colors::BG_BOTTOM.to_rgb_u32()), 1.0),
+                gpui::linear_color_stop(rgb(pal.bg_top.to_rgb_u32()), 0.0),
+                gpui::linear_color_stop(rgb(pal.bg_bottom.to_rgb_u32()), 1.0),
             ))
             .rounded(px(layout::RADIUS_LARGE))
             .border_1()
-            .border_color(rgba(0xFFFFFF26))
+            .border_color(rgb(pal.hairline_strong.to_rgb_u32()))
             .shadow(vec![gpui::BoxShadow {
                 color: rgba(0x00000066).into(),
                 offset: point(px(0.0), px(8.0)),
@@ -1944,7 +2008,7 @@ impl Render for ClipboardWindow {
                     .border_1()
                     .border_color(rgba(0xFFFFFF00))
                     .track_focus(&list_focus)
-                    .focus_visible(|style| style.border_color(rgb(colors::ACCENT.to_rgb_u32())))
+                    .focus_visible(|style| style.border_color(rgb(pal.accent.to_rgb_u32())))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -2002,21 +2066,22 @@ impl Render for ClipboardWindow {
 
 impl ClipboardWindow {
     fn render_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = crate::theme::palette();
         let close_focus = self.close_focus.clone();
         div()
-            .h(px(CLIPBOARD_HEADER_HEIGHT))
+            .h(px(header_height_for(effective_density())))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_between()
-            .px(px(layout::SPACE_LG))
+            .px(px(sp(layout::SPACE_LG)))
             .border_b(px(1.0))
-            .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+            .border_color(rgb(pal.hairline.to_rgb_u32()))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(layout::SPACE_SM))
+                    .gap(px(sp(layout::SPACE_SM)))
                     .child(
                         div()
                             .text_size(px(typography::CLIPBOARD_TITLE_SIZE))
@@ -2026,23 +2091,23 @@ impl ClipboardWindow {
                     )
                     .child(
                         div()
-                            .h(px(24.0))
-                            .px(px(layout::SPACE_SM))
+                            .h(px(sp(24.0)))
+                            .px(px(sp(layout::SPACE_SM)))
                             .rounded_full()
-                            .bg(rgb(colors::TRACK.to_rgb_u32()))
+                            .bg(rgb(pal.track.to_rgb_u32()))
                             .flex()
                             .items_center()
                             .text_size(px(typography::CLIPBOARD_COUNT_SIZE))
                             .line_height(px(typography::CLIPBOARD_COUNT_LINE))
-                            .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                            .text_color(rgb(pal.muted.to_rgb_u32()))
                             .child(format!("{} 项", self.list.visible_items().len())),
                     ),
             )
             .child(
                 div()
                     .id("clipboard-close")
-                    .w(px(36.0))
-                    .h(px(36.0))
+                    .w(px(sp(36.0)))
+                    .h(px(sp(36.0)))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2050,17 +2115,13 @@ impl ClipboardWindow {
                     .border_1()
                     .border_color(rgba(0xFFFFFF00))
                     .track_focus(&close_focus)
-                    .focus_visible(|style| style.border_color(rgb(colors::ACCENT.to_rgb_u32())))
-                    .hover(|style| style.bg(rgba(0xFFFFFF14)))
+                    .focus_visible(|style| style.border_color(rgb(pal.accent.to_rgb_u32())))
+                    .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
                     .cursor(gpui::CursorStyle::PointingHand)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.perform_action(ClipboardAction::Close, None, cx);
                     }))
-                    .child(ui_kit::icon(
-                        icons::CLOSE,
-                        16.0,
-                        rgb(colors::TEXT.to_rgb_u32()),
-                    )),
+                    .child(ui_kit::icon(icons::CLOSE, 16.0, rgb(pal.text.to_rgb_u32()))),
             )
     }
 
@@ -2072,14 +2133,15 @@ impl ClipboardWindow {
         now: u64,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let pal = crate::theme::palette();
         let is_selected = self.list.selected == Some(index);
         let is_hovered = self.hovered == Some(index);
         let background = if is_selected {
-            colors::SELECTED
+            pal.selected
         } else if is_hovered {
-            colors::HOVER
+            pal.hover
         } else {
-            colors::CARD
+            pal.card
         };
         let item_id = item.id;
         let item_kind = item.kind;
@@ -2152,7 +2214,7 @@ impl ClipboardWindow {
                         .top_0()
                         .bottom_0()
                         .w(px(3.0))
-                        .bg(rgb(colors::ACCENT.to_rgb_u32())),
+                        .bg(rgb(pal.accent.to_rgb_u32())),
                 ))
             })
             .child(
@@ -2161,8 +2223,8 @@ impl ClipboardWindow {
                     .h_full()
                     .flex()
                     .items_center()
-                    .gap(px(layout::SPACE_SM))
-                    .px(px(layout::SPACE_MD))
+                    .gap(px(sp(layout::SPACE_SM)))
+                    .px(px(sp(layout::SPACE_MD)))
                     .child(tile)
                     .child(
                         div()
@@ -2170,13 +2232,13 @@ impl ClipboardWindow {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(layout::SPACE_XS))
+                            .gap(px(sp(layout::SPACE_XS)))
                             .child(
                                 div()
                                     .text_size(px(typography::CLIPBOARD_ROW_TITLE_SIZE))
                                     .line_height(px(typography::CLIPBOARD_ROW_TITLE_LINE))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                                    .text_color(rgb(pal.text.to_rgb_u32()))
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
@@ -2186,7 +2248,7 @@ impl ClipboardWindow {
                                 div()
                                     .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
                                     .line_height(px(typography::CLIPBOARD_ROW_META_LINE))
-                                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                                    .text_color(rgb(pal.muted.to_rgb_u32()))
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
@@ -2196,20 +2258,20 @@ impl ClipboardWindow {
                     .when(item.pinned, |this| {
                         this.child(
                             div()
-                                .h(px(22.0))
-                                .px(px(6.0))
-                                .gap(px(3.0))
+                                .h(px(sp(22.0)))
+                                .px(px(sp(6.0)))
+                                .gap(px(sp(3.0)))
                                 .rounded(px(layout::RADIUS_SMALL))
-                                .bg(rgb(colors::ACCENT_SOFT.to_rgb_u32()))
+                                .bg(rgb(pal.accent_soft.to_rgb_u32()))
                                 .flex()
                                 .items_center()
                                 .text_size(px(typography::CLIPBOARD_COUNT_SIZE))
                                 .line_height(px(typography::CLIPBOARD_COUNT_LINE))
-                                .text_color(rgb(colors::ACCENT_TEXT.to_rgb_u32()))
+                                .text_color(rgb(pal.accent_text.to_rgb_u32()))
                                 .child(ui_kit::icon(
                                     icons::PIN,
                                     11.0,
-                                    rgb(colors::ACCENT_TEXT.to_rgb_u32()),
+                                    rgb(pal.accent_text.to_rgb_u32()),
                                 ))
                                 .child("钉住"),
                         )
@@ -2217,19 +2279,19 @@ impl ClipboardWindow {
                     .when_some(quick_badge, |this, badge| {
                         this.child(
                             div()
-                                .h(px(22.0))
-                                .min_w(px(22.0))
-                                .px(px(5.0))
+                                .h(px(sp(22.0)))
+                                .min_w(px(sp(22.0)))
+                                .px(px(sp(5.0)))
                                 .rounded(px(6.0))
-                                .bg(rgb(colors::KEYCAP.to_rgb_u32()))
+                                .bg(rgb(pal.keycap.to_rgb_u32()))
                                 .border_1()
-                                .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                                .border_color(rgb(pal.hairline.to_rgb_u32()))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .text_size(px(typography::CLIPBOARD_KEYCAP_SIZE))
                                 .line_height(px(typography::CLIPBOARD_KEYCAP_LINE))
-                                .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                                .text_color(rgb(pal.muted.to_rgb_u32()))
                                 .child(badge.to_string()),
                         )
                     }),
@@ -2242,6 +2304,7 @@ impl ClipboardWindow {
     }
 
     fn render_empty_state(&self, cx: &mut Context<Self>, error: bool) -> AnyElement {
+        let pal = crate::theme::palette();
         let message = self.empty_message();
         let glyph = if error {
             icons::WARNING
@@ -2250,42 +2313,35 @@ impl ClipboardWindow {
         } else {
             icons::SEARCH
         };
-        let color = if error {
-            colors::WARNING
-        } else {
-            colors::ACCENT_TEXT
-        };
+        let color = if error { pal.warning } else { pal.accent_text };
         div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .p(px(layout::SPACE_LG))
+            .p(px(sp(layout::SPACE_LG)))
             .child(
                 div()
                     .w(px(280.0))
                     .max_w_full()
-                    .p(px(layout::SPACE_XL))
+                    .p(px(sp(layout::SPACE_XL)))
                     .rounded(px(layout::RADIUS_MEDIUM))
                     .border_1()
-                    .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-                    .bg(rgb(colors::CARD.to_rgb_u32()))
+                    .border_color(rgb(pal.hairline.to_rgb_u32()))
+                    .bg(rgb(pal.card.to_rgb_u32()))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(layout::SPACE_MD))
+                    .gap(px(sp(layout::SPACE_MD)))
                     .text_center()
                     .child(
                         div()
-                            .w(px(44.0))
-                            .h(px(44.0))
+                            .w(px(sp(44.0)))
+                            .h(px(sp(44.0)))
                             .rounded_full()
-                            .bg(rgb(if error {
-                                colors::ACCENT_SOFT
-                            } else {
-                                colors::TRACK
-                            }
-                            .to_rgb_u32()))
+                            .bg(rgb(
+                                if error { pal.accent_soft } else { pal.track }.to_rgb_u32()
+                            ))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2302,7 +2358,7 @@ impl ClipboardWindow {
                         div()
                             .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
                             .line_height(px(typography::CLIPBOARD_ROW_META_LINE))
-                            .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                            .text_color(rgb(pal.muted.to_rgb_u32()))
                             .child(if error {
                                 "请检查剪贴板服务后重试"
                             } else if message == "暂无剪贴板记录" {
@@ -2315,14 +2371,14 @@ impl ClipboardWindow {
                         this.child(
                             div()
                                 .id("clipboard-retry")
-                                .h(px(32.0))
-                                .px(px(layout::SPACE_MD))
-                                .mt(px(layout::SPACE_XS))
+                                .h(px(sp(32.0)))
+                                .px(px(sp(layout::SPACE_MD)))
+                                .mt(px(sp(layout::SPACE_XS)))
                                 .rounded(px(layout::RADIUS_SMALL))
-                                .bg(rgb(colors::ACCENT.to_rgb_u32()))
+                                .bg(rgb(pal.accent.to_rgb_u32()))
                                 .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
                                 .line_height(px(typography::CLIPBOARD_ROW_META_LINE))
-                                .text_color(rgb(colors::CHIP_ON_TEXT.to_rgb_u32()))
+                                .text_color(rgb(pal.chip_on_text.to_rgb_u32()))
                                 .flex()
                                 .items_center()
                                 .cursor(gpui::CursorStyle::PointingHand)
@@ -2335,37 +2391,38 @@ impl ClipboardWindow {
     }
 
     fn render_footer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = crate::theme::palette();
         let footer_focus = self.footer_focus.clone();
         let keycap = |label: &'static str| {
             div()
-                .h(px(22.0))
-                .min_w(px(22.0))
-                .px(px(4.0))
+                .h(px(sp(22.0)))
+                .min_w(px(sp(22.0)))
+                .px(px(sp(4.0)))
                 .rounded(px(6.0))
-                .bg(rgb(colors::KEYCAP.to_rgb_u32()))
+                .bg(rgb(pal.keycap.to_rgb_u32()))
                 .border_1()
-                .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                .border_color(rgb(pal.hairline.to_rgb_u32()))
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_size(px(typography::CLIPBOARD_KEYCAP_SIZE))
                 .line_height(px(typography::CLIPBOARD_KEYCAP_LINE))
-                .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                .text_color(rgb(pal.text.to_rgb_u32()))
                 .child(label)
                 .into_any_element()
         };
         div()
-            .h(px(layout::CLIPBOARD_FOOTER_HEIGHT))
+            .h(px(footer_height_for(effective_density())))
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(layout::SPACE_SM))
-            .px(px(layout::SPACE_MD))
+            .gap(px(sp(layout::SPACE_SM)))
+            .px(px(sp(layout::SPACE_MD)))
             .border_t(px(1.0))
-            .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+            .border_color(rgb(pal.hairline.to_rgb_u32()))
             .text_size(px(typography::CLIPBOARD_KEYCAP_SIZE))
             .line_height(px(typography::CLIPBOARD_KEYCAP_LINE))
-            .text_color(rgb(colors::MUTED.to_rgb_u32()))
+            .text_color(rgb(pal.muted.to_rgb_u32()))
             .overflow_hidden()
             .child(
                 div()
@@ -2377,7 +2434,7 @@ impl ClipboardWindow {
                             .w_full()
                             .flex()
                             .items_center()
-                            .gap(px(3.0))
+                            .gap(px(sp(3.0)))
                             .overflow_hidden()
                             .child(keycap("↑↓"))
                             .child("选择")
@@ -2399,9 +2456,9 @@ impl ClipboardWindow {
                             .overflow_hidden()
                             .text_ellipsis()
                             .text_color(rgb(if self.status_error {
-                                colors::DANGER_TEXT
+                                pal.danger_text
                             } else {
-                                colors::MUTED
+                                pal.muted
                             }
                             .to_rgb_u32()))
                             .child(self.status.clone())
@@ -2411,8 +2468,8 @@ impl ClipboardWindow {
             .child(
                 div()
                     .id("clipboard-footer-more")
-                    .w(px(28.0))
-                    .h(px(28.0))
+                    .w(px(sp(28.0)))
+                    .h(px(sp(28.0)))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -2420,20 +2477,16 @@ impl ClipboardWindow {
                     .rounded(px(layout::RADIUS_SMALL))
                     .border_1()
                     .border_color(rgba(0xFFFFFF00))
-                    .hover(|style| style.bg(rgb(colors::HOVER.to_rgb_u32())))
+                    .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
                     .track_focus(&footer_focus)
-                    .focus_visible(|style| style.border_color(rgb(colors::ACCENT.to_rgb_u32())))
+                    .focus_visible(|style| style.border_color(rgb(pal.accent.to_rgb_u32())))
                     .cursor(gpui::CursorStyle::PointingHand)
                     .on_click(cx.listener(|this, _, window, cx| {
                         window.focus(&this.footer_focus, cx);
                         this.toggle_footer_menu();
                         cx.notify();
                     }))
-                    .child(ui_kit::icon(
-                        icons::MORE,
-                        15.0,
-                        rgb(colors::MUTED.to_rgb_u32()),
-                    )),
+                    .child(ui_kit::icon(icons::MORE, 15.0, rgb(pal.muted.to_rgb_u32()))),
             )
     }
 
@@ -2448,39 +2501,35 @@ impl ClipboardWindow {
     }
 
     fn render_search(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = crate::theme::palette();
         let focus_handle = self.focus_handle.clone();
         let focused = self.focus_handle.is_focused(window);
+        let density = effective_density();
         div()
-            .h(px(CLIPBOARD_SEARCH_BLOCK_HEIGHT))
+            .h(px(search_block_height_for(density)))
             .flex_shrink_0()
-            .px(px(layout::SPACE_MD))
-            .pt(px(layout::SPACE_MD))
-            .pb(px(layout::SPACE_SM))
+            .px(px(density_space(density, layout::SPACE_MD)))
+            .pt(px(density_space(density, layout::SPACE_MD)))
+            .pb(px(density_space(density, layout::SPACE_SM)))
             .child(
                 div()
                     .id("clipboard-search")
-                    .h(px(CLIPBOARD_SEARCH_HEIGHT))
+                    .h(px(search_height_for(density)))
                     .w_full()
                     .flex()
                     .items_center()
-                    .px(px(layout::SPACE_MD))
-                    .gap(px(layout::SPACE_SM))
+                    .px(px(density_space(density, layout::SPACE_MD)))
+                    .gap(px(density_space(density, layout::SPACE_SM)))
                     .rounded(px(10.0))
-                    .bg(rgb(if focused {
-                        colors::ACCENT_SOFT
-                    } else {
-                        colors::FIELD
-                    }
-                    .to_rgb_u32()))
+                    .bg(rgb(
+                        if focused { pal.accent_soft } else { pal.field }.to_rgb_u32()
+                    ))
                     .border_1()
-                    .border_color(rgb(if focused {
-                        colors::ACCENT
-                    } else {
-                        colors::HAIRLINE
-                    }
-                    .to_rgb_u32()))
+                    .border_color(rgb(
+                        if focused { pal.accent } else { pal.hairline }.to_rgb_u32()
+                    ))
                     .track_focus(&focus_handle)
-                    .focus_visible(|style| style.border_color(rgb(colors::ACCENT.to_rgb_u32())))
+                    .focus_visible(|style| style.border_color(rgb(pal.accent.to_rgb_u32())))
                     .cursor(gpui::CursorStyle::IBeam)
                     .on_mouse_down(
                         MouseButton::Left,
@@ -2491,7 +2540,7 @@ impl ClipboardWindow {
                     .child(ui_kit::icon(
                         icons::SEARCH,
                         17.0,
-                        rgb(colors::MUTED.to_rgb_u32()),
+                        rgb(pal.muted.to_rgb_u32()),
                     ))
                     .child(ClipboardInputElement {
                         entity: cx.weak_entity(),
@@ -2500,6 +2549,7 @@ impl ClipboardWindow {
     }
 
     fn render_filters(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = crate::theme::palette();
         let filters = CLIPBOARD_FILTERS;
         let focus_handles = self.filter_focus.clone();
         let source_focus = self.source_focus.clone();
@@ -2511,34 +2561,34 @@ impl ClipboardWindow {
             .unwrap_or_else(|| "全部来源".to_owned());
         let source_active = self.list.source_app_filter.is_some();
         div()
-            .h(px(CLIPBOARD_FILTER_BLOCK_HEIGHT))
+            .h(px(filter_block_height_for(effective_density())))
             .flex_shrink_0()
-            .px(px(layout::SPACE_MD))
-            .pb(px(layout::SPACE_MD))
+            .px(px(sp(layout::SPACE_MD)))
+            .pb(px(sp(layout::SPACE_MD)))
             .child(
                 div()
-                    .h(px(36.0))
+                    .h(px(sp(36.0)))
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(sp(6.0)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .p(px(3.0))
+                            .p(px(sp(3.0)))
                             .rounded_full()
-                            .bg(rgb(colors::TRACK.to_rgb_u32()))
+                            .bg(rgb(pal.track.to_rgb_u32()))
                             .flex()
                             .items_center()
-                            .gap(px(3.0))
+                            .gap(px(sp(3.0)))
                             .children(filters.into_iter().enumerate().map(
                                 |(index, (filter, label))| {
                                     let active = self.list.filter == filter;
                                     div()
                                         .id(label)
-                                        .h(px(30.0))
+                                        .h(px(sp(30.0)))
                                         .flex_1()
                                         .min_w_0()
                                         .flex()
@@ -2547,17 +2597,13 @@ impl ClipboardWindow {
                                         .rounded(px(layout::RADIUS_SMALL))
                                         .border_1()
                                         .border_color(rgba(0xFFFFFF00))
-                                        .bg(rgb(if active {
-                                            colors::CHIP_ON
-                                        } else {
-                                            colors::TRACK
-                                        }
-                                        .to_rgb_u32()))
+                                        .bg(rgb(if active { pal.chip_on } else { pal.track }
+                                            .to_rgb_u32()))
                                         .hover(|style| {
                                             style.bg(rgb(if active {
-                                                colors::CHIP_ON
+                                                pal.chip_on
                                             } else {
-                                                colors::HOVER
+                                                pal.hover
                                             }
                                             .to_rgb_u32()))
                                         })
@@ -2569,14 +2615,14 @@ impl ClipboardWindow {
                                             FontWeight::MEDIUM
                                         })
                                         .text_color(rgb(if active {
-                                            colors::CHIP_ON_TEXT
+                                            pal.chip_on_text
                                         } else {
-                                            colors::MUTED
+                                            pal.muted
                                         }
                                         .to_rgb_u32()))
                                         .track_focus(&focus_handles[index])
                                         .focus_visible(|style| {
-                                            style.border_color(rgb(colors::ACCENT.to_rgb_u32()))
+                                            style.border_color(rgb(pal.accent.to_rgb_u32()))
                                         })
                                         .cursor(gpui::CursorStyle::PointingHand)
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2593,31 +2639,29 @@ impl ClipboardWindow {
                         div()
                             .id("clipboard-source-filter")
                             .w(px(104.0))
-                            .h(px(34.0))
+                            .h(px(sp(34.0)))
                             .flex_shrink_0()
-                            .px(px(8.0))
+                            .px(px(sp(8.0)))
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(px(sp(4.0)))
                             .rounded(px(10.0))
                             .border_1()
                             .border_color(rgb(if source_menu_open || source_active {
-                                colors::ACCENT
+                                pal.accent
                             } else {
-                                colors::HAIRLINE
+                                pal.hairline
                             }
                             .to_rgb_u32()))
                             .bg(rgb(if source_menu_open {
-                                colors::FIELD_HOVER
+                                pal.field_hover
                             } else {
-                                colors::FIELD
+                                pal.field
                             }
                             .to_rgb_u32()))
-                            .hover(|style| style.bg(rgb(colors::FIELD_HOVER.to_rgb_u32())))
+                            .hover(|style| style.bg(rgb(pal.field_hover.to_rgb_u32())))
                             .track_focus(&source_focus)
-                            .focus_visible(|style| {
-                                style.border_color(rgb(colors::ACCENT.to_rgb_u32()))
-                            })
+                            .focus_visible(|style| style.border_color(rgb(pal.accent.to_rgb_u32())))
                             .cursor(gpui::CursorStyle::PointingHand)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 window.focus(&this.source_focus, cx);
@@ -2634,9 +2678,9 @@ impl ClipboardWindow {
                                     .text_size(px(typography::CLIPBOARD_COUNT_SIZE))
                                     .line_height(px(typography::CLIPBOARD_COUNT_LINE))
                                     .text_color(rgb(if source_active {
-                                        colors::ACCENT_TEXT
+                                        pal.accent_text
                                     } else {
-                                        colors::MUTED
+                                        pal.muted
                                     }
                                     .to_rgb_u32()))
                                     .child(source_label),
@@ -2645,9 +2689,9 @@ impl ClipboardWindow {
                                 icons::CHEVRON_DOWN,
                                 12.0,
                                 rgb(if source_active {
-                                    colors::ACCENT_TEXT
+                                    pal.accent_text
                                 } else {
-                                    colors::MUTED
+                                    pal.muted
                                 }
                                 .to_rgb_u32()),
                             )),
@@ -2661,6 +2705,7 @@ impl ClipboardWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let pal = crate::theme::palette();
         let pinned = self
             .list
             .visible_items()
@@ -2669,7 +2714,9 @@ impl ClipboardWindow {
             .is_some_and(|item| item.pinned);
         let entries = menu.entries.clone();
         let focus_handles = self.menu_focus.clone();
-        let menu_height = entries.len() as f32 * CONTEXT_MENU_ITEM_HEIGHT + CONTEXT_MENU_PADDING;
+        let density = effective_density();
+        let menu_height = entries.len() as f32 * context_menu_item_height_for(density)
+            + context_menu_padding_for(density);
         let (x, y) = context_menu_position_for(
             menu.position,
             window.bounds().size.width.as_f32(),
@@ -2682,11 +2729,11 @@ impl ClipboardWindow {
             .top(px(y))
             .w(px(CONTEXT_MENU_WIDTH))
             .h(px(menu_height))
-            .p(px(4.0))
+            .p(px(density_space(density, 4.0)))
             .rounded(px(layout::RADIUS_MEDIUM))
-            .bg(rgb(colors::SIDEBAR.to_rgb_u32()))
+            .bg(rgb(pal.sidebar.to_rgb_u32()))
             .border_1()
-            .border_color(rgb(colors::HAIRLINE_STRONG.to_rgb_u32()))
+            .border_color(rgb(pal.hairline_strong.to_rgb_u32()))
             .shadow(vec![gpui::BoxShadow {
                 color: rgba(0x00000066).into(),
                 offset: point(px(0.0), px(8.0)),
@@ -2701,21 +2748,21 @@ impl ClipboardWindow {
                 let focus_handle = &focus_handles[index.min(focus_handles.len() - 1)];
                 div()
                     .id(("clipboard-menu-item", index))
-                    .h(px(36.0))
+                    .h(px(context_menu_item_height_for(density)))
                     .w_full()
                     .flex()
                     .items_center()
-                    .px(px(layout::SPACE_SM))
-                    .gap(px(layout::SPACE_SM))
+                    .px(px(density_space(density, layout::SPACE_SM)))
+                    .gap(px(density_space(density, layout::SPACE_SM)))
                     .rounded(px(layout::RADIUS_SMALL))
                     .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
                     .line_height(px(typography::CLIPBOARD_ROW_META_LINE))
                     .text_color(rgb(color.to_rgb_u32()))
                     .border_1()
                     .border_color(rgba(0xFFFFFF00))
-                    .hover(|style| style.bg(rgb(colors::SELECTED.to_rgb_u32())))
+                    .hover(|style| style.bg(rgb(pal.selected.to_rgb_u32())))
                     .track_focus(focus_handle)
-                    .focus_visible(|style| style.border_color(rgb(colors::ACCENT.to_rgb_u32())))
+                    .focus_visible(|style| style.border_color(rgb(pal.accent.to_rgb_u32())))
                     .cursor(gpui::CursorStyle::PointingHand)
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.activate_menu_action(index, cx)),
@@ -2725,28 +2772,28 @@ impl ClipboardWindow {
                     .child(
                         div()
                             .text_size(px(typography::CLIPBOARD_KEYCAP_SIZE))
-                            .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                            .text_color(rgb(pal.muted.to_rgb_u32()))
                             .child(shortcut),
                     )
             }))
     }
 
     fn render_source_menu(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = crate::theme::palette();
         let apps = self.list.source_apps();
         let option_count = apps.len() + 1;
         let highlighted = self
             .source_menu
             .unwrap_or(0)
             .min(option_count.saturating_sub(1));
-        let menu_height = (option_count as f32 * SOURCE_MENU_ITEM_HEIGHT + CONTEXT_MENU_PADDING)
-            .min(SOURCE_MENU_MAX_HEIGHT);
+        let density = effective_density();
+        let menu_height = (option_count as f32 * source_menu_item_height_for(density)
+            + context_menu_padding_for(density))
+        .min(SOURCE_MENU_MAX_HEIGHT);
         let window_width = window.bounds().size.width.as_f32();
         let window_height = window.bounds().size.height.as_f32();
         let x = (window_width - SOURCE_MENU_WIDTH - 12.0).max(CONTEXT_MENU_MARGIN);
-        let preferred_y = CLIPBOARD_HEADER_HEIGHT
-            + CLIPBOARD_SEARCH_BLOCK_HEIGHT
-            + CLIPBOARD_FILTER_BLOCK_HEIGHT
-            + 2.0;
+        let preferred_y = list_top_for(density) + density_space(density, 2.0);
         let y = preferred_y
             .min((window_height - menu_height - CONTEXT_MENU_MARGIN).max(CONTEXT_MENU_MARGIN));
         let options: Vec<Option<String>> = std::iter::once(None)
@@ -2758,11 +2805,11 @@ impl ClipboardWindow {
             .top(px(y))
             .w(px(SOURCE_MENU_WIDTH))
             .h(px(menu_height))
-            .p(px(4.0))
+            .p(px(density_space(density, 4.0)))
             .rounded(px(layout::RADIUS_MEDIUM))
-            .bg(rgb(colors::SIDEBAR.to_rgb_u32()))
+            .bg(rgb(pal.sidebar.to_rgb_u32()))
             .border_1()
-            .border_color(rgb(colors::HAIRLINE_STRONG.to_rgb_u32()))
+            .border_color(rgb(pal.hairline_strong.to_rgb_u32()))
             .shadow(vec![gpui::BoxShadow {
                 color: rgba(0x00000066).into(),
                 offset: point(px(0.0), px(8.0)),
@@ -2784,21 +2831,21 @@ impl ClipboardWindow {
                         let label = option.clone().unwrap_or_else(|| "全部来源".to_owned());
                         div()
                             .id(("clipboard-source-option", index))
-                            .h(px(SOURCE_MENU_ITEM_HEIGHT))
+                            .h(px(source_menu_item_height_for(density)))
                             .w_full()
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(px(layout::SPACE_SM))
-                            .px(px(layout::SPACE_SM))
+                            .gap(px(density_space(density, layout::SPACE_SM)))
+                            .px(px(density_space(density, layout::SPACE_SM)))
                             .rounded(px(layout::RADIUS_SMALL))
                             .bg(rgb(if is_highlighted {
-                                colors::SELECTED
+                                pal.selected
                             } else {
-                                colors::SIDEBAR
+                                pal.sidebar
                             }
                             .to_rgb_u32()))
-                            .hover(|style| style.bg(rgb(colors::HOVER.to_rgb_u32())))
+                            .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
                             .cursor(gpui::CursorStyle::PointingHand)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.source_menu = None;
@@ -2817,7 +2864,7 @@ impl ClipboardWindow {
                                         this.child(ui_kit::icon(
                                             icons::CHECK,
                                             12.0,
-                                            rgb(colors::ACCENT_TEXT.to_rgb_u32()),
+                                            rgb(pal.accent_text.to_rgb_u32()),
                                         ))
                                     }),
                             )
@@ -2831,9 +2878,9 @@ impl ClipboardWindow {
                                     .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
                                     .line_height(px(typography::CLIPBOARD_ROW_META_LINE))
                                     .text_color(rgb(if selected {
-                                        colors::ACCENT_TEXT
+                                        pal.accent_text
                                     } else {
-                                        colors::TEXT
+                                        pal.text
                                     }
                                     .to_rgb_u32()))
                                     .child(label),
@@ -2843,28 +2890,34 @@ impl ClipboardWindow {
     }
 
     fn render_footer_menu(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = crate::theme::palette();
         let entries = [HistoryTransfer::Export, HistoryTransfer::Import];
         let highlighted = self
             .footer_menu
             .unwrap_or(0)
             .min(entries.len().saturating_sub(1));
-        let menu_height = entries.len() as f32 * FOOTER_MENU_ITEM_HEIGHT + CONTEXT_MENU_PADDING;
+        let density = effective_density();
+        let menu_height = entries.len() as f32 * footer_menu_item_height_for(density)
+            + context_menu_padding_for(density);
         let window_width = window.bounds().size.width.as_f32();
         let window_height = window.bounds().size.height.as_f32();
         let x = (window_width - FOOTER_MENU_WIDTH - 12.0).max(CONTEXT_MENU_MARGIN);
-        let y = (window_height - layout::CLIPBOARD_FOOTER_HEIGHT - menu_height - 4.0)
-            .max(CONTEXT_MENU_MARGIN);
+        let y = (window_height
+            - footer_height_for(density)
+            - menu_height
+            - density_space(density, 4.0))
+        .max(CONTEXT_MENU_MARGIN);
         div()
             .absolute()
             .left(px(x))
             .top(px(y))
             .w(px(FOOTER_MENU_WIDTH))
             .h(px(menu_height))
-            .p(px(4.0))
+            .p(px(density_space(density, 4.0)))
             .rounded(px(layout::RADIUS_MEDIUM))
-            .bg(rgb(colors::SIDEBAR.to_rgb_u32()))
+            .bg(rgb(pal.sidebar.to_rgb_u32()))
             .border_1()
-            .border_color(rgb(colors::HAIRLINE_STRONG.to_rgb_u32()))
+            .border_color(rgb(pal.hairline_strong.to_rgb_u32()))
             .shadow(vec![gpui::BoxShadow {
                 color: rgba(0x00000066).into(),
                 offset: point(px(0.0), px(8.0)),
@@ -2881,33 +2934,33 @@ impl ClipboardWindow {
                 let is_highlighted = index == highlighted;
                 div()
                     .id(("clipboard-footer-menu-item", index))
-                    .h(px(FOOTER_MENU_ITEM_HEIGHT))
+                    .h(px(footer_menu_item_height_for(density)))
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(layout::SPACE_SM))
-                    .px(px(layout::SPACE_SM))
+                    .gap(px(density_space(density, layout::SPACE_SM)))
+                    .px(px(density_space(density, layout::SPACE_SM)))
                     .rounded(px(layout::RADIUS_SMALL))
                     .bg(rgb(if is_highlighted {
-                        colors::SELECTED
+                        pal.selected
                     } else {
-                        colors::SIDEBAR
+                        pal.sidebar
                     }
                     .to_rgb_u32()))
-                    .hover(|style| style.bg(rgb(colors::HOVER.to_rgb_u32())))
+                    .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
                     .cursor(gpui::CursorStyle::PointingHand)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.footer_menu = None;
                         window.focus(&this.footer_focus, cx);
                         this.start_history_transfer(kind, cx);
                     }))
-                    .child(ui_kit::icon(glyph, 14.0, rgb(colors::TEXT.to_rgb_u32())))
+                    .child(ui_kit::icon(glyph, 14.0, rgb(pal.text.to_rgb_u32())))
                     .child(
                         div()
                             .flex_1()
                             .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
                             .line_height(px(typography::CLIPBOARD_ROW_META_LINE))
-                            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                            .text_color(rgb(pal.text.to_rgb_u32()))
                             .child(label),
                     )
             }))
@@ -2937,22 +2990,25 @@ impl ClipboardPreview {
     }
 
     fn render_ocr_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = crate::theme::palette();
+        let density = effective_density();
+        let panel_sp = |value: f32| density_space(density, value);
         let button_style = |element: gpui::Stateful<gpui::Div>| {
             element
-                .h(px(28.0))
-                .px(px(8.0))
+                .h(px(panel_sp(28.0)))
+                .px(px(panel_sp(8.0)))
                 .flex()
                 .items_center()
-                .gap(px(4.0))
+                .gap(px(panel_sp(4.0)))
                 .rounded(px(7.0))
                 .border_1()
-                .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-                .bg(rgb(colors::FIELD.to_rgb_u32()))
-                .hover(|style| style.bg(rgb(colors::FIELD_HOVER.to_rgb_u32())))
+                .border_color(rgb(pal.hairline.to_rgb_u32()))
+                .bg(rgb(pal.field.to_rgb_u32()))
+                .hover(|style| style.bg(rgb(pal.field_hover.to_rgb_u32())))
                 .cursor(gpui::CursorStyle::PointingHand)
                 .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
                 .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
-                .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                .text_color(rgb(pal.text.to_rgb_u32()))
         };
         match &self.ocr.status {
             OcrStatus::Idle => button_style(
@@ -2963,32 +3019,32 @@ impl ClipboardPreview {
             .child(ui_kit::icon(
                 icons::TEXT,
                 12.0,
-                rgb(colors::ACCENT_TEXT.to_rgb_u32()),
+                rgb(pal.accent_text.to_rgb_u32()),
             ))
             .child("识别图片文字")
             .into_any_element(),
             OcrStatus::Loading => div()
-                .h(px(28.0))
+                .h(px(panel_sp(28.0)))
                 .flex()
                 .items_center()
-                .gap(px(layout::SPACE_SM))
+                .gap(px(panel_sp(layout::SPACE_SM)))
                 .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
                 .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
-                .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                .text_color(rgb(pal.muted.to_rgb_u32()))
                 .child(ui_kit::spinner(16.0))
                 .child("正在识别图片文字…")
                 .into_any_element(),
             OcrStatus::Error(message) => div()
                 .flex()
                 .flex_col()
-                .gap(px(layout::SPACE_XS))
+                .gap(px(panel_sp(layout::SPACE_XS)))
                 .child(
                     div()
-                        .max_h(px(38.0))
+                        .max_h(px(panel_sp(38.0)))
                         .overflow_hidden()
                         .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
                         .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
-                        .text_color(rgb(colors::DANGER_TEXT.to_rgb_u32()))
+                        .text_color(rgb(pal.danger_text.to_rgb_u32()))
                         .child(message.clone()),
                 )
                 .child(
@@ -3000,7 +3056,7 @@ impl ClipboardPreview {
                     .child(ui_kit::icon(
                         icons::REFRESH,
                         12.0,
-                        rgb(colors::TEXT.to_rgb_u32()),
+                        rgb(pal.text.to_rgb_u32()),
                     ))
                     .child("重试"),
                 )
@@ -3011,25 +3067,25 @@ impl ClipboardPreview {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(layout::SPACE_XS))
+                    .gap(px(panel_sp(layout::SPACE_XS)))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(layout::SPACE_SM))
+                            .gap(px(panel_sp(layout::SPACE_SM)))
                             .child(
                                 div()
                                     .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
                                     .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
-                                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                                    .text_color(rgb(pal.muted.to_rgb_u32()))
                                     .child("识别文字"),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(px(panel_sp(6.0)))
                                     .when(self.ocr_copied, |this| {
                                         this.child(
                                             div()
@@ -3039,7 +3095,7 @@ impl ClipboardPreview {
                                                 .line_height(px(
                                                     typography::CLIPBOARD_PREVIEW_CAPTION_LINE,
                                                 ))
-                                                .text_color(rgb(colors::ACCENT_TEXT.to_rgb_u32()))
+                                                .text_color(rgb(pal.accent_text.to_rgb_u32()))
                                                 .child("已复制"),
                                         )
                                     })
@@ -3060,7 +3116,7 @@ impl ClipboardPreview {
                                         .child(ui_kit::icon(
                                             icons::COPY,
                                             12.0,
-                                            rgb(colors::TEXT.to_rgb_u32()),
+                                            rgb(pal.text.to_rgb_u32()),
                                         ))
                                         .child("复制文字"),
                                     ),
@@ -3070,16 +3126,16 @@ impl ClipboardPreview {
                         div()
                             .id("clipboard-preview-ocr-scroll")
                             .w_full()
-                            .h(px(96.0))
+                            .h(px(panel_sp(96.0)))
                             .overflow_y_scroll()
-                            .p(px(6.0))
+                            .p(px(panel_sp(6.0)))
                             .rounded(px(7.0))
                             .border_1()
-                            .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-                            .bg(rgb(colors::CARD.to_rgb_u32()))
+                            .border_color(rgb(pal.hairline.to_rgb_u32()))
+                            .bg(rgb(pal.card.to_rgb_u32()))
                             .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
                             .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
-                            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                            .text_color(rgb(pal.text.to_rgb_u32()))
                             .child(text_for_view),
                     )
                     .into_any_element()
@@ -3090,6 +3146,9 @@ impl ClipboardPreview {
 
 impl Render for ClipboardPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = crate::theme::palette();
+        let density = effective_density();
+        let preview_sp = |value: f32| density_space(density, value);
         let title = row_title(&self.item);
         let meta = row_meta(&self.item, now_ms());
         let body = preview_body(&self.item, self.text.as_deref());
@@ -3098,17 +3157,17 @@ impl Render for ClipboardPreview {
             .size_full()
             .flex()
             .flex_col()
-            .p(px(layout::SPACE_LG))
-            .gap(px(layout::SPACE_SM))
+            .p(px(preview_sp(layout::SPACE_LG)))
+            .gap(px(preview_sp(layout::SPACE_SM)))
             .font(typography::font(FontWeight::NORMAL))
-            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+            .text_color(rgb(pal.text.to_rgb_u32()))
             .bg(gpui::linear_gradient(
                 180.0,
-                gpui::linear_color_stop(rgb(colors::BG_TOP.to_rgb_u32()), 0.0),
-                gpui::linear_color_stop(rgb(colors::BG_BOTTOM.to_rgb_u32()), 1.0),
+                gpui::linear_color_stop(rgb(pal.bg_top.to_rgb_u32()), 0.0),
+                gpui::linear_color_stop(rgb(pal.bg_bottom.to_rgb_u32()), 1.0),
             ))
             .border_1()
-            .border_color(rgba(0xFFFFFF26))
+            .border_color(rgb(pal.hairline_strong.to_rgb_u32()))
             .rounded(px(layout::RADIUS_PREVIEW))
             .shadow(vec![gpui::BoxShadow {
                 color: rgba(0x00000059).into(),
@@ -3122,13 +3181,13 @@ impl Render for ClipboardPreview {
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(px(preview_sp(2.0)))
                     .child(
                         div()
                             .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
                             .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                            .text_color(rgb(pal.muted.to_rgb_u32()))
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
@@ -3150,14 +3209,14 @@ impl Render for ClipboardPreview {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .p(px(layout::SPACE_MD))
+                    .p(px(preview_sp(layout::SPACE_MD)))
                     .rounded(px(layout::RADIUS_MEDIUM))
                     .border_1()
-                    .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-                    .bg(rgb(colors::CARD.to_rgb_u32()))
+                    .border_color(rgb(pal.hairline.to_rgb_u32()))
+                    .bg(rgb(pal.card.to_rgb_u32()))
                     .flex()
                     .flex_col()
-                    .gap(px(layout::SPACE_MD))
+                    .gap(px(preview_sp(layout::SPACE_MD)))
                     .child(
                         div()
                             .flex_1()
@@ -3166,13 +3225,13 @@ impl Render for ClipboardPreview {
                             .rounded(px(layout::RADIUS_SMALL))
                             .bg(color.to_rgba())
                             .border_1()
-                            .border_color(rgba(0xFFFFFF33)),
+                            .border_color(rgb(pal.hairline_strong.to_rgb_u32())),
                     )
                     .child(
                         div()
                             .text_size(px(typography::CLIPBOARD_PREVIEW_BODY_SIZE))
                             .line_height(px(typography::CLIPBOARD_PREVIEW_BODY_LINE))
-                            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                            .text_color(rgb(pal.text.to_rgb_u32()))
                             .child(self.item.color_hex.clone()),
                     )
                     .into_any_element()
@@ -3185,8 +3244,8 @@ impl Render for ClipboardPreview {
                     .w_full()
                     .rounded(px(layout::RADIUS_MEDIUM))
                     .border_1()
-                    .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-                    .bg(rgb(colors::CARD.to_rgb_u32()))
+                    .border_color(rgb(pal.hairline.to_rgb_u32()))
+                    .bg(rgb(pal.card.to_rgb_u32()))
                     .overflow_hidden()
                     .flex()
                     .flex_col()
@@ -3208,13 +3267,13 @@ impl Render for ClipboardPreview {
                         div()
                             .w_full()
                             .flex_shrink_0()
-                            .px(px(layout::SPACE_MD))
-                            .py(px(layout::SPACE_SM))
+                            .px(px(preview_sp(layout::SPACE_MD)))
+                            .py(px(preview_sp(layout::SPACE_SM)))
                             .border_t(px(1.0))
-                            .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                            .border_color(rgb(pal.hairline.to_rgb_u32()))
                             .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
                             .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
-                            .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                            .text_color(rgb(pal.muted.to_rgb_u32()))
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
@@ -3243,14 +3302,14 @@ impl Render for ClipboardPreview {
                     .w_full()
                     .id("clipboard-preview-scroll")
                     .overflow_y_scroll()
-                    .p(px(layout::SPACE_MD))
+                    .p(px(preview_sp(layout::SPACE_MD)))
                     .rounded(px(layout::RADIUS_MEDIUM))
                     .border_1()
-                    .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-                    .bg(rgb(colors::CARD.to_rgb_u32()))
+                    .border_color(rgb(pal.hairline.to_rgb_u32()))
+                    .bg(rgb(pal.card.to_rgb_u32()))
                     .text_size(px(typography::CLIPBOARD_PREVIEW_BODY_SIZE))
                     .line_height(px(typography::CLIPBOARD_PREVIEW_BODY_LINE))
-                    .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                    .text_color(rgb(pal.text.to_rgb_u32()))
                     .child(body)
                     .into_any_element()
             });
@@ -3260,15 +3319,16 @@ impl Render for ClipboardPreview {
 
 impl ClipboardWindow {
     fn shaped_search_line(&self, window: &Window) -> gpui::ShapedLine {
+        let pal = crate::theme::palette();
         let text = if self.list.search.is_empty() {
             "搜索剪贴板历史…".to_owned()
         } else {
             self.list.search.clone()
         };
         let color = if self.list.search.is_empty() {
-            Hsla::from(rgb(colors::MUTED.to_rgb_u32()))
+            Hsla::from(rgb(pal.muted.to_rgb_u32()))
         } else {
-            Hsla::from(rgb(colors::TEXT.to_rgb_u32()))
+            Hsla::from(rgb(pal.text.to_rgb_u32()))
         };
         let runs = search_text_runs(&text, self.marked_text.clone(), color);
         window.text_system().shape_line(
@@ -3398,6 +3458,7 @@ impl Element for ClipboardInputElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        let pal = crate::theme::palette();
         let view = self.entity.upgrade()?;
         let (text, query_empty, selection, marked_text, focused, current_scroll) = {
             let view = view.read(cx);
@@ -3415,9 +3476,9 @@ impl Element for ClipboardInputElement {
             )
         };
         let color = if query_empty {
-            Hsla::from(rgb(colors::MUTED.to_rgb_u32()))
+            Hsla::from(rgb(pal.muted.to_rgb_u32()))
         } else {
-            Hsla::from(rgb(colors::TEXT.to_rgb_u32()))
+            Hsla::from(rgb(pal.text.to_rgb_u32()))
         };
         let runs = search_text_runs(&text, marked_text, color);
         let line = window.text_system().shape_line(
@@ -3444,7 +3505,7 @@ impl Element for ClipboardInputElement {
             caret_x,
             selection_bounds,
             current_scroll,
-            6.0,
+            density_space(effective_density(), 6.0),
         );
         let _ = view.update(cx, |view, _| {
             view.search_text_bounds = Some(bounds);
@@ -3470,6 +3531,7 @@ impl Element for ClipboardInputElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let pal = crate::theme::palette();
         let Some(entity) = self.entity.upgrade() else {
             return;
         };
@@ -3491,7 +3553,7 @@ impl Element for ClipboardInputElement {
                             origin + point(px(start), px(0.0)),
                             origin + point(px(end), state.line_height),
                         ),
-                        rgba(0x0A84FF55),
+                        rgba(pal.accent.with_alpha(0x55)),
                     ));
                 }
             }
@@ -3504,7 +3566,7 @@ impl Element for ClipboardInputElement {
                         origin + point(state.line.x_for_index(state.caret_index), px(0.0)),
                         size(px(2.0), state.line_height),
                     ),
-                    rgb(colors::ACCENT.to_rgb_u32()),
+                    rgb(pal.accent.to_rgb_u32()),
                 ));
             }
         });
@@ -3760,6 +3822,16 @@ fn show_clipboard_window(bridge: Bridge, cx: &mut AsyncApp) {
     if let Some(handle) = window_handle() {
         let generation = handle
             .update(cx, |view, window, cx| {
+                // Appearance may have changed while hidden (including local
+                // settings edits that never round-tripped through the host).
+                let revision = crate::theme::appearance_revision();
+                if view.appearance_revision != revision {
+                    view.appearance_revision = revision;
+                    view.list_viewport_height = list_viewport_height_for(
+                        effective_density(),
+                        window.bounds().size.height.as_f32(),
+                    );
+                }
                 view.show_generation = view.show_generation.wrapping_add(1);
                 view.visible = true;
                 view.monitor = MonitorSnapshot::current();
@@ -3900,6 +3972,42 @@ fn hide_clipboard_window(bridge: &Bridge, cx: &mut AsyncApp) {
         }
     }
     bridge.visibility(1, false);
+}
+
+/// Re-applies theme-dependent chrome and repaints existing clipboard and
+/// preview windows after `appearance.changed` was applied. Hidden windows keep
+/// their state; their next render reads the new palette and density.
+pub(crate) fn refresh_for_appearance(cx: &mut AsyncApp) {
+    if let Some(handle) = window_handle() {
+        if handle
+            .update(cx, |view, window, cx| {
+                window_shell::apply_titlebar_theme(window_shell::window_hwnd(window));
+                view.appearance_revision = crate::theme::appearance_revision();
+                view.list_viewport_height = list_viewport_height_for(
+                    effective_density(),
+                    window.bounds().size.height.as_f32(),
+                );
+                view.sync_list_scroll(now_ms());
+                window.refresh();
+                cx.notify();
+            })
+            .is_err()
+        {
+            clear_window_handle();
+        }
+    }
+    if let Some(handle) = preview_handle() {
+        if handle
+            .update(cx, |_, window, cx| {
+                window_shell::apply_titlebar_theme(window_shell::window_hwnd(window));
+                window.refresh();
+                cx.notify();
+            })
+            .is_err()
+        {
+            clear_preview_handle();
+        }
+    }
 }
 
 fn watch_focus(
@@ -4277,24 +4385,36 @@ fn clipboard_key(key: &str) -> Option<ClipboardKey> {
     }
 }
 
-fn list_geometry(items: &[&ClipboardItem], now: u64) -> (Vec<ListRowGeometry>, f32) {
+fn list_geometry_for(
+    items: &[&ClipboardItem],
+    now: u64,
+    density: Density,
+) -> (Vec<ListRowGeometry>, f32) {
     let mut rows = Vec::with_capacity(items.len());
     let mut top = 0.0;
     let mut previous_group = None;
+    let group_height = group_height_for(density);
+    let row_height = row_height_for(density);
     for (index, item) in items.iter().enumerate() {
         let group = date_group(item, now);
         if previous_group != Some(group) {
-            top += layout::CLIPBOARD_GROUP_HEIGHT;
+            top += group_height;
             previous_group = Some(group);
         }
         rows.push(ListRowGeometry {
             index,
             top,
-            height: layout::CLIPBOARD_ROW_HEIGHT,
+            height: row_height,
         });
-        top += layout::CLIPBOARD_ROW_HEIGHT;
+        top += row_height;
     }
     (rows, top)
+}
+
+/// Comfortable-density list geometry used by existing pure tests.
+#[cfg(test)]
+fn list_geometry(items: &[&ClipboardItem], now: u64) -> (Vec<ListRowGeometry>, f32) {
+    list_geometry_for(items, now, Density::Comfortable)
 }
 
 fn empty_history_message(
@@ -4351,34 +4471,33 @@ fn context_menu_entry_presentation(
     entry: ContextMenuEntry,
     pinned: bool,
 ) -> (&'static str, &'static str, &'static str, ColorToken) {
+    let pal = crate::theme::palette();
     match entry {
         ContextMenuEntry::Action(ClipboardAction::Paste) => {
-            ("粘贴", icons::CLIPBOARD, "Enter", colors::TEXT)
+            ("粘贴", icons::CLIPBOARD, "Enter", pal.text)
         }
         ContextMenuEntry::Action(ClipboardAction::PastePlainText) => {
-            ("纯文本粘贴", icons::TEXT, "⇧↵", colors::TEXT)
+            ("纯文本粘贴", icons::TEXT, "⇧↵", pal.text)
         }
         ContextMenuEntry::Action(ClipboardAction::Copy) => {
-            ("复制", icons::COPY, "Ctrl+C", colors::TEXT)
+            ("复制", icons::COPY, "Ctrl+C", pal.text)
         }
         ContextMenuEntry::Action(ClipboardAction::TogglePin) => (
             if pinned { "取消钉住" } else { "钉住" },
             icons::PIN,
             "Ctrl+P",
-            colors::TEXT,
+            pal.text,
         ),
         ContextMenuEntry::Action(ClipboardAction::OpenLocation) => {
-            ("打开所在位置", icons::OPEN_LOCATION, "", colors::TEXT)
+            ("打开所在位置", icons::OPEN_LOCATION, "", pal.text)
         }
         ContextMenuEntry::Action(ClipboardAction::Delete) => {
-            ("删除", icons::DELETE, "Del", colors::DANGER_TEXT)
+            ("删除", icons::DELETE, "Del", pal.danger_text)
         }
-        ContextMenuEntry::Action(ClipboardAction::Close) => {
-            ("关闭", icons::CLOSE, "Esc", colors::TEXT)
-        }
-        ContextMenuEntry::Ocr => ("识别图片文字", icons::TEXT, "", colors::TEXT),
-        ContextMenuEntry::ExportHistory => ("导出历史…", icons::SAVE, "", colors::TEXT),
-        ContextMenuEntry::ImportHistory => ("导入历史…", icons::FOLDER, "", colors::TEXT),
+        ContextMenuEntry::Action(ClipboardAction::Close) => ("关闭", icons::CLOSE, "Esc", pal.text),
+        ContextMenuEntry::Ocr => ("识别图片文字", icons::TEXT, "", pal.text),
+        ContextMenuEntry::ExportHistory => ("导出历史…", icons::SAVE, "", pal.text),
+        ContextMenuEntry::ImportHistory => ("导入历史…", icons::FOLDER, "", pal.text),
     }
 }
 
@@ -4512,16 +4631,18 @@ fn history_transfer_outcome(
 }
 
 fn render_item_tile(item: &ClipboardItem) -> AnyElement {
+    let pal = crate::theme::palette();
+    let tile_size = sp(44.0);
     let color = item_color(item);
     let tile = div()
-        .w(px(44.0))
-        .h(px(44.0))
+        .w(px(tile_size))
+        .h(px(tile_size))
         .flex_shrink_0()
         .relative()
         .rounded(px(10.0))
-        .bg(rgb(colors::TILE.to_rgb_u32()))
+        .bg(rgb(pal.tile.to_rgb_u32()))
         .border_1()
-        .border_color(rgba(0xFFFFFF1A))
+        .border_color(rgb(pal.hairline.to_rgb_u32()))
         .overflow_hidden();
     if let Some(color) = color {
         return tile
@@ -4532,7 +4653,7 @@ fn render_item_tile(item: &ClipboardItem) -> AnyElement {
                     .rounded(px(layout::RADIUS_SMALL))
                     .bg(color.to_rgba())
                     .border_1()
-                    .border_color(rgba(0xFFFFFF33)),
+                    .border_color(rgb(pal.hairline_strong.to_rgb_u32())),
             )
             .into_any_element();
     }
@@ -4547,11 +4668,11 @@ fn render_item_tile(item: &ClipboardItem) -> AnyElement {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .bg(rgb(colors::TILE.to_rgb_u32()))
+                        .bg(rgb(pal.tile.to_rgb_u32()))
                         .child(ui_kit::icon(
                             icons::IMAGE,
                             22.0,
-                            rgb(colors::MUTED.to_rgb_u32()),
+                            rgb(pal.muted.to_rgb_u32()),
                         ))
                         .into_any_element()
                 },
@@ -4564,7 +4685,7 @@ fn render_item_tile(item: &ClipboardItem) -> AnyElement {
             .child(ui_kit::icon(
                 icons::DOCUMENT,
                 22.0,
-                rgb(colors::MUTED.to_rgb_u32()),
+                rgb(pal.muted.to_rgb_u32()),
             ))
             .into_any_element(),
         ClipboardKind::Color => tile
@@ -4574,18 +4695,14 @@ fn render_item_tile(item: &ClipboardItem) -> AnyElement {
             .child(ui_kit::icon(
                 icons::COLOR,
                 22.0,
-                rgb(colors::MUTED.to_rgb_u32()),
+                rgb(pal.muted.to_rgb_u32()),
             ))
             .into_any_element(),
         ClipboardKind::Text => tile
             .flex()
             .items_center()
             .justify_center()
-            .child(ui_kit::icon(
-                icons::TEXT,
-                21.0,
-                rgb(colors::MUTED.to_rgb_u32()),
-            ))
+            .child(ui_kit::icon(icons::TEXT, 21.0, rgb(pal.muted.to_rgb_u32())))
             .into_any_element(),
     }
 }
@@ -4672,35 +4789,36 @@ fn clipboard_image(
 }
 
 fn image_placeholder(item: &ClipboardItem, compact: bool) -> AnyElement {
+    let pal = crate::theme::palette();
     let mut placeholder = div()
         .size_full()
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(if compact { 0.0 } else { 6.0 }))
+        .gap(px(if compact { 0.0 } else { sp(6.0) }))
         .text_center();
     if compact {
         placeholder = placeholder
-            .bg(rgb(colors::TRACK.to_rgb_u32()))
+            .bg(rgb(pal.track.to_rgb_u32()))
             .text_size(px(22.0))
-            .text_color(rgb(colors::MUTED.to_rgb_u32()))
+            .text_color(rgb(pal.muted.to_rgb_u32()))
             .child("▧");
     } else {
         placeholder = placeholder
             .child(
                 div()
-                    .w(px(64.0))
-                    .h(px(52.0))
+                    .w(px(sp(64.0)))
+                    .h(px(sp(52.0)))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(px(layout::RADIUS_MEDIUM))
                     .border_1()
-                    .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-                    .bg(rgb(colors::TRACK.to_rgb_u32()))
+                    .border_color(rgb(pal.hairline.to_rgb_u32()))
+                    .bg(rgb(pal.track.to_rgb_u32()))
                     .text_size(px(24.0))
-                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .text_color(rgb(pal.muted.to_rgb_u32()))
                     .child("▧"),
             )
             .child(
@@ -4712,15 +4830,15 @@ fn image_placeholder(item: &ClipboardItem, compact: bool) -> AnyElement {
             .child(
                 div()
                     .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
-                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .text_color(rgb(pal.muted.to_rgb_u32()))
                     .child(format!("{} × {} 像素", item.image_width, item.image_height)),
             )
             .child(
                 div()
                     .max_w_full()
-                    .px(px(layout::SPACE_MD))
+                    .px(px(sp(layout::SPACE_MD)))
                     .text_size(px(typography::CLIPBOARD_ROW_META_SIZE))
-                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .text_color(rgb(pal.muted.to_rgb_u32()))
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis()
@@ -4733,7 +4851,7 @@ fn image_placeholder(item: &ClipboardItem, compact: bool) -> AnyElement {
             .child(
                 div()
                     .text_size(px(typography::CLIPBOARD_COUNT_SIZE))
-                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .text_color(rgb(pal.muted.to_rgb_u32()))
                     .child("未加载到有效图片文件"),
             );
     }
@@ -5072,7 +5190,7 @@ mod tests {
         assert_eq!(
             parse_hex_color("#0A84FF"),
             Some(ParsedHexColor {
-                rgb: colors::ACCENT,
+                rgb: crate::theme::colors::ACCENT,
                 alpha: 255
             })
         );
@@ -5311,7 +5429,7 @@ mod tests {
     #[test]
     fn marked_text_runs_use_utf16_offsets_and_underline_non_bmp_text() {
         let text = "a😀b";
-        let color = Hsla::from(rgb(colors::TEXT.to_rgb_u32()));
+        let color = Hsla::from(rgb(crate::theme::colors::TEXT.to_rgb_u32()));
         let runs = search_text_runs(text, Some(1..3), color);
         assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
         assert_eq!(runs.len(), 3);
@@ -5322,7 +5440,24 @@ mod tests {
 
     #[test]
     fn selected_row_meta_meets_wcag_aa() {
-        assert!(crate::theme::contrast_ratio(colors::TEXT, colors::SELECTED) >= 4.5);
+        use crate::theme::{contrast_ratio, palette_for, Accent, Appearance, Density, ThemeMode};
+        for theme in [ThemeMode::Dark, ThemeMode::Light] {
+            for accent in Accent::ALL {
+                let pal = palette_for(Appearance {
+                    theme,
+                    accent,
+                    density: Density::Comfortable,
+                });
+                assert!(
+                    contrast_ratio(pal.text, pal.selected) >= 4.5,
+                    "{theme:?}/{accent:?}"
+                );
+                assert!(
+                    contrast_ratio(pal.muted, pal.selected) >= 4.5,
+                    "{theme:?}/{accent:?} muted on selected"
+                );
+            }
+        }
     }
 
     #[test]
@@ -5406,6 +5541,76 @@ mod tests {
     }
 
     #[test]
+    fn compact_density_scales_clipboard_metrics_without_changing_fixed_geometry() {
+        use crate::theme::Density::{Comfortable, Compact};
+        // Hard constraints stay fixed: 440x560 window, 292 dip preview, image
+        // preview 328 / other 180, and preview never overlaps the list.
+        assert_eq!(DEFAULT_WINDOW_WIDTH, 440.0);
+        assert_eq!(DEFAULT_WINDOW_HEIGHT, 560.0);
+        assert_eq!(crate::clipboard_model::PREVIEW_WIDTH, 292.0);
+        assert_eq!(crate::clipboard_model::IMAGE_PREVIEW_HEIGHT, 328.0);
+        assert_eq!(crate::clipboard_model::TEXT_PREVIEW_HEIGHT, 180.0);
+
+        assert_eq!(row_height_for(Comfortable), layout::CLIPBOARD_ROW_HEIGHT);
+        assert_eq!(
+            group_height_for(Comfortable),
+            layout::CLIPBOARD_GROUP_HEIGHT
+        );
+        assert!(row_height_for(Compact) < row_height_for(Comfortable));
+        assert!((row_height_for(Compact) / row_height_for(Comfortable) - 0.82).abs() < 0.001);
+        assert!(group_height_for(Compact) < group_height_for(Comfortable));
+        assert!(header_height_for(Compact) < header_height_for(Comfortable));
+        assert!(search_height_for(Compact) < search_height_for(Comfortable));
+        assert!(search_block_height_for(Compact) < search_block_height_for(Comfortable));
+        assert!(filter_block_height_for(Compact) < filter_block_height_for(Comfortable));
+        assert!(footer_height_for(Compact) < footer_height_for(Comfortable));
+        assert!(context_menu_item_height_for(Compact) < context_menu_item_height_for(Comfortable));
+        assert!(context_menu_padding_for(Compact) < context_menu_padding_for(Comfortable));
+        assert!(source_menu_item_height_for(Compact) < source_menu_item_height_for(Comfortable));
+        assert!(footer_menu_item_height_for(Compact) < footer_menu_item_height_for(Comfortable));
+
+        // Compact rows leave more room for the list without moving its top
+        // edge past the header/search/filter blocks.
+        assert!(list_top_for(Compact) < list_top_for(Comfortable));
+        assert!(
+            list_viewport_height_for(Compact, DEFAULT_WINDOW_HEIGHT as f32)
+                > list_viewport_height_for(Comfortable, DEFAULT_WINDOW_HEIGHT as f32)
+        );
+
+        let now = 200_000_000;
+        let first = ClipboardItem {
+            created_at: now,
+            ..Default::default()
+        };
+        let older = ClipboardItem {
+            created_at: now - 100_000_000,
+            ..Default::default()
+        };
+        let items = [&first, &older];
+        let (comfortable_rows, comfortable_height) = list_geometry_for(&items, now, Comfortable);
+        let (compact_rows, compact_height) = list_geometry_for(&items, now, Compact);
+        assert!(compact_height < comfortable_height);
+        assert_eq!(compact_rows[0].top, group_height_for(Compact));
+        assert_eq!(compact_rows[0].height, row_height_for(Compact));
+        assert!(
+            (compact_rows[1].top - (2.0 * group_height_for(Compact) + row_height_for(Compact)))
+                .abs()
+                < 0.001
+        );
+        assert_eq!(comfortable_rows[0].top, layout::CLIPBOARD_GROUP_HEIGHT);
+
+        // Menu clamp keeps the compact menu inside the 440x560 window.
+        let compact_menu =
+            9.0 * context_menu_item_height_for(Compact) + context_menu_padding_for(Compact);
+        let (x, y) =
+            context_menu_position_for(point(px(500.0), px(500.0)), 440.0, 560.0, compact_menu);
+        assert!(x >= CONTEXT_MENU_MARGIN);
+        assert!(y >= CONTEXT_MENU_MARGIN);
+        assert!(x + CONTEXT_MENU_WIDTH <= 440.0 - CONTEXT_MENU_MARGIN + 0.01);
+        assert!(y + compact_menu <= 560.0 - CONTEXT_MENU_MARGIN + 0.01);
+    }
+
+    #[test]
     fn context_menu_is_clamped_inside_window_bounds() {
         assert_eq!(
             context_menu_position(point(px(500.0), px(500.0)), 440.0, 560.0),
@@ -5460,6 +5665,7 @@ mod tests {
 
     #[test]
     fn context_menu_entries_offer_ocr_for_images_and_history_for_all() {
+        let pal = crate::theme::palette_for(crate::theme::Appearance::default());
         let text = context_menu_entries(ClipboardKind::Text);
         assert!(!text.contains(&ContextMenuEntry::Ocr));
         assert!(text.contains(&ContextMenuEntry::ExportHistory));
@@ -5472,13 +5678,13 @@ mod tests {
 
         let (label, _, _, color) = context_menu_entry_presentation(ContextMenuEntry::Ocr, false);
         assert_eq!(label, "识别图片文字");
-        assert_eq!(color, colors::TEXT);
+        assert_eq!(color, pal.text);
         let (label, _, _, color) = context_menu_entry_presentation(
             ContextMenuEntry::Action(ClipboardAction::Delete),
             false,
         );
         assert_eq!(label, "删除");
-        assert_eq!(color, colors::DANGER_TEXT);
+        assert_eq!(color, pal.danger_text);
 
         assert_eq!(
             context_menu_position_for(point(px(500.0), px(500.0)), 440.0, 560.0, 332.0),

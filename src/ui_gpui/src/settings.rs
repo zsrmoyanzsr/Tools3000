@@ -39,13 +39,14 @@ pub(crate) fn handle_command(message: &HostMessage, bridge: &Bridge, cx: &mut As
             true,
         ),
         "appearance.changed" => {
-            let payload = message.params.get("appearance").unwrap_or(&message.params);
-            if let Some(appearance) = crate::theme::Appearance::from_value(payload) {
-                crate::theme::set_appearance(appearance);
+            if let Some(appearance) = apply_appearance_event(&message.params) {
                 SETTINGS_WINDOW.with(|slot| {
                     if let Some(handle) = *slot.borrow() {
-                        if let Ok(()) = handle.update(cx, |view, _, cx| {
+                        if let Ok(()) = handle.update(cx, |view, window, cx| {
                             view.set_appearance(appearance);
+                            crate::window_shell::apply_titlebar_theme(
+                                crate::window_shell::window_hwnd(window),
+                            );
                             cx.notify();
                         }) {
                             return;
@@ -53,6 +54,10 @@ pub(crate) fn handle_command(message: &HostMessage, bridge: &Bridge, cx: &mut As
                         slot.borrow_mut().take();
                     }
                 });
+                // Launcher, clipboard and the floating preview repaint with the
+                // new palette and density even when they are already visible.
+                crate::launcher::refresh_for_appearance(cx);
+                crate::clipboard::refresh_for_appearance(cx);
             }
         }
         _ => return false,
@@ -67,6 +72,14 @@ pub(crate) fn recognizes_command(name: &str) -> bool {
     )
 }
 
+/// Applies an `appearance.changed` payload to the global theme state.
+fn apply_appearance_event(params: &Value) -> Option<crate::theme::Appearance> {
+    let payload = params.get("appearance").unwrap_or(params);
+    let appearance = crate::theme::Appearance::from_value(payload)?;
+    crate::theme::set_appearance(appearance);
+    Some(appearance)
+}
+
 fn show(bridge: &Bridge, cx: &mut AsyncApp, page: Option<SettingsPage>, reload: bool) {
     SETTINGS_VISIBLE.with(|visible| visible.set(true));
     SETTINGS_WINDOW.with(|slot| {
@@ -79,6 +92,7 @@ fn show(bridge: &Bridge, cx: &mut AsyncApp, page: Option<SettingsPage>, reload: 
                 // Geometry may have been applied through raw Win32 while the
                 // window was hidden; sync GPUI's viewport before the first paint.
                 window.bounds_changed(cx);
+                crate::window_shell::apply_titlebar_theme(crate::window_shell::window_hwnd(window));
                 crate::window_shell::show_window(window);
                 window.activate_window();
                 emit_visibility(bridge, true);
@@ -151,7 +165,7 @@ fn show(bridge: &Bridge, cx: &mut AsyncApp, page: Option<SettingsPage>, reload: 
                 let _ = handle.update(cx, |view, window, cx| {
                     let hwnd = crate::window_shell::window_hwnd(window);
                     view.set_hwnd(hwnd);
-                    crate::window_shell::force_dark_titlebar(hwnd);
+                    crate::window_shell::apply_titlebar_theme(hwnd);
                     if let Some(page) = pending_page {
                         view.navigate_to(page, cx);
                     }
@@ -200,6 +214,9 @@ pub(crate) fn show_loaded_window(bridge: &Bridge, cx: &mut AsyncApp) {
                 .update(cx, |view, window, cx| {
                     view.mark_shown();
                     window.bounds_changed(cx);
+                    crate::window_shell::apply_titlebar_theme(crate::window_shell::window_hwnd(
+                        window,
+                    ));
                     crate::window_shell::show_window(window);
                     cx.notify();
                 })
@@ -275,6 +292,30 @@ mod tests {
     #[test]
     fn advertises_settings_capability() {
         assert_eq!(CAPABILITY, 1 << 2);
+    }
+
+    #[test]
+    fn appearance_event_applies_global_theme_and_rejects_garbage() {
+        let previous = crate::theme::appearance();
+        let applied = apply_appearance_event(&json!({
+            "appearance": {"theme": "light", "accent": "emerald", "density": "compact"}
+        }))
+        .expect("object payload applies");
+        assert_eq!(applied.theme, crate::theme::ThemeMode::Light);
+        assert_eq!(applied.accent, crate::theme::Accent::Emerald);
+        assert_eq!(applied.density, crate::theme::Density::Compact);
+        assert_eq!(crate::theme::appearance(), applied);
+        assert_eq!(crate::theme::palette(), crate::theme::palette_for(applied));
+
+        let flat = apply_appearance_event(&json!({"theme": "dark", "accent": "rose"}))
+            .expect("flat payload applies");
+        assert_eq!(flat.theme, crate::theme::ThemeMode::Dark);
+        assert_eq!(flat.accent, crate::theme::Accent::Rose);
+        assert_eq!(flat.density, crate::theme::Density::Comfortable);
+
+        assert!(apply_appearance_event(&json!("light")).is_none());
+        assert!(apply_appearance_event(&json!(null)).is_none());
+        crate::theme::set_appearance(previous);
     }
 
     #[test]
