@@ -27,6 +27,7 @@ fn defaults_match_the_host_contract() {
         }
     );
     let clipboard = ClipboardSettings::default();
+    assert_eq!(clipboard.hotkey, "Win+V");
     assert!(clipboard.enabled && clipboard.capture_images && clipboard.capture_files);
     assert!(clipboard.auto_paste && clipboard.single_click_paste);
     assert!(clipboard.hide_on_paste && clipboard.hide_on_blur);
@@ -35,6 +36,22 @@ fn defaults_match_the_host_contract() {
         (clipboard.window_width_dip, clipboard.window_height_dip),
         (440, 560)
     );
+    assert_eq!(clipboard.max_image_mb, 16);
+    assert!(!clipboard.plain_text_by_default);
+    assert!(!clipboard.hide_pinned_in_other_categories);
+    assert!(clipboard.keep_open_after_drag);
+    assert_eq!(
+        clipboard.window_position_mode,
+        WindowPositionMode::FollowMouse
+    );
+    assert_eq!(clipboard.excluded_apps, "");
+    assert_eq!(clipboard.paste_queue_paste_hotkey, "Alt+Q");
+    assert_eq!(clipboard.paste_queue_record_hotkey, "Alt+Shift+Q");
+    assert_eq!(clipboard.paste_queue_auto_fill_hotkey, "");
+    assert!(!clipboard.paste_queue_hijack_ctrl_v);
+    assert!(clipboard.paste_queue_show_overlay);
+    assert_eq!(clipboard.paste_queue_tab_delay_ms, 65);
+    assert_eq!(clipboard.pin_paste_hotkey, "F3");
     assert_eq!(
         SearchSettings::default(),
         SearchSettings {
@@ -58,8 +75,26 @@ fn defaults_match_the_host_contract() {
             toggle_clipboard: "Win+V".into(),
             toggle_search: "Alt+Space".into(),
             screenshot: "Shift+Win+S".into(),
+            paste_queue_paste: "Alt+Q".into(),
+            paste_queue_record: "Alt+Shift+Q".into(),
+            paste_queue_auto_fill: "".into(),
+            pin_paste: "F3".into(),
+            toggle_spotlight: "Double+Ctrl".into(),
         }
     );
+    assert_eq!(
+        SpotlightSettings::default(),
+        SpotlightSettings {
+            enabled: true,
+            trigger_hotkey: "Double+Ctrl".into(),
+        }
+    );
+    assert!(DialogEnhancerSettings::default().enabled);
+    assert!(!DialogEnhancerSettings::default().direct_type_in_explorer);
+    assert_eq!(Appearance::default().theme, ThemeMode::Dark);
+    assert_eq!(Appearance::default().accent, Accent::Blue);
+    assert_eq!(Appearance::default().density, Density::Comfortable);
+    assert_eq!(AboutSettings::default().update_channel, "local");
 }
 
 #[test]
@@ -339,13 +374,370 @@ fn close_hides_and_quit_is_separate() {
 #[test]
 fn settings_pages_have_stable_labels_and_order() {
     let pages = SettingsPage::ALL;
-    assert_eq!(pages.len(), 4);
+    assert_eq!(pages.len(), 7);
     assert_eq!(
         pages.iter().map(|page| page.label()).collect::<Vec<_>>(),
-        ["常规", "剪贴板", "搜索", "截图"]
+        ["常规", "剪贴板", "搜索", "截图", "外观", "快捷键", "关于"]
     );
     assert_eq!(
         pages.iter().map(|page| page.index()).collect::<Vec<_>>(),
-        [0, 1, 2, 3]
+        [0, 1, 2, 3, 4, 5, 6]
     );
+}
+
+#[test]
+fn v2_settings_sections_default_when_missing_from_legacy_payloads() {
+    let (state, errors) = SettingsState::from_json_validated(
+        r#"{"general":{"logLevel":"debug"},"clipboard":{"enabled":false}}"#,
+    )
+    .unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(!state.clipboard.enabled);
+    assert_eq!(state.clipboard.max_image_mb, 16);
+    assert_eq!(state.clipboard.paste_queue_tab_delay_ms, 65);
+    assert_eq!(
+        state.clipboard.window_position_mode,
+        WindowPositionMode::FollowMouse
+    );
+    assert_eq!(state.hotkeys.toggle_spotlight, "Double+Ctrl");
+    assert_eq!(state.spotlight, SpotlightSettings::default());
+    assert_eq!(state.dialog_enhancer, DialogEnhancerSettings::default());
+    assert_eq!(state.appearance, Appearance::default());
+    assert_eq!(state.about, AboutSettings::default());
+    assert!(state.plugin_list.is_empty());
+    // Round-trip through serde also fills defaults for the new fields.
+    let decoded: SettingsState = serde_json::from_str(r#"{"clipboard":{}}"#).unwrap();
+    assert_eq!(decoded.clipboard, ClipboardSettings::default());
+}
+
+#[test]
+fn appearance_and_v2_sections_parse_and_validate() {
+    let payload = json!({
+        "clipboard": {
+            "plainTextByDefault": true,
+            "hidePinnedInOtherCategories": true,
+            "keepOpenAfterDrag": false,
+            "maxImageMb": 9999,
+            "windowPositionMode": "fixed",
+            "excludedApps": "KeePass.exe, keepass.exe\nBitwarden.exe",
+            "pasteQueueHijackCtrlV": true,
+            "pasteQueueShowOverlay": false,
+            "pasteQueueTabDelayMs": 99999,
+            "pinPasteHotkey": "F4"
+        },
+        "hotkeys": {
+            "pasteQueuePaste": "Ctrl+Alt+Q",
+            "pasteQueueRecord": "Ctrl+Alt+R",
+            "pasteQueueAutoFill": "Ctrl+Alt+T",
+            "pinPaste": "F4",
+            "toggleSpotlight": "Ctrl+Shift+Space"
+        },
+        "spotlight": {"enabled": false, "triggerHotkey": "Ctrl+Shift+Space"},
+        "dialogEnhancer": {
+            "enabled": false, "quickSwitch": false, "autoSwitch": false,
+            "perAppMemory": false, "ribbonEnabled": false,
+            "inlineSearchEnabled": false, "directTypeInDialog": false,
+            "directTypeInExplorer": true,
+            "quickJumpHotkey": "Alt+G", "inlineSearchHotkey": "Alt+F"
+        },
+        "appearance": {"theme": "light", "accent": "rose", "density": "compact"},
+        "about": {
+            "version": "3.0.0", "updateChannel": "local",
+            "configPath": "C:/config.json", "logDir": "C:/logs", "deployDir": "C:/app"
+        }
+    });
+    let (state, errors) = SettingsState::from_json_validated(&payload.to_string()).unwrap();
+    assert!(state.clipboard.plain_text_by_default);
+    assert!(state.clipboard.hide_pinned_in_other_categories);
+    assert!(!state.clipboard.keep_open_after_drag);
+    assert_eq!(state.clipboard.max_image_mb, MAX_CLIPBOARD_MAX_IMAGE_MB);
+    assert_eq!(
+        state.clipboard.paste_queue_tab_delay_ms,
+        MAX_PASTE_QUEUE_TAB_DELAY_MS
+    );
+    assert_eq!(
+        state.clipboard.window_position_mode,
+        WindowPositionMode::Fixed
+    );
+    assert_eq!(
+        normalize_excluded_apps(&state.clipboard.excluded_apps),
+        vec!["KeePass.exe", "Bitwarden.exe"]
+    );
+    assert!(state.clipboard.paste_queue_hijack_ctrl_v);
+    assert!(!state.clipboard.paste_queue_show_overlay);
+    assert_eq!(state.hotkeys.paste_queue_paste, "Ctrl+Alt+Q");
+    assert_eq!(state.hotkeys.paste_queue_auto_fill, "Ctrl+Alt+T");
+    assert_eq!(state.hotkeys.toggle_spotlight, "Ctrl+Shift+Space");
+    assert!(!state.spotlight.enabled);
+    assert_eq!(state.spotlight.trigger_hotkey, "Ctrl+Shift+Space");
+    assert!(!state.dialog_enhancer.enabled);
+    assert!(state.dialog_enhancer.direct_type_in_explorer);
+    assert_eq!(state.dialog_enhancer.quick_jump_hotkey, "Alt+G");
+    assert_eq!(state.appearance.theme, ThemeMode::Light);
+    assert_eq!(state.appearance.accent, Accent::Rose);
+    assert_eq!(state.appearance.density, Density::Compact);
+    assert_eq!(state.about.version, "3.0.0");
+    assert_eq!(state.about.config_path, "C:/config.json");
+    assert!(!errors.is_empty());
+    assert!(errors.iter().any(|error| error.field == "maxImageMb"));
+    assert!(errors
+        .iter()
+        .any(|error| error.field == "pasteQueueTabDelayMs"));
+
+    let encoded = serde_json::to_value(&state.appearance).unwrap();
+    assert_eq!(
+        encoded,
+        json!({"theme": "light", "accent": "rose", "density": "compact"})
+    );
+    assert_eq!(
+        serde_json::to_value(WindowPositionMode::RememberLast).unwrap(),
+        json!("remember_last")
+    );
+    // Invalid enum values fall back and report a validation error.
+    let (state, errors) = SettingsState::from_json_validated(
+        r#"{"appearance":{"theme":"bogus","accent":"nope","density":7}}"#,
+    )
+    .unwrap();
+    assert_eq!(state.appearance, Appearance::default());
+    assert_eq!(errors.len(), 3);
+    for value in ["dark", "light", "system"] {
+        assert!(value.parse::<ThemeMode>().is_ok());
+    }
+    for value in ["blue", "violet", "emerald", "amber", "rose"] {
+        assert!(value.parse::<Accent>().is_ok());
+    }
+    assert!("compact".parse::<Density>().is_ok());
+    assert_eq!(
+        "follow_mouse".parse::<WindowPositionMode>().unwrap(),
+        WindowPositionMode::FollowMouse
+    );
+}
+
+#[test]
+fn plugin_list_filters_to_allowed_ids_and_dropped_toggles_are_rejected() {
+    let payload = json!({
+        "pluginList": [
+            {"id": "gesture", "name": "Gesture", "enabled": false, "active": false, "editable": true},
+            {"id": "keycast", "name": "Keycast", "enabled": false, "active": false, "editable": true},
+            {"id": "spotlight", "name": "Spotlight", "enabled": true, "active": true, "editable": true, "state": "running"},
+            {"id": "capture", "name": "Capture", "enabled": true, "active": true, "editable": true, "restartRequired": false},
+            {"id": "quick_look", "name": "QuickLook", "enabled": false, "active": false, "editable": true},
+            {"id": "feedback", "name": "Feedback", "enabled": false, "active": false, "editable": true}
+        ]
+    });
+    let (state, errors) = SettingsState::from_json_validated(&payload.to_string()).unwrap();
+    assert!(errors.is_empty());
+    let ids: Vec<&str> = state.plugin_list.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["capture", "spotlight"]);
+    assert!(state.plugin_list.iter().all(|plugin| plugin.is_allowed()));
+    for dropped in [
+        "gesture",
+        "hotcorner",
+        "keycast",
+        "quick_look",
+        "text_expander",
+        "keyboard_remapper",
+        "window_manager",
+        "file_locksmith",
+        "picasa_viewer",
+        "remote",
+        "remote_boost",
+        "feedback",
+    ] {
+        assert!(!is_allowed_plugin_id(dropped));
+        let error = build_plugin_set_enabled(dropped, true).unwrap_err();
+        assert!(error.to_string().contains("not exposed"), "{error}");
+    }
+    let call = build_plugin_set_enabled("spotlight", false).unwrap();
+    assert_eq!(call.method, "plugins.setEnabled");
+    assert!(call.direct);
+    assert_eq!(call.params, json!({"id": "spotlight", "enabled": false}));
+}
+
+#[test]
+fn appearance_patch_is_direct_and_only_contains_changed_fields() {
+    let before = SettingsState::default();
+    let mut after = before.clone();
+    after.appearance.theme = ThemeMode::Light;
+    after.appearance.accent = Accent::Emerald;
+    let calls = build_page_patch(SettingsPage::Appearance, &before, &after);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "appearance.update");
+    assert!(calls[0].direct);
+    assert_eq!(
+        calls[0].params,
+        json!({"theme": "light", "accent": "emerald"})
+    );
+    assert!(build_appearance_update(&after.appearance, &after.appearance).is_empty());
+    let parsed = parse_appearance_response(&json!({
+        "success": true,
+        "appearance": {"theme": "system", "accent": "amber", "density": "compact"}
+    }))
+    .unwrap();
+    assert_eq!(parsed.theme, ThemeMode::System);
+    assert_eq!(parsed.accent, Accent::Amber);
+    assert_eq!(parsed.density, Density::Compact);
+    assert!(parse_appearance_response(&json!({"success": true})).is_none());
+}
+
+#[test]
+fn dialog_spotlight_and_clipboard_patches_use_contract_methods() {
+    let before = SettingsState::default();
+    let mut after = before.clone();
+    after.dialog_enhancer.direct_type_in_explorer = true;
+    after.dialog_enhancer.ribbon_enabled = false;
+    let dialog = build_page_patch(SettingsPage::General, &before, &after);
+    assert_eq!(dialog.len(), 1);
+    assert_eq!(dialog[0].method, "dialog.updateConfig");
+    assert!(dialog[0].direct);
+    assert_eq!(
+        dialog[0].params,
+        json!({"ribbonEnabled": false, "directTypeInExplorer": true})
+    );
+    assert_eq!(dialog[0].params.as_object().unwrap().len(), 2);
+
+    let mut after = before.clone();
+    after.spotlight.enabled = false;
+    let spotlight = build_page_patch(SettingsPage::Search, &before, &after);
+    assert_eq!(spotlight.len(), 1);
+    assert_eq!(spotlight[0].method, "spotlight.updateSettings");
+    assert_eq!(spotlight[0].params, json!({"enabled": false}));
+
+    let mut after = before.clone();
+    after.clipboard.plain_text_by_default = true;
+    after.clipboard.window_position_mode = WindowPositionMode::RememberLast;
+    after.clipboard.keep_open_after_drag = false;
+    after.clipboard.max_image_mb = 32;
+    after.clipboard.paste_queue_hijack_ctrl_v = true;
+    after.clipboard.paste_queue_show_overlay = false;
+    after.clipboard.paste_queue_tab_delay_ms = 90;
+    after.clipboard.excluded_apps = "KeePass.exe, keepass.exe\nBitwarden.exe".into();
+    let calls = build_clipboard_patch(&before.clipboard, &after.clipboard);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "clipboard.updateSettings");
+    assert!(!calls[0].direct);
+    assert_field(&calls[0], "plainTextByDefault", &true);
+    assert_field(&calls[0], "windowPositionMode", &"remember_last");
+    assert_field(&calls[0], "keepOpenAfterDrag", &false);
+    assert_field(&calls[0], "maxImageMb", &32);
+    assert_field(&calls[0], "pasteQueueHijackCtrlV", &true);
+    assert_field(&calls[0], "pasteQueueShowOverlay", &false);
+    assert_field(&calls[0], "pasteQueueTabDelayMs", &90);
+    assert_eq!(
+        calls[0].params["excludedApps"],
+        json!("KeePass.exe\nBitwarden.exe")
+    );
+    assert!(calls[0].params.get("excluded_apps").is_none());
+}
+
+#[test]
+fn hotkey_list_filters_and_orders_supported_names() {
+    let response = json!([
+        {"name": "WindowKit: Open Workspace Hub", "shortcut": "Ctrl+W", "registered": true, "armed": true},
+        {"name": "Toggle Spotlight", "shortcut": "Double+Ctrl", "registered": true, "armed": true, "conflict": false, "conflictType": "none", "conflictWith": ""},
+        {"name": "Screenshot", "shortcut": "Shift+Win+S", "registered": false, "armed": false, "conflict": true, "conflictType": "external", "conflictWith": "被占用"},
+        {"name": "Toggle Search", "shortcut": "Alt+Space", "registered": true, "armed": true},
+        {"name": "Pause Gestures", "shortcut": "", "registered": false, "armed": false},
+        {"name": "Dialog Quick Jump", "shortcut": "Ctrl+G", "registered": true, "armed": true}
+    ]);
+    let entries = parse_hotkey_entries(&response).unwrap();
+    let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Toggle Search",
+            "Screenshot",
+            "Toggle Spotlight",
+            "Dialog Quick Jump"
+        ]
+    );
+    assert_eq!(entries[1].conflict_type, "external");
+    assert_eq!(entries[1].conflict_with, "被占用");
+    assert!(
+        parse_hotkey_entries(&json!({"hotkeys": response}))
+            .unwrap()
+            .len()
+            == 4
+    );
+    assert!(parse_hotkey_entries(&json!("nope")).is_err());
+    assert_eq!(SUPPORTED_HOTKEYS.len(), 10);
+    let check = parse_hotkey_check(&json!({
+        "conflict": true, "conflictType": "invalid", "conflictWith": "无效的快捷键格式"
+    }))
+    .unwrap();
+    assert!(check.conflict);
+    assert_eq!(check.conflict_type, "invalid");
+    assert!(parse_hotkey_check(&json!({"success": false, "error": "denied"})).is_err());
+    let call = build_hotkey_rebind("Pin Paste", "F4").unwrap();
+    assert_eq!(call.method, "hotkey.rebind");
+    assert!(call.direct);
+    assert_eq!(call.params, json!({"name": "Pin Paste", "hotkey": "F4"}));
+    assert!(build_hotkey_rebind("", "F4").is_err());
+}
+
+#[test]
+fn backup_list_parses_sorts_and_rejects_unsafe_restore_names() {
+    let backups = parse_backup_list(&json!({
+        "success": true,
+        "backups": [
+            {"name": "older.json", "sizeBytes": 128, "modifiedUnix": 1700000000},
+            {"name": "newer.json", "sizeBytes": 256, "modifiedUnix": 1700001000},
+            {"name": "", "sizeBytes": 1, "modifiedUnix": 1},
+            "junk"
+        ]
+    }))
+    .unwrap();
+    assert_eq!(
+        backups.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(),
+        ["newer.json", "older.json"]
+    );
+    assert_eq!(backups[0].size_bytes, 256);
+    assert!(parse_backup_list(&json!({"success": false, "error": "denied"})).is_err());
+    assert!(parse_backup_list(&json!({"success": true})).is_err());
+    let call = build_restore_backup("backup-2026.json").unwrap();
+    assert_eq!(call.method, "config.restoreBackup");
+    assert!(call.direct);
+    assert_eq!(call.params, json!({"name": "backup-2026.json"}));
+    for unsafe_name in [
+        "",
+        "..",
+        "../x.json",
+        "a/b.json",
+        "a\\b.json",
+        "C:x.json",
+        " x.json",
+    ] {
+        assert!(
+            build_restore_backup(unsafe_name).is_err(),
+            "{unsafe_name:?}"
+        );
+    }
+    assert_eq!(build_open_config_dir().method, "app.openConfigDir");
+    assert_eq!(build_open_log_dir().method, "app.openLogDir");
+    assert_eq!(build_check_update().method, "app.checkUpdate");
+    assert_eq!(build_list_backups().method, "config.listBackups");
+    assert_eq!(build_create_backup().method, "config.createBackup");
+    assert_eq!(build_check_update().params, json!({}));
+}
+
+#[test]
+fn update_check_and_excluded_app_helpers_are_robust() {
+    let result = parse_update_check_result(&json!({
+        "success": true, "status": "available", "message": "", "version": "3.1.0"
+    }))
+    .unwrap();
+    assert!(result.message.contains("3.1.0"));
+    let failed = parse_update_check_result(&json!({"success": false, "error": "offline"}));
+    assert!(failed.is_err());
+    let checking = parse_update_check_result(&json!({
+        "success": true, "status": "checking", "message": "正在检查"
+    }))
+    .unwrap();
+    assert_eq!(checking.message, "正在检查");
+    assert_eq!(
+        normalize_excluded_apps(" A.exe,, B.exe\n a.exe ; C.exe "),
+        ["A.exe", "B.exe", "C.exe"]
+    );
+    assert_eq!(normalize_excluded_apps_text("A.exe, B.exe"), "A.exe\nB.exe");
+    assert!(normalize_excluded_apps(" , \n ").is_empty());
 }

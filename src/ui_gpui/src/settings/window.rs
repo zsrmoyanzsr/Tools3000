@@ -12,13 +12,18 @@ use serde_json::Value;
 use super::input::{HotkeyInput, InputField};
 use crate::bridge::Bridge;
 use crate::settings_model::{
-    build_hotkey_patch, build_page_patch, clamp_value, validate_hotkeys, HotkeySettings, Language,
-    LogLevel, SearchCategory, SettingsPage, SettingsState, TrayLeftClickAction,
-    MAX_CLIPBOARD_MAX_DAYS, MAX_CLIPBOARD_MAX_ITEMS, MAX_CLIPBOARD_WINDOW_HEIGHT,
-    MAX_CLIPBOARD_WINDOW_WIDTH, MIN_CLIPBOARD_MAX_DAYS, MIN_CLIPBOARD_MAX_ITEMS,
-    MIN_CLIPBOARD_WINDOW_HEIGHT, MIN_CLIPBOARD_WINDOW_WIDTH,
+    build_hotkey_patch, build_hotkey_rebind, build_page_patch, build_restore_backup, clamp_value,
+    normalize_excluded_apps, parse_appearance_response, parse_backup_list, parse_hotkey_check,
+    parse_hotkey_entries, parse_update_check_result, response_body_error, validate_hotkeys, Accent,
+    Appearance, BackupEntry, Density, DialogEnhancerSettings, HotkeyCheck, HotkeyEntry,
+    HotkeySettings, Language, LogLevel, PluginInfo, SearchCategory, SettingsPage, SettingsState,
+    ThemeMode, TrayLeftClickAction, WindowPositionMode, MAX_CLIPBOARD_MAX_DAYS,
+    MAX_CLIPBOARD_MAX_IMAGE_MB, MAX_CLIPBOARD_MAX_ITEMS, MAX_CLIPBOARD_WINDOW_HEIGHT,
+    MAX_CLIPBOARD_WINDOW_WIDTH, MAX_PASTE_QUEUE_TAB_DELAY_MS, MIN_CLIPBOARD_MAX_DAYS,
+    MIN_CLIPBOARD_MAX_IMAGE_MB, MIN_CLIPBOARD_MAX_ITEMS, MIN_CLIPBOARD_WINDOW_HEIGHT,
+    MIN_CLIPBOARD_WINDOW_WIDTH, MIN_PASTE_QUEUE_TAB_DELAY_MS,
 };
-use crate::theme::{colors, layout, typography};
+use crate::theme::{self, layout, typography};
 use crate::ui_kit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -64,6 +69,8 @@ pub(super) struct SettingsView {
     hwnd: Option<isize>,
     focus: FocusHandle,
     hotkey_focus: FocusHandle,
+    spotlight_focus: FocusHandle,
+    excluded_focus: FocusHandle,
     focus_handles: Vec<(FocusKey, FocusHandle)>,
     pub(super) field: Option<InputField>,
     text: String,
@@ -72,7 +79,17 @@ pub(super) struct SettingsView {
     input_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     input_layout: Option<gpui::ShapedLine>,
     pub(super) input_scroll: f32,
-    appearance: Option<String>,
+    hotkey_entries: Vec<HotkeyEntry>,
+    hotkeys_loading: bool,
+    hotkeys_loaded: bool,
+    hotkeys_error: Option<String>,
+    about_busy: Option<&'static str>,
+    about_message: Option<(bool, String)>,
+    backups: Vec<BackupEntry>,
+    backups_loading: bool,
+    backups_loaded: bool,
+    backups_error: Option<String>,
+    confirm_restore: Option<String>,
     page_scroll: f32,
     scroll_drag: Option<f32>,
     choice_popup: Option<ChoicePopupState>,
@@ -98,6 +115,8 @@ impl SettingsView {
             hwnd: None,
             focus: cx.focus_handle(),
             hotkey_focus: cx.focus_handle().tab_index(90).tab_stop(true),
+            spotlight_focus: cx.focus_handle().tab_index(91).tab_stop(true),
+            excluded_focus: cx.focus_handle().tab_index(92).tab_stop(true),
             focus_handles: Vec::new(),
             field: None,
             text,
@@ -106,7 +125,17 @@ impl SettingsView {
             input_bounds: None,
             input_layout: None,
             input_scroll: 0.0,
-            appearance: None,
+            hotkey_entries: Vec::new(),
+            hotkeys_loading: false,
+            hotkeys_loaded: false,
+            hotkeys_error: None,
+            about_busy: None,
+            about_message: None,
+            backups: Vec::new(),
+            backups_loading: false,
+            backups_loaded: false,
+            backups_error: None,
+            confirm_restore: None,
             page_scroll: 0.0,
             scroll_drag: None,
             choice_popup: None,
@@ -152,7 +181,18 @@ impl SettingsView {
             self.page_scroll = 0.0;
             self.scroll_drag = None;
             self.choice_popup = None;
+            self.hotkey_error = None;
+            self.about_message = None;
+            self.confirm_restore = None;
+            if matches!(page, SettingsPage::Hotkeys) && self.before.is_some() {
+                self.load_hotkeys(cx);
+            }
+            if matches!(page, SettingsPage::About) && self.before.is_some() {
+                self.load_about(cx);
+                self.load_backups(cx);
+            }
         }
+        cx.notify();
     }
 
     pub(super) fn mark_shown(&mut self) {
@@ -163,8 +203,12 @@ impl SettingsView {
         self.hwnd = hwnd;
     }
 
-    pub(super) fn set_appearance(&mut self, appearance: Option<&Value>) {
-        self.appearance = appearance.and_then(Value::as_str).map(str::to_owned);
+    pub(super) fn set_appearance(&mut self, appearance: crate::theme::Appearance) {
+        let appearance = appearance_from_theme(appearance);
+        self.draft.appearance = appearance;
+        if let Some(before) = &mut self.before {
+            before.appearance = appearance;
+        }
     }
 
     pub(super) fn load(&mut self, bridge: &Bridge, cx: &mut Context<Self>) {
@@ -219,6 +263,9 @@ impl SettingsView {
                         }
                         view.before = Some(state.clone());
                         view.draft = state;
+                        crate::theme::set_appearance(theme_appearance_from_model(
+                            &view.draft.appearance,
+                        ));
                         view.text = hotkey_for_page(view.page, &view.draft.hotkeys).to_owned();
                         view.selection = 0..0;
                         view.input_scroll = 0.0;
@@ -229,6 +276,15 @@ impl SettingsView {
                             });
                         view.hotkey_error = validation_message(hotkey_warnings);
                         view.error = validation_message(other_warnings);
+                        view.hotkeys_loaded = false;
+                        view.backups_loaded = false;
+                        if matches!(view.page, SettingsPage::Hotkeys) {
+                            view.load_hotkeys(view_cx);
+                        }
+                        if matches!(view.page, SettingsPage::About) {
+                            view.load_about(view_cx);
+                            view.load_backups(view_cx);
+                        }
                     }
                     Err(error) => {
                         if view.placement_pending {
@@ -256,6 +312,9 @@ impl SettingsView {
         // Apply the clicked edit before committing hotkey text so both changes
         // share one page patch and one save request batch.
         edit(&mut self.draft);
+        if self.page == SettingsPage::Appearance {
+            crate::theme::set_appearance(theme_appearance_from_model(&self.draft.appearance));
+        }
         self.commit_hotkey(cx);
         if !self.saving {
             self.save(cx);
@@ -271,29 +330,34 @@ impl SettingsView {
         self.saving = true;
         self.error = None;
         self.hotkey_error = None;
+        cx.notify();
         let bridge = self.bridge.clone();
         let page = self.page;
         let generation = self.load_generation;
         cx.spawn(async move |view, cx| {
             let result = async {
+                let mut appearance_response = None;
                 for call in calls {
                     let hotkey_call = call.method == "hotkey.rebind";
-                    let (_, receiver) = bridge
-                        .request(
+                    let request = if call.direct {
+                        bridge.request(call.method, call.params.clone())
+                    } else {
+                        bridge.request(
                             "settings.update",
                             json!({"method": call.method, "params": call.params}),
                         )
-                        .map_err(|_| {
-                            if hotkey_call {
-                                SaveFailure::from_response(
-                                    true,
-                                    &json!({}),
-                                    "无法保存设置：宿主未连接".to_owned(),
-                                )
-                            } else {
-                                SaveFailure::general("无法保存设置：宿主未连接".to_owned())
-                            }
-                        })?;
+                    };
+                    let (_, receiver) = request.map_err(|_| {
+                        if hotkey_call {
+                            SaveFailure::from_response(
+                                true,
+                                &json!({}),
+                                "无法保存设置：宿主未连接".to_owned(),
+                            )
+                        } else {
+                            SaveFailure::general("无法保存设置：宿主未连接".to_owned())
+                        }
+                    })?;
                     let response = receiver.recv().await.map_err(|_| {
                         if hotkey_call {
                             SaveFailure::from_response(
@@ -308,12 +372,15 @@ impl SettingsView {
                     check_patch_response(response.status, &response.body).map_err(|error| {
                         SaveFailure::from_response(hotkey_call, &response.body, error)
                     })?;
+                    if call.method == "appearance.update" {
+                        appearance_response = parse_appearance_response(&response.body);
+                    }
                 }
-                Ok::<_, SaveFailure>(())
+                Ok::<_, SaveFailure>(appearance_response)
             }
             .await;
             let (result, refreshed) = match result {
-                Ok(()) => (Ok(()), None),
+                Ok(appearance) => (Ok(appearance), None),
                 Err(error) => {
                     let refreshed = async {
                         let (_, receiver) = bridge
@@ -335,8 +402,32 @@ impl SettingsView {
                     cx.notify();
                     return;
                 }
-                let outcome =
-                    complete_save(page, &mut view.before, &mut view.draft, result, refreshed);
+                let outcome = match result {
+                    Ok(appearance_response) => {
+                        let outcome =
+                            complete_save(page, &mut view.before, &mut view.draft, Ok(()), None);
+                        if page == SettingsPage::Appearance {
+                            let applied = appearance_response.unwrap_or(view.draft.appearance);
+                            view.draft.appearance = applied;
+                            if let Some(before) = &mut view.before {
+                                before.appearance = applied;
+                            }
+                        }
+                        outcome
+                    }
+                    Err(failure) => complete_save(
+                        page,
+                        &mut view.before,
+                        &mut view.draft,
+                        Err(failure),
+                        refreshed,
+                    ),
+                };
+                if page == SettingsPage::Appearance {
+                    crate::theme::set_appearance(theme_appearance_from_model(
+                        &view.draft.appearance,
+                    ));
+                }
                 if outcome.draft_replaced {
                     view.text = hotkey_for_page(view.page, &view.draft.hotkeys).to_owned();
                     view.selection = 0..0;
@@ -360,39 +451,196 @@ impl SettingsView {
             return;
         }
         let trimmed = self.text.trim().to_owned();
-        let mut hotkeys = self.draft.hotkeys.clone();
         self.field = None;
-        self.text = trimmed;
-        match field {
-            InputField::Hotkey(SettingsPage::Clipboard) => {
-                hotkeys.toggle_clipboard = self.text.clone()
+        if let InputField::Hotkey(page) = field {
+            let mut hotkeys = self.draft.hotkeys.clone();
+            self.text = trimmed;
+            match page {
+                SettingsPage::Clipboard => hotkeys.toggle_clipboard = self.text.clone(),
+                SettingsPage::Search => hotkeys.toggle_search = self.text.clone(),
+                SettingsPage::Capture => hotkeys.screenshot = self.text.clone(),
+                SettingsPage::General
+                | SettingsPage::Appearance
+                | SettingsPage::Hotkeys
+                | SettingsPage::About => {
+                    self.text = hotkey_for_page(self.page, &self.draft.hotkeys).to_owned();
+                    return;
+                }
             }
-            InputField::Hotkey(SettingsPage::Search) => hotkeys.toggle_search = self.text.clone(),
-            InputField::Hotkey(SettingsPage::Capture) => hotkeys.screenshot = self.text.clone(),
-            InputField::Hotkey(SettingsPage::General) => return,
-        }
-        let errors = validate_hotkeys(&mut hotkeys);
-        self.text = hotkey_for_page(self.page, &hotkeys).to_owned();
-        let validation_error =
-            validation_message(errors.into_iter().map(|error| error.to_string()).collect());
-        if let Some(error) = &validation_error {
-            self.hotkey_error = Some(error.clone());
-        }
-        if hotkeys == self.draft.hotkeys {
+            let errors = validate_hotkeys(&mut hotkeys);
+            self.text = hotkey_for_page(self.page, &hotkeys).to_owned();
+            let validation_error =
+                validation_message(errors.into_iter().map(|error| error.to_string()).collect());
+            if let Some(error) = &validation_error {
+                self.hotkey_error = Some(error.clone());
+            }
+            if hotkeys == self.draft.hotkeys {
+                return;
+            }
+            self.draft.hotkeys = hotkeys;
+            let calls = build_hotkey_patch(
+                self.page,
+                &self.before.as_ref().unwrap().hotkeys,
+                &self.draft.hotkeys,
+            );
+            if !calls.is_empty() {
+                self.save(cx);
+                // save() clears stale request errors; keep the validation message
+                // that explains why the submitted hotkey was corrected.
+                self.hotkey_error = validation_error;
+            }
             return;
         }
-        self.draft.hotkeys = hotkeys;
-        let calls = build_hotkey_patch(
-            self.page,
-            &self.before.as_ref().unwrap().hotkeys,
-            &self.draft.hotkeys,
-        );
-        if !calls.is_empty() {
-            self.save(cx);
-            // save() clears stale request errors; keep the validation message
-            // that explains why the submitted hotkey was corrected.
-            self.hotkey_error = validation_error;
+        match field {
+            InputField::HotkeyEntry(index) => {
+                let Some(entry) = self.hotkey_entries.get(index).cloned() else {
+                    return;
+                };
+                if let Some(spec) = crate::settings_model::hotkey_spec(&entry.name) {
+                    self.text = trimmed.clone();
+                    self.rebind_hotkey_name(spec.name, trimmed, cx);
+                }
+            }
+            InputField::HotkeyName(name) => {
+                self.text = trimmed.clone();
+                self.rebind_hotkey_name(name, trimmed, cx);
+            }
+            InputField::ExcludedApps => {
+                self.text = String::new();
+                if trimmed.is_empty() {
+                    return;
+                }
+                let mut apps = normalize_excluded_apps(&self.draft.clipboard.excluded_apps);
+                for app in normalize_excluded_apps(&trimmed) {
+                    if !apps
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(&app))
+                    {
+                        apps.push(app);
+                    }
+                }
+                self.draft.clipboard.excluded_apps = apps.join("\n");
+                self.save(cx);
+            }
+            InputField::Hotkey(_) => {}
         }
+    }
+
+    pub(super) fn rebind_hotkey_name(
+        &mut self,
+        name: &'static str,
+        hotkey: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.before.is_none() || self.saving {
+            return;
+        }
+        self.saving = true;
+        self.error = None;
+        self.hotkey_error = None;
+        cx.notify();
+        let bridge = self.bridge.clone();
+        let generation = self.load_generation;
+        cx.spawn(async move |view, cx| {
+            let mut check_error: Option<String> = None;
+            let mut rebind_error: Option<String> = None;
+            if !hotkey.is_empty() {
+                let check_call = crate::settings_model::build_hotkey_check(name, &hotkey);
+                match bridge.request(check_call.method, check_call.params) {
+                    Ok((_, receiver)) => match receiver.recv().await {
+                        Ok(response) => {
+                            if let Some(error) = response_error(
+                                response.status,
+                                &response.body,
+                                "快捷键冲突检查失败",
+                            ) {
+                                check_error = Some(error);
+                            } else {
+                                match parse_hotkey_check(&response.body) {
+                                    Ok(check) => {
+                                        check_error = hotkey_check_message(&check, name);
+                                    }
+                                    Err(error) => check_error = Some(error),
+                                }
+                            }
+                        }
+                        Err(_) => check_error = Some("快捷键冲突检查已中断".to_owned()),
+                    },
+                    Err(_) => check_error = Some("无法检查快捷键：宿主未连接".to_owned()),
+                }
+            }
+            if check_error.is_none() {
+                let request = build_hotkey_rebind(name, &hotkey)
+                    .map(|call| (call.method, call.params))
+                    .map_err(|error| error.to_string());
+                match request {
+                    Ok((method, params)) => match bridge.request(method, params) {
+                        Ok((_, receiver)) => match receiver.recv().await {
+                            Ok(response) => {
+                                if let Err(error) =
+                                    check_patch_response(response.status, &response.body)
+                                {
+                                    rebind_error = Some(
+                                        SaveFailure::from_response(true, &response.body, error)
+                                            .message,
+                                    );
+                                }
+                            }
+                            Err(_) => rebind_error = Some("保存快捷键时连接中断".to_owned()),
+                        },
+                        Err(_) => rebind_error = Some("无法保存快捷键：宿主未连接".to_owned()),
+                    },
+                    Err(error) => rebind_error = Some(error),
+                }
+            }
+            let refreshed = async {
+                let (_, receiver) = bridge
+                    .request("hotkey.getAll", json!({}))
+                    .map_err(|_| "宿主未连接".to_owned())?;
+                let response = receiver
+                    .recv()
+                    .await
+                    .map_err(|_| "快捷键请求已中断".to_owned())?;
+                if let Some(error) =
+                    response_error(response.status, &response.body, "读取快捷键失败")
+                {
+                    return Err(error);
+                }
+                parse_hotkey_entries(&response.body)
+            }
+            .await;
+            let _ = view.update(cx, |view, cx| {
+                view.saving = false;
+                if generation != view.load_generation {
+                    cx.notify();
+                    return;
+                }
+                if let Ok(entries) = &refreshed {
+                    view.hotkey_entries = entries.clone();
+                    view.hotkeys_loaded = true;
+                    view.hotkeys_loading = false;
+                    view.hotkeys_error = None;
+                } else if let Err(error) = &refreshed {
+                    view.hotkeys_error = Some(format!("刷新快捷键列表失败：{error}"));
+                }
+                if let Some(error) = check_error.or(rebind_error) {
+                    view.hotkey_error = Some(error);
+                } else if let Some(before) = &mut view.before {
+                    let entry = view
+                        .hotkey_entries
+                        .iter()
+                        .find(|entry| entry.name == name)
+                        .cloned();
+                    let shortcut = entry
+                        .map(|entry| entry.shortcut)
+                        .unwrap_or_else(|| hotkey.clone());
+                    apply_hotkey_success(before, &mut view.draft, name, &shortcut);
+                }
+                view.hotkeys_loading = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn restore_default_hotkey(&mut self, cx: &mut Context<Self>) {
@@ -404,14 +652,20 @@ impl SettingsView {
             SettingsPage::Clipboard => &defaults.toggle_clipboard,
             SettingsPage::Search => &defaults.toggle_search,
             SettingsPage::Capture => &defaults.screenshot,
-            SettingsPage::General => return,
+            SettingsPage::General
+            | SettingsPage::Appearance
+            | SettingsPage::Hotkeys
+            | SettingsPage::About => return,
         };
         let mut hotkeys = self.draft.hotkeys.clone();
         match self.page {
             SettingsPage::Clipboard => hotkeys.toggle_clipboard = default.clone(),
             SettingsPage::Search => hotkeys.toggle_search = default.clone(),
             SettingsPage::Capture => hotkeys.screenshot = default.clone(),
-            SettingsPage::General => unreachable!(),
+            SettingsPage::General
+            | SettingsPage::Appearance
+            | SettingsPage::Hotkeys
+            | SettingsPage::About => unreachable!(),
         }
         self.draft.hotkeys = hotkeys;
         self.text = default.clone();
@@ -419,6 +673,371 @@ impl SettingsView {
         self.input_scroll = 0.0;
         self.hotkey_error = None;
         self.save(cx);
+    }
+
+    fn load_hotkeys(&mut self, cx: &mut Context<Self>) {
+        let request = self.bridge.request("hotkey.getAll", json!({}));
+        let Ok((_, receiver)) = request else {
+            self.hotkeys_loading = false;
+            self.hotkeys_error = Some("无法读取快捷键：宿主未连接".to_owned());
+            return;
+        };
+        self.hotkeys_loading = true;
+        self.hotkeys_error = None;
+        cx.notify();
+        let bridge = self.bridge.clone();
+        let generation = self.load_generation;
+        let _ = bridge;
+        cx.spawn(async move |view, cx| {
+            let result = async {
+                let response = receiver
+                    .recv()
+                    .await
+                    .map_err(|_| "快捷键请求已中断".to_owned())?;
+                if let Some(error) =
+                    response_error(response.status, &response.body, "读取快捷键失败")
+                {
+                    return Err(error);
+                }
+                parse_hotkey_entries(&response.body)
+            }
+            .await;
+            let _ = view.update(cx, |view, cx| {
+                if generation != view.load_generation {
+                    cx.notify();
+                    return;
+                }
+                view.hotkeys_loading = false;
+                view.hotkeys_loaded = true;
+                match result {
+                    Ok(entries) => {
+                        view.hotkey_entries = entries;
+                        view.hotkeys_error = None;
+                    }
+                    Err(error) => view.hotkeys_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_about(&mut self, cx: &mut Context<Self>) {
+        let call = crate::settings_model::build_about();
+        let Ok((_, receiver)) = self.bridge.request(call.method, call.params) else {
+            return;
+        };
+        cx.spawn(async move |view, cx| {
+            let Ok(response) = receiver.recv().await else {
+                return;
+            };
+            if response.status != 0
+                || response_body_error(&response.body, "读取版本信息失败").is_some()
+            {
+                return;
+            }
+            let value = response
+                .body
+                .get("about")
+                .cloned()
+                .unwrap_or_else(|| response.body.clone());
+            let Ok(about) = serde_json::from_value::<crate::settings_model::AboutSettings>(value)
+            else {
+                return;
+            };
+            let _ = view.update(cx, |view, cx| {
+                view.draft.about = about.clone();
+                if let Some(before) = &mut view.before {
+                    before.about = about;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_backups(&mut self, cx: &mut Context<Self>) {
+        let Ok((_, receiver)) = self.bridge.request("config.listBackups", json!({})) else {
+            self.backups_loading = false;
+            self.backups_error = Some("无法读取备份列表：宿主未连接".to_owned());
+            return;
+        };
+        self.backups_loading = true;
+        self.backups_error = None;
+        cx.notify();
+        let generation = self.load_generation;
+        cx.spawn(async move |view, cx| {
+            let result = async {
+                let response = receiver
+                    .recv()
+                    .await
+                    .map_err(|_| "备份列表请求已中断".to_owned())?;
+                if let Some(error) =
+                    response_error(response.status, &response.body, "读取备份列表失败")
+                {
+                    return Err(error);
+                }
+                parse_backup_list(&response.body)
+            }
+            .await;
+            let _ = view.update(cx, |view, cx| {
+                if generation != view.load_generation {
+                    cx.notify();
+                    return;
+                }
+                view.backups_loading = false;
+                view.backups_loaded = true;
+                match result {
+                    Ok(backups) => {
+                        view.backups = backups;
+                        view.backups_error = None;
+                    }
+                    Err(error) => view.backups_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_about_dir(&mut self, log_dir: bool, cx: &mut Context<Self>) {
+        if self.about_busy.is_some() {
+            return;
+        }
+        let call = if log_dir {
+            crate::settings_model::build_open_log_dir()
+        } else {
+            crate::settings_model::build_open_config_dir()
+        };
+        self.about_busy = Some(if log_dir { "open_log" } else { "open_config" });
+        self.about_message = None;
+        cx.notify();
+        let Ok((_, receiver)) = self.bridge.request(call.method, call.params) else {
+            self.about_busy = None;
+            self.about_message = Some((false, "无法打开目录：宿主未连接".to_owned()));
+            cx.notify();
+            return;
+        };
+        let label = if log_dir {
+            "日志目录"
+        } else {
+            "配置目录"
+        };
+        cx.spawn(async move |view, cx| {
+            let result = match receiver.recv().await {
+                Ok(response) => {
+                    if let Some(error) =
+                        response_error(response.status, &response.body, "打开目录失败")
+                    {
+                        Err(error)
+                    } else {
+                        Ok(())
+                    }
+                }
+                Err(_) => Err("打开目录请求已中断".to_owned()),
+            };
+            let _ = view.update(cx, |view, cx| {
+                view.about_busy = None;
+                view.about_message = Some(match result {
+                    Ok(()) => (true, format!("已打开{label}。")),
+                    Err(error) => (false, format!("打开{label}失败：{error}")),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn check_update(&mut self, cx: &mut Context<Self>) {
+        if self.about_busy.is_some() {
+            return;
+        }
+        let call = crate::settings_model::build_check_update();
+        self.about_busy = Some("update");
+        self.about_message = None;
+        cx.notify();
+        let Ok((_, receiver)) = self.bridge.request(call.method, call.params) else {
+            self.about_busy = None;
+            self.about_message = Some((false, "无法检查更新：宿主未连接".to_owned()));
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |view, cx| {
+            let result = async {
+                let response = receiver
+                    .recv()
+                    .await
+                    .map_err(|_| "检查更新请求已中断".to_owned())?;
+                if let Some(error) = response_error(response.status, &response.body, "检查更新失败")
+                {
+                    return Err(error);
+                }
+                parse_update_check_result(&response.body)
+            }
+            .await;
+            let _ = view.update(cx, |view, cx| {
+                view.about_busy = None;
+                view.about_message = Some(match result {
+                    Ok(result) if result.success => {
+                        let message = if result.message.trim().is_empty() {
+                            "检查更新完成。".to_owned()
+                        } else {
+                            result.message
+                        };
+                        (true, message)
+                    }
+                    Ok(result) => (
+                        false,
+                        result
+                            .error
+                            .or_else(|| (!result.message.is_empty()).then_some(result.message))
+                            .unwrap_or_else(|| "检查更新失败".to_owned()),
+                    ),
+                    Err(error) => (false, format!("检查更新失败：{error}")),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn create_backup(&mut self, cx: &mut Context<Self>) {
+        if self.about_busy.is_some() {
+            return;
+        }
+        let call = crate::settings_model::build_create_backup();
+        self.about_busy = Some("backup");
+        self.about_message = None;
+        cx.notify();
+        let Ok((_, receiver)) = self.bridge.request(call.method, call.params) else {
+            self.about_busy = None;
+            self.about_message = Some((false, "无法创建备份：宿主未连接".to_owned()));
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |view, cx| {
+            let result = async {
+                let response = receiver
+                    .recv()
+                    .await
+                    .map_err(|_| "创建备份请求已中断".to_owned())?;
+                if let Some(error) = response_error(response.status, &response.body, "创建备份失败")
+                {
+                    return Err(error);
+                }
+                let name = response
+                    .body
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                Ok::<_, String>(name)
+            }
+            .await;
+            let _ = view.update(cx, |view, cx| {
+                view.about_busy = None;
+                match result {
+                    Ok(name) if name.is_empty() => {
+                        view.about_message = Some((true, "已创建配置备份。".to_owned()))
+                    }
+                    Ok(name) => {
+                        view.about_message = Some((true, format!("已创建配置备份：{name}")));
+                    }
+                    Err(error) => {
+                        view.about_message = Some((false, format!("创建备份失败：{error}")));
+                    }
+                }
+                cx.notify();
+            });
+            if crate::settings::is_visible() {
+                let _ = view.update(cx, |view, cx| view.load_backups(cx));
+            }
+        })
+        .detach();
+    }
+
+    fn confirm_restore_backup(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.about_busy.is_some() {
+            return;
+        }
+        let call = match build_restore_backup(&name) {
+            Ok(call) => call,
+            Err(error) => {
+                self.about_message = Some((false, format!("无法恢复备份：{error}")));
+                cx.notify();
+                return;
+            }
+        };
+        self.confirm_restore = None;
+        self.about_busy = Some("restore");
+        self.about_message = None;
+        cx.notify();
+        let Ok((_, receiver)) = self.bridge.request(call.method, call.params) else {
+            self.about_busy = None;
+            self.about_message = Some((false, "无法恢复备份：宿主未连接".to_owned()));
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |view, cx| {
+            let result = async {
+                let response = receiver
+                    .recv()
+                    .await
+                    .map_err(|_| "恢复备份请求已中断".to_owned())?;
+                if let Some(error) = response_error(response.status, &response.body, "恢复备份失败")
+                {
+                    return Err(error);
+                }
+                let restart_required = response
+                    .body
+                    .get("restartRequired")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                Ok::<_, String>(restart_required)
+            }
+            .await;
+            let _ = view.update(cx, |view, cx| {
+                view.about_busy = None;
+                view.about_message = Some(match result {
+                    Ok(true) => (
+                        true,
+                        format!("已恢复备份 {name}。请重启 Tools3000 使配置完全生效。"),
+                    ),
+                    Ok(false) => (true, format!("已恢复备份 {name}。")),
+                    Err(error) => (false, format!("恢复备份失败：{error}")),
+                });
+                cx.notify();
+            });
+            if crate::settings::is_visible() {
+                let _ = view.update(cx, |view, cx| view.load_backups(cx));
+            }
+        })
+        .detach();
+    }
+
+    fn field_text(&self, field: Option<InputField>) -> String {
+        match field {
+            Some(InputField::Hotkey(page)) => hotkey_for_page(page, &self.draft.hotkeys).to_owned(),
+            Some(InputField::HotkeyEntry(index)) => self
+                .hotkey_entries
+                .get(index)
+                .map(|entry| entry.shortcut.clone())
+                .unwrap_or_default(),
+            Some(InputField::HotkeyName(name)) => self
+                .hotkey_entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .map(|entry| entry.shortcut.clone())
+                .or_else(|| {
+                    if name == "Toggle Spotlight" {
+                        Some(self.draft.spotlight.trigger_hotkey.clone())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default(),
+            Some(InputField::ExcludedApps) | None => String::new(),
+        }
     }
 
     pub(super) fn begin_edit(
@@ -432,12 +1051,21 @@ impl SettingsView {
         }
         if self.field != Some(field) {
             self.commit_hotkey(cx);
+            if self.saving {
+                return;
+            }
             self.field = Some(field);
-            self.text = hotkey_for_page(self.page, &self.draft.hotkeys).to_owned();
+            self.text = self.field_text(Some(field));
             self.selection = 0..self.text.encode_utf16().count();
             self.marked = None;
         }
-        window.focus(&self.hotkey_focus, cx);
+        match field {
+            InputField::Hotkey(_) | InputField::HotkeyEntry(_) => {
+                window.focus(&self.hotkey_focus, cx)
+            }
+            InputField::HotkeyName(_) => window.focus(&self.spotlight_focus, cx),
+            InputField::ExcludedApps => window.focus(&self.excluded_focus, cx),
+        }
         cx.notify();
     }
 
@@ -481,15 +1109,42 @@ impl SettingsView {
         let _ = self.bridge.emit_event("app.quit", json!({}));
         cx.notify();
     }
+
+    fn content_extra_rows(&self) -> usize {
+        match self.page {
+            SettingsPage::General => self.draft.plugin_list.len().max(1),
+            SettingsPage::Clipboard => {
+                let apps = normalize_excluded_apps(&self.draft.clipboard.excluded_apps);
+                if apps.is_empty() {
+                    0
+                } else {
+                    apps.len().div_ceil(3)
+                }
+            }
+            SettingsPage::Hotkeys => self.hotkey_entries.len().max(1),
+            SettingsPage::About => {
+                self.backups.len().max(1)
+                    + usize::from(self.confirm_restore.is_some())
+                    + usize::from(self.about_message.is_some())
+                    + usize::from(self.about_busy == Some("restore"))
+            }
+            SettingsPage::Search | SettingsPage::Capture | SettingsPage::Appearance => 0,
+        }
+    }
+
+    fn content_height(&self) -> f32 {
+        page_content_height(self.page, self.content_extra_rows())
+    }
 }
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = theme::palette();
         let disabled = self.before.is_none() || self.saving || self.loading;
         let content_height = if self.loading || self.before.is_none() {
             240.0
         } else {
-            page_content_height(self.page)
+            self.content_height()
         };
         let status_banners = usize::from(self.error.is_some())
             + usize::from(self.hotkey_error.is_some())
@@ -512,9 +1167,9 @@ impl Render for SettingsView {
             .flex_col()
             .p_3()
             .gap_1()
-            .bg(rgb(colors::SIDEBAR.to_rgb_u32()))
+            .bg(rgb(pal.sidebar.to_rgb_u32()))
             .border_r_1()
-            .border_color(rgb(colors::HAIRLINE.to_rgb_u32()));
+            .border_color(rgb(pal.hairline.to_rgb_u32()));
         sidebar = sidebar.child(
             div()
                 .h(px(68.))
@@ -527,25 +1182,21 @@ impl Render for SettingsView {
                         .text_size(px(20.))
                         .line_height(px(24.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                        .text_color(rgb(pal.text.to_rgb_u32()))
                         .child("Tools3000"),
                 )
                 .child(
                     div()
                         .text_size(px(typography::SETTINGS_CAPTION_SIZE))
                         .line_height(px(typography::SETTINGS_CAPTION_LINE))
-                        .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                        .text_color(rgb(pal.muted.to_rgb_u32()))
                         .child("设置"),
                 ),
         );
         for page in SettingsPage::ALL {
             let selected = page == self.page;
             let focus = self.focus_handle(FocusKey::Page(page), cx);
-            let foreground = if selected {
-                colors::ACCENT_TEXT
-            } else {
-                colors::MUTED
-            };
+            let foreground = if selected { pal.accent_text } else { pal.muted };
             sidebar = sidebar.child(
                 div()
                     .id(("settings-page", page.index()))
@@ -565,19 +1216,15 @@ impl Render for SettingsView {
                     .line_height(px(typography::SETTINGS_NAV_LINE))
                     .track_focus(&focus)
                     .tab_stop(true)
-                    .focus(|style| {
-                        style
-                            .border_1()
-                            .border_color(rgb(colors::ACCENT.to_rgb_u32()))
-                    })
+                    .focus(|style| style.border_1().border_color(rgb(pal.accent.to_rgb_u32())))
                     .bg(rgb(if selected {
-                        colors::ACCENT_SOFT.to_rgb_u32()
+                        pal.accent_soft.to_rgb_u32()
                     } else {
-                        colors::SIDEBAR.to_rgb_u32()
+                        pal.sidebar.to_rgb_u32()
                     }))
                     .text_color(rgb(foreground.to_rgb_u32()))
                     .when(!selected, |this| {
-                        this.hover(|style| style.bg(rgb(colors::HOVER.to_rgb_u32())))
+                        this.hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
                     })
                     .when(selected, |this| {
                         this.child(ui_kit::animate_selection_bar(
@@ -591,7 +1238,7 @@ impl Render for SettingsView {
                                 .w(px(3.))
                                 .h(px(24.))
                                 .rounded_r(px(2.))
-                                .bg(rgb(colors::ACCENT.to_rgb_u32())),
+                                .bg(rgb(pal.accent.to_rgb_u32())),
                         ))
                     })
                     .child(ui_kit::icon(
@@ -632,19 +1279,26 @@ impl Render for SettingsView {
                 .cursor_pointer()
                 .text_size(px(typography::SETTINGS_NAV_SIZE))
                 .line_height(px(typography::SETTINGS_NAV_LINE))
-                .text_color(rgb(colors::DANGER_TEXT.to_rgb_u32()))
+                .text_color(rgb(pal.danger_text.to_rgb_u32()))
                 .track_focus(&quit_focus)
                 .tab_stop(true)
                 .focus(|style| {
                     style
                         .border_1()
-                        .border_color(rgb(colors::DANGER_TEXT.to_rgb_u32()))
+                        .border_color(rgb(pal.danger_text.to_rgb_u32()))
                 })
-                .hover(|style| style.bg(rgba(0xFF56_4C18)))
+                .hover(|style| {
+                    style.bg(rgba(
+                        (u32::from(pal.danger.r) << 24)
+                            | (u32::from(pal.danger.g) << 16)
+                            | (u32::from(pal.danger.b) << 8)
+                            | 0x18,
+                    ))
+                })
                 .child(ui_kit::icon(
                     ui_kit::icons::POWER,
                     16.,
-                    rgb(colors::DANGER_TEXT.to_rgb_u32()),
+                    rgb(pal.danger_text.to_rgb_u32()),
                 ))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     window.focus(&quit_focus, cx);
@@ -668,14 +1322,14 @@ impl Render for SettingsView {
                     .text_size(px(typography::SETTINGS_TITLE_SIZE))
                     .line_height(px(typography::SETTINGS_TITLE_LINE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                    .text_color(rgb(pal.text.to_rgb_u32()))
                     .child(self.page.label()),
             )
             .child(
                 div()
                     .text_size(px(typography::SETTINGS_SUBTITLE_SIZE))
                     .line_height(px(typography::SETTINGS_SUBTITLE_LINE))
-                    .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                    .text_color(rgb(pal.muted.to_rgb_u32()))
                     .child(page_description(self.page)),
             );
         let mut content = div()
@@ -709,6 +1363,9 @@ impl Render for SettingsView {
                 SettingsPage::Clipboard => page_body = clipboard_page(self, disabled, window, cx),
                 SettingsPage::Search => page_body = search_page(self, disabled, window, cx),
                 SettingsPage::Capture => page_body = capture_page(self, disabled, window, cx),
+                SettingsPage::Appearance => page_body = appearance_page(self, disabled, window, cx),
+                SettingsPage::Hotkeys => page_body = hotkeys_page(self, disabled, window, cx),
+                SettingsPage::About => page_body = about_page(self, disabled, window, cx),
             }
         }
         let translated_body = div()
@@ -746,7 +1403,7 @@ impl Render for SettingsView {
                 .w_full()
                 .text_size(px(typography::SETTINGS_CAPTION_SIZE))
                 .line_height(px(typography::SETTINGS_CAPTION_LINE))
-                .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                .text_color(rgb(pal.muted.to_rgb_u32()))
                 .child(if self.saving {
                     "正在保存…"
                 } else if self.loading {
@@ -757,7 +1414,7 @@ impl Render for SettingsView {
                     "修改即时保存；语言即时，开机自启下次登录，截图下次启动；关闭只隐藏。"
                 }),
         );
-        let (gradient_top, gradient_bottom) = crate::theme::glass_gradient();
+        let (gradient_top, gradient_bottom) = (pal.bg_top, pal.bg_bottom);
         let root = div()
             .id("settings-root")
             .flex()
@@ -765,7 +1422,7 @@ impl Render for SettingsView {
             .overflow_hidden()
             .rounded(px(layout::RADIUS_LARGE))
             .border_1()
-            .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+            .border_color(rgb(pal.hairline.to_rgb_u32()))
             .shadow_lg()
             .bg(linear_gradient(
                 0.0,
@@ -773,7 +1430,7 @@ impl Render for SettingsView {
                 linear_color_stop(rgb(gradient_bottom.to_rgb_u32()), 1.0),
             ))
             .font(typography::font(gpui::FontWeight::NORMAL))
-            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+            .text_color(rgb(pal.text.to_rgb_u32()))
             .track_focus(&self.focus)
             .tab_stop(false)
             .on_key_down(cx.listener(Self::on_key_down))
@@ -824,7 +1481,7 @@ impl SettingsView {
         let content_height = if self.loading || self.before.is_none() {
             240.0
         } else {
-            page_content_height(self.page)
+            self.content_height()
         };
         let clamped = clamped_page_scroll(next, content_height, viewport_height);
         if clamped != self.page_scroll {
@@ -857,9 +1514,20 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        let started_edit = self.field.is_none() && self.hotkey_focus.is_focused(window);
+        let primary_focused = self.hotkey_focus.is_focused(window);
+        let started_edit = self.field.is_none()
+            && (primary_focused
+                || self.spotlight_focus.is_focused(window)
+                || self.excluded_focus.is_focused(window));
         if started_edit {
-            if let Some(field) = field_for_page(self.page) {
+            let field = if self.spotlight_focus.is_focused(window) {
+                Some(InputField::HotkeyName("Toggle Spotlight"))
+            } else if self.excluded_focus.is_focused(window) {
+                Some(InputField::ExcludedApps)
+            } else {
+                field_for_page(self.page)
+            };
+            if let Some(field) = field {
                 self.begin_edit(field, window, cx);
             }
         }
@@ -888,8 +1556,9 @@ impl SettingsView {
         if keystroke.key == "escape" {
             cx.stop_propagation();
             window.prevent_default();
+            let previous_field = self.field;
             self.field = None;
-            self.text = hotkey_for_page(self.page, &self.draft.hotkeys).to_owned();
+            self.text = self.field_text(previous_field);
             self.selection = 0..0;
             self.marked = None;
             window.focus(&self.focus, cx);
@@ -1134,12 +1803,125 @@ impl gpui::EntityInputHandler for SettingsView {
     }
 }
 
+fn appearance_from_theme(appearance: crate::theme::Appearance) -> Appearance {
+    Appearance {
+        theme: match appearance.theme {
+            crate::theme::ThemeMode::Dark => ThemeMode::Dark,
+            crate::theme::ThemeMode::Light => ThemeMode::Light,
+            crate::theme::ThemeMode::System => ThemeMode::System,
+        },
+        accent: match appearance.accent {
+            crate::theme::Accent::Blue => Accent::Blue,
+            crate::theme::Accent::Violet => Accent::Violet,
+            crate::theme::Accent::Emerald => Accent::Emerald,
+            crate::theme::Accent::Amber => Accent::Amber,
+            crate::theme::Accent::Rose => Accent::Rose,
+        },
+        density: match appearance.density {
+            crate::theme::Density::Comfortable => Density::Comfortable,
+            crate::theme::Density::Compact => Density::Compact,
+        },
+    }
+}
+
+fn theme_appearance_from_model(appearance: &Appearance) -> crate::theme::Appearance {
+    crate::theme::Appearance {
+        theme: match appearance.theme {
+            ThemeMode::Dark => crate::theme::ThemeMode::Dark,
+            ThemeMode::Light => crate::theme::ThemeMode::Light,
+            ThemeMode::System => crate::theme::ThemeMode::System,
+        },
+        accent: match appearance.accent {
+            Accent::Blue => crate::theme::Accent::Blue,
+            Accent::Violet => crate::theme::Accent::Violet,
+            Accent::Emerald => crate::theme::Accent::Emerald,
+            Accent::Amber => crate::theme::Accent::Amber,
+            Accent::Rose => crate::theme::Accent::Rose,
+        },
+        density: match appearance.density {
+            Density::Comfortable => crate::theme::Density::Comfortable,
+            Density::Compact => crate::theme::Density::Compact,
+        },
+    }
+}
+
+fn hotkey_check_message(check: &HotkeyCheck, name: &str) -> Option<String> {
+    if !check.conflict {
+        return None;
+    }
+    let detail = if check.conflict_with.trim().is_empty() {
+        match check.conflict_type.as_str() {
+            "invalid" => "无效的快捷键格式".to_owned(),
+            "external" => "已被第三方软件或系统快捷键占用".to_owned(),
+            "internal" => format!("与已有快捷键冲突（{name}）"),
+            _ => "快捷键冲突".to_owned(),
+        }
+    } else {
+        check.conflict_with.clone()
+    };
+    Some(match check.conflict_type.as_str() {
+        "invalid" => format!("热键格式无效：{detail}"),
+        _ => format!("热键冲突：{detail}"),
+    })
+}
+
+fn apply_hotkey_success(
+    before: &mut SettingsState,
+    draft: &mut SettingsState,
+    name: &str,
+    shortcut: &str,
+) {
+    let set = |target: &mut SettingsState| match name {
+        "Toggle Clipboard" => {
+            target.hotkeys.toggle_clipboard = shortcut.to_owned();
+        }
+        "Toggle Search" => {
+            target.hotkeys.toggle_search = shortcut.to_owned();
+        }
+        "Screenshot" => {
+            target.hotkeys.screenshot = shortcut.to_owned();
+        }
+        "Paste Queue Next" => {
+            target.hotkeys.paste_queue_paste = shortcut.to_owned();
+            target.clipboard.paste_queue_paste_hotkey = shortcut.to_owned();
+        }
+        "Toggle Paste Queue Recording" => {
+            target.hotkeys.paste_queue_record = shortcut.to_owned();
+            target.clipboard.paste_queue_record_hotkey = shortcut.to_owned();
+        }
+        "Paste Queue Auto-Fill Tab" => {
+            target.hotkeys.paste_queue_auto_fill = shortcut.to_owned();
+            target.clipboard.paste_queue_auto_fill_hotkey = shortcut.to_owned();
+        }
+        "Pin Paste" => {
+            target.hotkeys.pin_paste = shortcut.to_owned();
+            target.clipboard.pin_paste_hotkey = shortcut.to_owned();
+        }
+        "Toggle Spotlight" => {
+            target.hotkeys.toggle_spotlight = shortcut.to_owned();
+            target.spotlight.trigger_hotkey = shortcut.to_owned();
+        }
+        "Dialog Quick Jump" => {
+            target.dialog_enhancer.quick_jump_hotkey = shortcut.to_owned();
+        }
+        "Dialog Inline Search" => {
+            target.dialog_enhancer.inline_search_hotkey = shortcut.to_owned();
+        }
+        _ => {}
+    };
+    set(before);
+    set(draft);
+}
+
 fn page_description(page: SettingsPage) -> &'static str {
     match page {
         SettingsPage::General => "调整界面语言、启动方式与托盘行为。",
         SettingsPage::Clipboard => "管理历史记录、粘贴行为与剪贴板窗口。",
         SettingsPage::Search => "配置默认分类、搜索方式与唤起热键。",
         SettingsPage::Capture => "设置截图输出、辅助功能与截图热键。",
+        SettingsPage::Appearance => "选择主题、强调色与界面密度，修改后立即应用。",
+        SettingsPage::Hotkeys => "集中查看、改键或停用受支持的全局快捷键。",
+        SettingsPage::About => "查看版本与路径，检查更新，以及备份或恢复配置。",
     }
 }
 
@@ -1149,6 +1931,9 @@ fn page_icon(page: SettingsPage) -> &'static str {
         SettingsPage::Clipboard => ui_kit::icons::CLIPBOARD,
         SettingsPage::Search => ui_kit::icons::SEARCH,
         SettingsPage::Capture => ui_kit::icons::CAMERA,
+        SettingsPage::Appearance => ui_kit::icons::COLOR,
+        SettingsPage::Hotkeys => ui_kit::icons::KEYBOARD,
+        SettingsPage::About => ui_kit::icons::INFO,
     }
 }
 
@@ -1163,25 +1948,41 @@ fn page_sections(page: SettingsPage) -> &'static [PageSectionSpec] {
                 title: "托盘与诊断",
                 rows: 2,
             },
+            PageSectionSpec {
+                title: "对话框增强",
+                rows: 8,
+            },
         ],
         SettingsPage::Clipboard => &[
             PageSectionSpec {
                 title: "剪贴板行为",
-                rows: 7,
+                rows: 10,
             },
             PageSectionSpec {
                 title: "存储限制",
-                rows: 2,
+                rows: 3,
             },
             PageSectionSpec {
                 title: "窗口与快捷键",
-                rows: 3,
+                rows: 4,
+            },
+            PageSectionSpec {
+                title: "粘贴队列",
+                rows: 6,
+            },
+            PageSectionSpec {
+                title: "排除应用",
+                rows: 1,
             },
         ],
         SettingsPage::Search => &[
             PageSectionSpec {
                 title: "搜索行为",
                 rows: 3,
+            },
+            PageSectionSpec {
+                title: "Spotlight",
+                rows: 2,
             },
             PageSectionSpec {
                 title: "快捷键",
@@ -1198,16 +1999,42 @@ fn page_sections(page: SettingsPage) -> &'static [PageSectionSpec] {
                 rows: 1,
             },
         ],
+        SettingsPage::Appearance => &[PageSectionSpec {
+            title: "外观",
+            rows: 3,
+        }],
+        SettingsPage::Hotkeys => &[PageSectionSpec {
+            title: "快捷键总表",
+            rows: 0,
+        }],
+        SettingsPage::About => &[
+            PageSectionSpec {
+                title: "版本与路径",
+                rows: 5,
+            },
+            PageSectionSpec {
+                title: "操作",
+                rows: 4,
+            },
+            PageSectionSpec {
+                title: "配置备份",
+                rows: 0,
+            },
+        ],
     }
 }
 
-fn page_content_height(page: SettingsPage) -> f32 {
+fn row_height() -> f32 {
+    theme::density_row_height(theme::effective_density(), layout::SETTINGS_ROW_HEIGHT)
+}
+
+fn page_content_height(page: SettingsPage, extra_rows: usize) -> f32 {
     let sections = page_sections(page);
-    let rows: usize = sections.iter().map(|section| section.rows).sum();
+    let rows: usize = sections.iter().map(|section| section.rows).sum::<usize>() + extra_rows;
     let section_chrome =
         sections.len() as f32 * (typography::SETTINGS_SECTION_LINE + layout::SPACE_SM + 2.0);
     let section_gaps = sections.len().saturating_sub(1) as f32 * layout::SPACE_LG;
-    rows as f32 * layout::SETTINGS_ROW_HEIGHT + section_chrome + section_gaps
+    rows as f32 * row_height() + section_chrome + section_gaps
 }
 
 fn estimated_page_viewport_height(window_height: f32, status_banners: usize) -> f32 {
@@ -1226,6 +2053,13 @@ fn clamped_page_scroll(offset: f32, content_height: f32, viewport_height: f32) -
 }
 
 fn error_banner(message: &str) -> gpui::Div {
+    let pal = theme::palette();
+    let light = theme::effective_theme() == theme::ThemeMode::Light;
+    let background = if light {
+        theme::ColorToken::new(0xFD, 0xEA, 0xEA)
+    } else {
+        theme::ColorToken::new(0x4A, 0x26, 0x28)
+    };
     div()
         .w_full()
         .px_3()
@@ -1235,20 +2069,21 @@ fn error_banner(message: &str) -> gpui::Div {
         .gap_2()
         .rounded(px(layout::RADIUS_SMALL))
         .border_1()
-        .border_color(rgb(0x8A_3D42))
-        .bg(rgb(0x4A_2628))
+        .border_color(rgb(pal.danger.to_rgb_u32()))
+        .bg(rgb(background.to_rgb_u32()))
         .text_size(px(typography::SETTINGS_BODY_SIZE))
         .line_height(px(typography::SETTINGS_BODY_LINE))
-        .text_color(rgb(0xFF_D7_D5))
+        .text_color(rgb(pal.danger_text.to_rgb_u32()))
         .child(ui_kit::icon(
             ui_kit::icons::WARNING,
             16.,
-            rgb(colors::DANGER_TEXT.to_rgb_u32()),
+            rgb(pal.danger_text.to_rgb_u32()),
         ))
         .child(message.to_owned())
 }
 
 fn saving_banner() -> gpui::Div {
+    let pal = theme::palette();
     div()
         .w_full()
         .px_3()
@@ -1258,11 +2093,11 @@ fn saving_banner() -> gpui::Div {
         .gap_3()
         .rounded(px(layout::RADIUS_SMALL))
         .border_1()
-        .border_color(rgb(colors::ACCENT.to_rgb_u32()))
-        .bg(rgb(colors::FIELD.to_rgb_u32()))
+        .border_color(rgb(pal.accent.to_rgb_u32()))
+        .bg(rgb(pal.field.to_rgb_u32()))
         .text_size(px(typography::SETTINGS_BODY_SIZE))
         .line_height(px(typography::SETTINGS_BODY_LINE))
-        .text_color(rgb(colors::TEXT.to_rgb_u32()))
+        .text_color(rgb(pal.text.to_rgb_u32()))
         .child(ui_kit::spinner(18.))
         .child("正在保存，控件暂时不可用…")
 }
@@ -1329,6 +2164,7 @@ fn settings_scrollbar(
 }
 
 fn loading_panel(title: &str, detail: &str) -> gpui::Div {
+    let pal = theme::palette();
     div()
         .w_full()
         .min_h(px(180.))
@@ -1339,27 +2175,28 @@ fn loading_panel(title: &str, detail: &str) -> gpui::Div {
         .gap_3()
         .rounded(px(layout::RADIUS_MEDIUM))
         .border_1()
-        .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-        .bg(rgb(colors::CARD.to_rgb_u32()))
+        .border_color(rgb(pal.hairline.to_rgb_u32()))
+        .bg(rgb(pal.card.to_rgb_u32()))
         .child(ui_kit::spinner(24.))
         .child(
             div()
                 .text_size(px(typography::SETTINGS_BODY_SIZE))
                 .line_height(px(typography::SETTINGS_BODY_LINE))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                .text_color(rgb(pal.text.to_rgb_u32()))
                 .child(title.to_owned()),
         )
         .child(
             div()
                 .text_size(px(typography::SETTINGS_CAPTION_SIZE))
                 .line_height(px(typography::SETTINGS_CAPTION_LINE))
-                .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                .text_color(rgb(pal.muted.to_rgb_u32()))
                 .child(detail.to_owned()),
         )
 }
 
 fn load_error_panel(view: &mut SettingsView, cx: &mut Context<SettingsView>) -> gpui::Div {
+    let pal = theme::palette();
     let retry_focus = view.focus_handle(FocusKey::Retry, cx);
     loading_panel("设置加载失败", "请检查宿主连接后重试；关闭窗口仍只会隐藏。").child(
         div()
@@ -1371,17 +2208,13 @@ fn load_error_panel(view: &mut SettingsView, cx: &mut Context<SettingsView>) -> 
             .items_center()
             .rounded(px(layout::RADIUS_SMALL))
             .border_1()
-            .border_color(rgb(colors::ACCENT.to_rgb_u32()))
-            .bg(rgb(colors::FIELD.to_rgb_u32()))
-            .text_color(rgb(colors::TEXT.to_rgb_u32()))
+            .border_color(rgb(pal.accent.to_rgb_u32()))
+            .bg(rgb(pal.field.to_rgb_u32()))
+            .text_color(rgb(pal.text.to_rgb_u32()))
             .cursor_pointer()
             .track_focus(&retry_focus)
             .tab_stop(true)
-            .focus(|style| {
-                style
-                    .border_2()
-                    .border_color(rgb(colors::ACCENT.to_rgb_u32()))
-            })
+            .focus(|style| style.border_2().border_color(rgb(pal.accent.to_rgb_u32())))
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&retry_focus, cx);
                 let bridge = view.bridge.clone();
@@ -1400,19 +2233,20 @@ fn load_error_panel(view: &mut SettingsView, cx: &mut Context<SettingsView>) -> 
 }
 
 fn settings_section(title: &str, rows: Vec<gpui::Div>) -> gpui::Div {
+    let pal = theme::palette();
     let card = div()
         .w_full()
         .rounded(px(layout::RADIUS_MEDIUM))
         .border_1()
-        .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-        .bg(rgb(colors::CARD.to_rgb_u32()))
+        .border_color(rgb(pal.hairline.to_rgb_u32()))
+        .bg(rgb(pal.card.to_rgb_u32()))
         .overflow_hidden()
         .children(rows.into_iter().enumerate().map(|(index, row)| {
             if index == 0 {
                 row
             } else {
                 row.border_t_1()
-                    .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+                    .border_color(rgb(pal.hairline.to_rgb_u32()))
             }
         }));
     div()
@@ -1423,7 +2257,7 @@ fn settings_section(title: &str, rows: Vec<gpui::Div>) -> gpui::Div {
             div()
                 .text_size(px(typography::SETTINGS_SECTION_SIZE))
                 .line_height(px(typography::SETTINGS_SECTION_LINE))
-                .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                .text_color(rgb(pal.muted.to_rgb_u32()))
                 .child(title.to_owned()),
         )
         .child(card)
@@ -1434,9 +2268,10 @@ fn setting_row(
     description: impl Into<SharedString>,
     control: impl IntoElement,
 ) -> gpui::Div {
+    let pal = theme::palette();
     div()
         .w_full()
-        .h(px(layout::SETTINGS_ROW_HEIGHT))
+        .h(px(row_height()))
         .px_4()
         .flex()
         .items_center()
@@ -1452,7 +2287,7 @@ fn setting_row(
                     div()
                         .text_size(px(typography::SETTINGS_BODY_SIZE))
                         .line_height(px(typography::SETTINGS_BODY_LINE))
-                        .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                        .text_color(rgb(pal.text.to_rgb_u32()))
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .child(title.to_owned()),
@@ -1461,7 +2296,7 @@ fn setting_row(
                     div()
                         .text_size(px(typography::SETTINGS_CAPTION_SIZE))
                         .line_height(px(typography::SETTINGS_CAPTION_LINE))
-                        .text_color(rgb(colors::MUTED.to_rgb_u32()))
+                        .text_color(rgb(pal.muted.to_rgb_u32()))
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .child(description.into()),
@@ -1477,6 +2312,7 @@ fn general_page(
     cx: &mut Context<SettingsView>,
 ) -> gpui::Div {
     let g = view.draft.general.clone();
+    let d = view.draft.dialog_enhancer.clone();
     div().w_full().flex_col().gap_4().children([
         settings_section(
             "外观与启动",
@@ -1563,7 +2399,155 @@ fn general_page(
                 ),
             ],
         ),
+        settings_section("对话框增强", dialog_rows(view, &d, disabled, cx)),
+        settings_section("插件", plugin_rows(view, disabled, cx)),
     ])
+}
+
+fn dialog_rows(
+    view: &mut SettingsView,
+    d: &DialogEnhancerSettings,
+    disabled: bool,
+    cx: &mut Context<SettingsView>,
+) -> Vec<gpui::Div> {
+    let items: [(&str, &str, bool); 8] = [
+        (
+            "启用对话框增强",
+            "为打开 / 保存文件对话框提供路径记忆与快捷操作",
+            d.enabled,
+        ),
+        ("快速切换", "在对话框内快速切换常用目录", d.quick_switch),
+        ("自动切换", "按最近使用目录自动切换起始位置", d.auto_switch),
+        ("按应用记忆", "为不同应用分别记住上次目录", d.per_app_memory),
+        (
+            "路径 Ribbon",
+            "在对话框顶部显示常用路径条",
+            d.ribbon_enabled,
+        ),
+        (
+            "内联搜索",
+            "在对话框内直接过滤当前文件夹",
+            d.inline_search_enabled,
+        ),
+        (
+            "对话框内直接输入",
+            "在文件对话框中直接键入路径或文件名",
+            d.direct_type_in_dialog,
+        ),
+        (
+            "资源管理器内直接输入",
+            "在资源管理器中直接键入以定位项目",
+            d.direct_type_in_explorer,
+        ),
+    ];
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(index, (title, description, enabled))| {
+            setting_row(
+                title,
+                description,
+                toggle(
+                    cx,
+                    view,
+                    ("dialog.toggle", index),
+                    20 + index,
+                    enabled,
+                    disabled,
+                    move |value, view, cx| {
+                        view.change(
+                            |s| match index {
+                                0 => s.dialog_enhancer.enabled = value,
+                                1 => s.dialog_enhancer.quick_switch = value,
+                                2 => s.dialog_enhancer.auto_switch = value,
+                                3 => s.dialog_enhancer.per_app_memory = value,
+                                4 => s.dialog_enhancer.ribbon_enabled = value,
+                                5 => s.dialog_enhancer.inline_search_enabled = value,
+                                6 => s.dialog_enhancer.direct_type_in_dialog = value,
+                                _ => s.dialog_enhancer.direct_type_in_explorer = value,
+                            },
+                            cx,
+                        )
+                    },
+                ),
+            )
+        })
+        .collect()
+}
+
+fn plugin_display_name(plugin: &PluginInfo) -> String {
+    if !plugin.name.trim().is_empty() {
+        return plugin.name.clone();
+    }
+    match plugin.id.as_str() {
+        "capture" => "截图与标注",
+        "search" => "搜索",
+        "clipboard" => "剪贴板历史",
+        "dialogenhancer" => "对话框增强",
+        "spotlight" => "鼠标聚光灯",
+        _ => "插件",
+    }
+    .to_owned()
+}
+
+fn plugin_rows(
+    view: &mut SettingsView,
+    disabled: bool,
+    cx: &mut Context<SettingsView>,
+) -> Vec<gpui::Div> {
+    let plugins = view.draft.plugin_list.clone();
+    if plugins.is_empty() {
+        return vec![setting_row(
+            "没有可管理的插件",
+            "宿主未返回允许在设置中管理的插件列表",
+            div().child(""),
+        )];
+    }
+    plugins
+        .into_iter()
+        .enumerate()
+        .map(|(index, plugin)| {
+            let mut description = if plugin.state.trim().is_empty() {
+                if plugin.enabled {
+                    "已启用".to_owned()
+                } else {
+                    "已停用".to_owned()
+                }
+            } else {
+                plugin.state.clone()
+            };
+            if plugin.restart_required {
+                description.push_str(" · 重启后生效");
+            }
+            if !plugin.error.trim().is_empty() {
+                description.push_str(&format!(" · {}", plugin.error));
+            }
+            let allowed = plugin.is_allowed();
+            let editable = allowed && plugin.editable;
+            setting_row(
+                &plugin_display_name(&plugin),
+                description,
+                toggle(
+                    cx,
+                    view,
+                    ("plugin.toggle", index),
+                    40 + index,
+                    plugin.enabled,
+                    disabled || !editable,
+                    move |value, view, cx| {
+                        view.change(
+                            |s| {
+                                if let Some(entry) = s.plugin_list.get_mut(index) {
+                                    entry.enabled = value;
+                                }
+                            },
+                            cx,
+                        )
+                    },
+                ),
+            )
+        })
+        .collect()
 }
 
 fn clipboard_page(
@@ -1601,6 +2585,24 @@ fn clipboard_page(
             c.hide_on_blur,
             6,
         ),
+        (
+            "纯文本优先",
+            "粘贴时默认去除格式，仅保留纯文本",
+            c.plain_text_by_default,
+            7,
+        ),
+        (
+            "其他分类隐藏钉住项",
+            "切换分类时不显示已钉住的条目",
+            c.hide_pinned_in_other_categories,
+            8,
+        ),
+        (
+            "拖动后保持打开",
+            "拖动历史项到其他窗口后不自动隐藏剪贴板",
+            c.keep_open_after_drag,
+            9,
+        ),
     ];
     let behavior_rows = behavior
         .into_iter()
@@ -1625,7 +2627,10 @@ fn clipboard_page(
                                 3 => s.clipboard.auto_paste = value,
                                 4 => s.clipboard.single_click_paste = value,
                                 5 => s.clipboard.hide_on_paste = value,
-                                _ => s.clipboard.hide_on_blur = value,
+                                6 => s.clipboard.hide_on_blur = value,
+                                7 => s.clipboard.plain_text_by_default = value,
+                                8 => s.clipboard.hide_pinned_in_other_categories = value,
+                                _ => s.clipboard.keep_open_after_drag = value,
                             },
                             cx,
                         )
@@ -1665,6 +2670,23 @@ fn clipboard_page(
                 |value, view, cx| view.change(|s| s.clipboard.max_days = value, cx),
             ),
         ),
+        setting_row(
+            "图片上限",
+            format!(
+                "单张图片保存上限（{MIN_CLIPBOARD_MAX_IMAGE_MB}–{MAX_CLIPBOARD_MAX_IMAGE_MB} MB）"
+            ),
+            number_stepper(
+                cx,
+                view,
+                ("clipboard.maxImageMb", 0),
+                15,
+                c.max_image_mb,
+                MIN_CLIPBOARD_MAX_IMAGE_MB,
+                MAX_CLIPBOARD_MAX_IMAGE_MB,
+                disabled,
+                |value, view, cx| view.change(|s| s.clipboard.max_image_mb = value, cx),
+            ),
+        ),
     ];
     let window_rows = vec![
         setting_row(
@@ -1698,16 +2720,213 @@ fn clipboard_page(
             ),
         ),
         setting_row(
+            "窗口位置模式",
+            "跟随光标 / 记住上次位置 / 固定在指定位置",
+            choice_row(
+                cx,
+                view,
+                26,
+                "clipboard.positionMode",
+                position_mode_label(c.window_position_mode),
+                position_mode_options(),
+                c.window_position_mode,
+                disabled,
+                |mode, view, cx| view.change(|s| s.clipboard.window_position_mode = mode, cx),
+            ),
+        ),
+        setting_row(
             "打开剪贴板热键",
             "用于唤起或隐藏剪贴板窗口",
             hotkey_input(view, cx, disabled, window),
         ),
     ];
+    let queue_rows = vec![
+        setting_row(
+            "粘贴队列下一项热键",
+            "逐项粘贴队列内容；可在快捷键页改键",
+            keycap_control(&c.paste_queue_paste_hotkey),
+        ),
+        setting_row(
+            "开始 / 停止记录热键",
+            "记录连续复制的文本并组成粘贴队列；可在快捷键页改键",
+            keycap_control(&c.paste_queue_record_hotkey),
+        ),
+        setting_row(
+            "自动填充 Tab 热键",
+            "向当前输入框自动填充下一项（未绑定时留空）",
+            keycap_control(&c.paste_queue_auto_fill_hotkey),
+        ),
+        setting_row(
+            "接管 Ctrl+V",
+            "启用后粘贴队列模式会接管 Ctrl+V 连续填充",
+            toggle(
+                cx,
+                view,
+                ("clipboard.queueHijack", 0),
+                23,
+                c.paste_queue_hijack_ctrl_v,
+                disabled,
+                |value, view, cx| view.change(|s| s.clipboard.paste_queue_hijack_ctrl_v = value, cx),
+            ),
+        ),
+        setting_row(
+            "显示悬浮提示",
+            "记录或填充时在屏幕上显示队列进度提示",
+            toggle(
+                cx,
+                view,
+                ("clipboard.queueOverlay", 0),
+                24,
+                c.paste_queue_show_overlay,
+                disabled,
+                |value, view, cx| {
+                    view.change(|s| s.clipboard.paste_queue_show_overlay = value, cx)
+                },
+            ),
+        ),
+        setting_row(
+            "Tab 延迟（毫秒）",
+            format!("自动填充 Tab 前的等待时间（{MIN_PASTE_QUEUE_TAB_DELAY_MS}–{MAX_PASTE_QUEUE_TAB_DELAY_MS} ms）"),
+            number_stepper(
+                cx,
+                view,
+                ("clipboard.queueTabDelayMs", 0),
+                25,
+                c.paste_queue_tab_delay_ms,
+                MIN_PASTE_QUEUE_TAB_DELAY_MS,
+                MAX_PASTE_QUEUE_TAB_DELAY_MS,
+                disabled,
+                |value, view, cx| {
+                    view.change(|s| s.clipboard.paste_queue_tab_delay_ms = value, cx)
+                },
+            ),
+        ),
+    ];
+    let excluded_apps = normalize_excluded_apps(&c.excluded_apps);
+    let mut excluded_rows = vec![setting_row(
+        "排除应用",
+        "用逗号或换行分隔应用名，例如 KeePass.exe；这些应用的复制不会被记录",
+        excluded_apps_input(view, cx, disabled, window),
+    )];
+    if !excluded_apps.is_empty() {
+        let pal = theme::palette();
+        let mut chips = div().w_full().px_4().pb_3().flex().flex_wrap().gap_2();
+        for app in &excluded_apps {
+            let value = app.clone();
+            chips = chips.child(
+                div()
+                    .id(SharedString::from(format!("excluded-{app}")))
+                    .px_2()
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(pal.hairline.to_rgb_u32()))
+                    .bg(rgb(pal.keycap.to_rgb_u32()))
+                    .text_size(px(typography::SETTINGS_CAPTION_SIZE))
+                    .line_height(px(typography::SETTINGS_CAPTION_LINE))
+                    .text_color(rgb(pal.text.to_rgb_u32()))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
+                    .child(app.clone())
+                    .child(ui_kit::icon(
+                        ui_kit::icons::CLOSE,
+                        12.,
+                        rgb(pal.muted.to_rgb_u32()),
+                    ))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.change(
+                            |s| {
+                                let remaining: Vec<String> =
+                                    normalize_excluded_apps(&s.clipboard.excluded_apps)
+                                        .into_iter()
+                                        .filter(|item| !item.eq_ignore_ascii_case(&value))
+                                        .collect();
+                                s.clipboard.excluded_apps = remaining.join("\n");
+                            },
+                            cx,
+                        )
+                    })),
+            );
+        }
+        excluded_rows.push(chips);
+    }
     div().w_full().flex_col().gap_4().children([
         settings_section("剪贴板行为", behavior_rows),
         settings_section("存储限制", limits),
         settings_section("窗口与快捷键", window_rows),
+        settings_section("粘贴队列", queue_rows),
+        settings_section("排除应用", excluded_rows),
     ])
+}
+
+fn position_mode_options() -> Vec<(&'static str, WindowPositionMode)> {
+    vec![
+        ("跟随光标", WindowPositionMode::FollowMouse),
+        ("记住上次", WindowPositionMode::RememberLast),
+        ("固定", WindowPositionMode::Fixed),
+    ]
+}
+
+fn position_mode_label(value: WindowPositionMode) -> &'static str {
+    match value {
+        WindowPositionMode::FollowMouse => "跟随光标",
+        WindowPositionMode::RememberLast => "记住上次",
+        WindowPositionMode::Fixed => "固定",
+    }
+}
+
+fn keycap_control(value: &str) -> gpui::Div {
+    let pal = theme::palette();
+    let text = if value.trim().is_empty() {
+        "未绑定".to_owned()
+    } else {
+        value.to_owned()
+    };
+    div()
+        .h(px(32.))
+        .px_3()
+        .flex()
+        .items_center()
+        .rounded(px(layout::RADIUS_SMALL))
+        .border_1()
+        .border_color(rgb(pal.hairline.to_rgb_u32()))
+        .bg(rgb(pal.keycap.to_rgb_u32()))
+        .text_size(px(typography::SETTINGS_CAPTION_SIZE))
+        .line_height(px(typography::SETTINGS_CAPTION_LINE))
+        .font(typography::font_for_family(
+            "Consolas",
+            gpui::FontWeight::NORMAL,
+        ))
+        .text_color(rgb(pal.text.to_rgb_u32()))
+        .child(text)
+}
+
+fn excluded_apps_input(
+    view: &mut SettingsView,
+    cx: &mut Context<SettingsView>,
+    disabled: bool,
+    window: &Window,
+) -> impl IntoElement {
+    let focused = view.excluded_focus.is_focused(window)
+        && view.field == Some(InputField::ExcludedApps)
+        && !disabled;
+    let input = HotkeyInput {
+        view: cx.entity().downgrade(),
+        field: Some(InputField::ExcludedApps),
+        text: if view.field == Some(InputField::ExcludedApps) {
+            view.text.clone()
+        } else {
+            "添加应用名…".to_owned()
+        },
+        focused,
+        disabled,
+        has_error: false,
+        focus: view.excluded_focus.clone(),
+    };
+    div().w(px(300.)).max_w_full().flex_shrink_0().child(input)
 }
 
 fn search_page(
@@ -1717,6 +2936,7 @@ fn search_page(
     cx: &mut Context<SettingsView>,
 ) -> gpui::Div {
     let s = view.draft.search.clone();
+    let spot = view.draft.spotlight.clone();
     div().w_full().flex_col().gap_4().children([
         settings_section(
             "搜索行为",
@@ -1763,6 +2983,29 @@ fn search_page(
                         disabled,
                         |value, view, cx| view.change(|s| s.search.hide_on_blur = value, cx),
                     ),
+                ),
+            ],
+        ),
+        settings_section(
+            "Spotlight",
+            vec![
+                setting_row(
+                    "启用鼠标聚光灯",
+                    "高亮鼠标位置并显示点击波纹等演示效果",
+                    toggle(
+                        cx,
+                        view,
+                        ("search.spotlight", 0),
+                        20,
+                        spot.enabled,
+                        disabled,
+                        |value, view, cx| view.change(|s| s.spotlight.enabled = value, cx),
+                    ),
+                ),
+                setting_row(
+                    "Spotlight 热键",
+                    "用于触发或关闭鼠标聚光灯（留空即停用）",
+                    hotkey_input_named(view, cx, disabled, window, "Toggle Spotlight"),
                 ),
             ],
         ),
@@ -1846,6 +3089,760 @@ fn capture_page(
         ),
     ])
 }
+fn theme_accent(accent: Accent) -> theme::Accent {
+    match accent {
+        Accent::Blue => theme::Accent::Blue,
+        Accent::Violet => theme::Accent::Violet,
+        Accent::Emerald => theme::Accent::Emerald,
+        Accent::Amber => theme::Accent::Amber,
+        Accent::Rose => theme::Accent::Rose,
+    }
+}
+
+fn accent_swatch(accent: Accent) -> Option<theme::ColorToken> {
+    Some(
+        theme::palette_for(theme::Appearance {
+            theme: theme::effective_theme(),
+            accent: theme_accent(accent),
+            density: theme::Density::Comfortable,
+        })
+        .accent,
+    )
+}
+
+fn option_pills<T: Copy + PartialEq + 'static, F>(
+    cx: &mut Context<SettingsView>,
+    view: &mut SettingsView,
+    base_control: usize,
+    options: Vec<(&'static str, T)>,
+    current: T,
+    disabled: bool,
+    swatch: Option<fn(T) -> Option<theme::ColorToken>>,
+    edit: F,
+) -> impl IntoElement
+where
+    F: Fn(T, &mut SettingsView, &mut Context<SettingsView>) + 'static,
+{
+    let pal = theme::palette();
+    let edit = std::rc::Rc::new(edit);
+    let mut row = div().flex().items_center().gap_2().flex_wrap();
+    for (index, (label, value)) in options.into_iter().enumerate() {
+        let selected = value == current;
+        let focus = view.focus_handle(FocusKey::Control(view.page, base_control + index), cx);
+        let click_edit = edit.clone();
+        let key_edit = edit.clone();
+        let focus_for_click = focus.clone();
+        let focus_for_key = focus.clone();
+        let mut pill = div()
+            .id(("settings-pill", base_control + index))
+            .h(px(32.))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(px(layout::RADIUS_SMALL))
+            .border_1()
+            .border_color(rgb(if selected {
+                pal.accent.to_rgb_u32()
+            } else {
+                pal.hairline.to_rgb_u32()
+            }))
+            .bg(rgb(if selected {
+                pal.accent_soft.to_rgb_u32()
+            } else {
+                pal.field.to_rgb_u32()
+            }))
+            .text_size(px(typography::SETTINGS_BODY_SIZE))
+            .line_height(px(typography::SETTINGS_BODY_LINE))
+            .text_color(rgb(if selected {
+                pal.accent_text.to_rgb_u32()
+            } else {
+                pal.text.to_rgb_u32()
+            }))
+            .cursor_pointer()
+            .track_focus(&focus)
+            .tab_stop(!disabled)
+            .focus(|style| style.border_1().border_color(rgb(pal.accent.to_rgb_u32())))
+            .when(!selected && !disabled, |this| {
+                this.hover(|style| style.bg(rgb(pal.field_hover.to_rgb_u32())))
+            })
+            .when(disabled, |this| this.opacity(0.55).cursor_default());
+        if let Some(swatch_fn) = swatch {
+            if let Some(color) = swatch_fn(value) {
+                pill = pill.child(
+                    div()
+                        .w(px(10.))
+                        .h(px(10.))
+                        .rounded_full()
+                        .bg(rgb(color.to_rgb_u32())),
+                );
+            }
+        }
+        pill = pill
+            .child(label)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if !disabled {
+                    window.focus(&focus_for_click, cx);
+                    click_edit(value, view, cx);
+                }
+            }))
+            .on_key_down(
+                cx.listener(move |view, event: &gpui::KeyDownEvent, window, cx| {
+                    if !disabled && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        window.focus(&focus_for_key, cx);
+                        key_edit(value, view, cx);
+                    }
+                }),
+            );
+        row = row.child(pill);
+    }
+    row
+}
+
+fn action_button<F>(
+    cx: &mut Context<SettingsView>,
+    view: &mut SettingsView,
+    id: (&'static str, usize),
+    control_index: usize,
+    label: &str,
+    disabled: bool,
+    primary: bool,
+    activate: F,
+) -> impl IntoElement
+where
+    F: Fn(&mut SettingsView, &mut Window, &mut Context<SettingsView>) + 'static,
+{
+    let pal = theme::palette();
+    let focus = view.focus_handle(FocusKey::Control(view.page, control_index), cx);
+    let click_activate = std::rc::Rc::new(activate);
+    let key_activate = click_activate.clone();
+    let focus_for_click = focus.clone();
+    let focus_for_key = focus.clone();
+    div()
+        .id(id)
+        .h(px(32.))
+        .px_3()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .flex_shrink_0()
+        .rounded(px(layout::RADIUS_SMALL))
+        .border_1()
+        .border_color(rgb(if primary {
+            pal.accent.to_rgb_u32()
+        } else {
+            pal.hairline.to_rgb_u32()
+        }))
+        .bg(rgb(if primary {
+            pal.accent_soft.to_rgb_u32()
+        } else {
+            pal.field.to_rgb_u32()
+        }))
+        .text_size(px(typography::SETTINGS_CAPTION_SIZE))
+        .line_height(px(typography::SETTINGS_CAPTION_LINE))
+        .text_color(rgb(if primary {
+            pal.accent_text.to_rgb_u32()
+        } else {
+            pal.text.to_rgb_u32()
+        }))
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(pal.field_hover.to_rgb_u32())))
+        .track_focus(&focus)
+        .tab_stop(!disabled)
+        .focus(|style| style.border_1().border_color(rgb(pal.accent.to_rgb_u32())))
+        .when(disabled, |this| this.opacity(0.55).cursor_default())
+        .child(label.to_owned())
+        .on_click(cx.listener(move |view, _, window, cx| {
+            if !disabled {
+                window.focus(&focus_for_click, cx);
+                click_activate(view, window, cx);
+            }
+        }))
+        .on_key_down(
+            cx.listener(move |view, event: &gpui::KeyDownEvent, window, cx| {
+                if !disabled && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    window.focus(&focus_for_key, cx);
+                    key_activate(view, window, cx);
+                }
+            }),
+        )
+}
+
+fn appearance_page(
+    view: &mut SettingsView,
+    disabled: bool,
+    _window: &Window,
+    cx: &mut Context<SettingsView>,
+) -> gpui::Div {
+    let a = view.draft.appearance;
+    let theme_pills = option_pills(
+        cx,
+        view,
+        0,
+        vec![
+            ("深色", ThemeMode::Dark),
+            ("浅色", ThemeMode::Light),
+            ("跟随系统", ThemeMode::System),
+        ],
+        a.theme,
+        disabled,
+        None,
+        |value, view, cx| view.change(|s| s.appearance.theme = value, cx),
+    );
+    let accent_pills = option_pills(
+        cx,
+        view,
+        10,
+        vec![
+            ("蓝色", Accent::Blue),
+            ("紫色", Accent::Violet),
+            ("翠绿", Accent::Emerald),
+            ("琥珀", Accent::Amber),
+            ("玫红", Accent::Rose),
+        ],
+        a.accent,
+        disabled,
+        Some(accent_swatch),
+        |value, view, cx| view.change(|s| s.appearance.accent = value, cx),
+    );
+    let density_pills = option_pills(
+        cx,
+        view,
+        20,
+        vec![("舒适", Density::Comfortable), ("紧凑", Density::Compact)],
+        a.density,
+        disabled,
+        None,
+        |value, view, cx| view.change(|s| s.appearance.density = value, cx),
+    );
+    div()
+        .w_full()
+        .flex_col()
+        .gap_4()
+        .children([settings_section(
+            "外观",
+            vec![
+                setting_row(
+                    "主题",
+                    "深色、浅色，或跟随 Windows 系统应用主题",
+                    theme_pills,
+                ),
+                setting_row("强调色", "用于选中项、开关、按钮与强调文字", accent_pills),
+                setting_row(
+                    "界面密度",
+                    "紧凑模式将行高、内边距与间距缩小约 18%",
+                    density_pills,
+                ),
+            ],
+        )])
+}
+fn hotkeys_page(
+    view: &mut SettingsView,
+    disabled: bool,
+    window: &Window,
+    cx: &mut Context<SettingsView>,
+) -> gpui::Div {
+    let pal = theme::palette();
+    if view.hotkeys_loading && view.hotkey_entries.is_empty() {
+        return div().w_full().flex_col().child(loading_panel(
+            "正在读取快捷键…",
+            "快捷键总表来自宿主的 hotkey.getAll。",
+        ));
+    }
+    let entries = view.hotkey_entries.clone();
+    let mut rows: Vec<gpui::Div> = Vec::new();
+    if let Some(error) = view.hotkeys_error.clone() {
+        rows.push(
+            div()
+                .w_full()
+                .px_4()
+                .py_3()
+                .text_size(px(typography::SETTINGS_BODY_SIZE))
+                .line_height(px(typography::SETTINGS_BODY_LINE))
+                .text_color(rgb(pal.danger_text.to_rgb_u32()))
+                .child(error),
+        );
+    }
+    if entries.is_empty() && view.hotkeys_error.is_none() {
+        rows.push(setting_row(
+            "没有可显示的快捷键",
+            "宿主没有返回受支持的快捷键条目",
+            div().child(""),
+        ));
+    }
+    for (index, entry) in entries.iter().enumerate() {
+        let Some(spec) = crate::settings_model::hotkey_spec(&entry.name) else {
+            continue;
+        };
+        let editing = view.field == Some(InputField::HotkeyEntry(index));
+        let status = if entry.conflict && !entry.conflict_with.trim().is_empty() {
+            format!("冲突：{}", entry.conflict_with)
+        } else if entry.conflict {
+            "存在冲突".to_owned()
+        } else if !entry.registered && !entry.shortcut.trim().is_empty() {
+            "未注册或未生效".to_owned()
+        } else if entry.shortcut.trim().is_empty() {
+            "未绑定（已停用）".to_owned()
+        } else if entry.armed {
+            "已启用".to_owned()
+        } else {
+            "已停用".to_owned()
+        };
+        let description = format!("{} · {}", entry.name, status);
+        let mut controls = div().flex().items_center().gap_2();
+        if editing {
+            controls = controls.child(hotkey_row_input(
+                view,
+                cx,
+                disabled,
+                window,
+                index,
+                &entry.shortcut,
+            ));
+        } else {
+            controls = controls.child(keycap_control(&entry.shortcut));
+        }
+        let edit_button = action_button(
+            cx,
+            view,
+            ("hotkey-edit", index),
+            10 + index * 3,
+            if editing { "保存" } else { "改键" },
+            disabled,
+            editing,
+            move |view, window, cx| {
+                if view.field == Some(InputField::HotkeyEntry(index)) {
+                    view.commit_hotkey(cx);
+                } else {
+                    view.begin_edit(InputField::HotkeyEntry(index), window, cx);
+                }
+            },
+        );
+        controls = controls.child(edit_button);
+        let name = spec.name;
+        let default = spec.default.to_owned();
+        let can_reset = !editing && entry.shortcut != spec.default;
+        controls = controls.child(action_button(
+            cx,
+            view,
+            ("hotkey-reset", index),
+            11 + index * 3,
+            "恢复默认",
+            disabled || !can_reset,
+            false,
+            move |view, _window, cx| {
+                view.field = None;
+                view.marked = None;
+                view.rebind_hotkey_name(name, default.clone(), cx);
+            },
+        ));
+        let can_clear = !editing && !entry.shortcut.trim().is_empty();
+        controls = controls.child(action_button(
+            cx,
+            view,
+            ("hotkey-clear", index),
+            12 + index * 3,
+            "清空禁用",
+            disabled || !can_clear,
+            false,
+            move |view, _window, cx| {
+                view.field = None;
+                view.marked = None;
+                view.rebind_hotkey_name(name, String::new(), cx);
+            },
+        ));
+        rows.push(setting_row(spec.label, description, controls));
+    }
+    div()
+        .w_full()
+        .flex_col()
+        .gap_4()
+        .children([settings_section("快捷键总表", rows)])
+}
+
+fn info_row(title: &str, value: &str) -> gpui::Div {
+    let pal = theme::palette();
+    div()
+        .w_full()
+        .px_4()
+        .py_3()
+        .flex()
+        .items_start()
+        .gap_4()
+        .child(
+            div()
+                .w(px(112.))
+                .flex_shrink_0()
+                .text_size(px(typography::SETTINGS_BODY_SIZE))
+                .line_height(px(typography::SETTINGS_BODY_LINE))
+                .text_color(rgb(pal.muted.to_rgb_u32()))
+                .child(title.to_owned()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(typography::SETTINGS_BODY_SIZE))
+                .line_height(px(typography::SETTINGS_BODY_LINE))
+                .text_color(rgb(pal.text.to_rgb_u32()))
+                .child(if value.trim().is_empty() {
+                    "—".to_owned()
+                } else {
+                    value.to_owned()
+                }),
+        )
+}
+
+fn format_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn format_unix_utc(unix: i64) -> String {
+    if unix <= 0 {
+        return "未知时间".to_owned();
+    }
+    let days = unix.div_euclid(86_400);
+    let secs = unix.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    let hh = secs / 3600;
+    let mm = (secs % 3600) / 60;
+    let ss = secs % 60;
+    format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02} UTC")
+}
+
+fn about_page(
+    view: &mut SettingsView,
+    disabled: bool,
+    _window: &Window,
+    cx: &mut Context<SettingsView>,
+) -> gpui::Div {
+    let pal = theme::palette();
+    let about = view.draft.about.clone();
+    let busy_kind = view.about_busy;
+    let busy = disabled || busy_kind.is_some();
+    let channel = if about.update_channel.trim().is_empty() {
+        "local".to_owned()
+    } else if about.update_channel == "local" {
+        "本地通道（local）".to_owned()
+    } else {
+        about.update_channel.clone()
+    };
+    let info = vec![
+        info_row("版本", &about.version),
+        info_row("更新通道", &channel),
+        info_row("配置文件", &about.config_path),
+        info_row("日志目录", &about.log_dir),
+        info_row("部署目录", &about.deploy_dir),
+    ];
+    let update_control: AnyElement = if busy_kind == Some("update") {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(typography::SETTINGS_CAPTION_SIZE))
+            .line_height(px(typography::SETTINGS_CAPTION_LINE))
+            .text_color(rgb(pal.muted.to_rgb_u32()))
+            .child(ui_kit::spinner(16.))
+            .child("检查中…")
+            .into_any_element()
+    } else {
+        action_button(
+            cx,
+            view,
+            ("about-check-update", 0),
+            0,
+            "检查更新",
+            busy,
+            true,
+            |view, _window, cx| view.check_update(cx),
+        )
+        .into_any_element()
+    };
+    let backup_control: AnyElement = if busy_kind == Some("backup") {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(typography::SETTINGS_CAPTION_SIZE))
+            .line_height(px(typography::SETTINGS_CAPTION_LINE))
+            .text_color(rgb(pal.muted.to_rgb_u32()))
+            .child(ui_kit::spinner(16.))
+            .child("备份中…")
+            .into_any_element()
+    } else {
+        action_button(
+            cx,
+            view,
+            ("about-create-backup", 0),
+            3,
+            "立即备份配置",
+            busy,
+            false,
+            |view, _window, cx| view.create_backup(cx),
+        )
+        .into_any_element()
+    };
+    let actions = vec![
+        setting_row(
+            "检查更新",
+            "保持本地更新通道，不访问在线网关",
+            update_control,
+        ),
+        setting_row(
+            "打开配置目录",
+            "在资源管理器中打开 config.json 所在目录",
+            action_button(
+                cx,
+                view,
+                ("about-open-config", 0),
+                1,
+                "打开配置目录",
+                busy,
+                false,
+                |view, _window, cx| view.open_about_dir(false, cx),
+            ),
+        ),
+        setting_row(
+            "打开日志目录",
+            "在资源管理器中打开 Tools3000 日志目录",
+            action_button(
+                cx,
+                view,
+                ("about-open-log", 0),
+                2,
+                "打开日志目录",
+                busy,
+                false,
+                |view, _window, cx| view.open_about_dir(true, cx),
+            ),
+        ),
+        setting_row(
+            "立即备份配置",
+            "把当前 config.json 复制到备份目录",
+            backup_control,
+        ),
+    ];
+    let mut backup_rows: Vec<gpui::Div> = vec![setting_row(
+        "配置备份",
+        if view.backups_loading {
+            "正在读取备份列表…"
+        } else if view.backups_loaded {
+            "恢复前会自动留存安全备份；恢复后需要重启 Tools3000"
+        } else {
+            "从宿主读取可恢复的配置备份"
+        },
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(view.backups_loading, |this| {
+                this.child(ui_kit::spinner(16.))
+            })
+            .child(action_button(
+                cx,
+                view,
+                ("about-refresh-backups", 0),
+                4,
+                "刷新备份列表",
+                busy || view.backups_loading,
+                false,
+                |view, _window, cx| view.load_backups(cx),
+            )),
+    )];
+    if let Some(error) = view.backups_error.clone() {
+        backup_rows.push(
+            div()
+                .w_full()
+                .px_4()
+                .py_3()
+                .text_size(px(typography::SETTINGS_BODY_SIZE))
+                .line_height(px(typography::SETTINGS_BODY_LINE))
+                .text_color(rgb(pal.danger_text.to_rgb_u32()))
+                .child(format!("读取备份列表失败：{error}")),
+        );
+    }
+    if view.backups_loading && view.backups.is_empty() && view.backups_error.is_none() {
+        backup_rows.push(
+            div()
+                .w_full()
+                .px_4()
+                .py_3()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_color(rgb(pal.muted.to_rgb_u32()))
+                .child(ui_kit::spinner(16.))
+                .child("正在读取备份列表…"),
+        );
+    } else if view.backups.is_empty() && view.backups_error.is_none() && view.backups_loaded {
+        backup_rows.push(setting_row(
+            "暂无配置备份",
+            "点击“立即备份配置”创建第一份备份",
+            div().child(""),
+        ));
+    }
+    if busy_kind == Some("restore") {
+        backup_rows.push(
+            div()
+                .w_full()
+                .px_4()
+                .py_3()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_color(rgb(pal.muted.to_rgb_u32()))
+                .child(ui_kit::spinner(16.))
+                .child("正在恢复配置备份，请不要关闭 Tools3000…"),
+        );
+    }
+    let backups = view.backups.clone();
+    for (index, backup) in backups.iter().enumerate() {
+        let name = backup.name.clone();
+        let restore_name = backup.name.clone();
+        let mut buttons = div().flex().items_center().gap_2();
+        if view.about_busy == Some("restore")
+            && view.confirm_restore.as_deref() == Some(backup.name.as_str())
+        {
+            buttons = buttons.child(ui_kit::spinner(16.));
+        }
+        buttons = buttons.child(action_button(
+            cx,
+            view,
+            ("backup-restore", index),
+            10 + index,
+            "恢复",
+            busy,
+            false,
+            move |view, _window, cx| {
+                view.confirm_restore = Some(restore_name.clone());
+                cx.notify();
+            },
+        ));
+        backup_rows.push(setting_row(
+            &name,
+            format!(
+                "{} · {}",
+                format_size(backup.size_bytes),
+                format_unix_utc(backup.modified_unix)
+            ),
+            buttons,
+        ));
+    }
+    if let Some(name) = view.confirm_restore.clone() {
+        let confirm_name = name.clone();
+        backup_rows.push(
+            div()
+                .w_full()
+                .px_4()
+                .py_3()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .rounded(px(layout::RADIUS_SMALL))
+                .border_1()
+                .border_color(rgb(pal.danger.to_rgb_u32()))
+                .bg(rgb(if theme::effective_theme() == theme::ThemeMode::Light {
+                    theme::ColorToken::new(0xFD, 0xEA, 0xEA).to_rgb_u32()
+                } else {
+                    theme::ColorToken::new(0x4A, 0x26, 0x28).to_rgb_u32()
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(typography::SETTINGS_BODY_SIZE))
+                                .line_height(px(typography::SETTINGS_BODY_LINE))
+                                .text_color(rgb(pal.text.to_rgb_u32()))
+                                .child(format!("确认恢复配置备份 {name}？")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(typography::SETTINGS_CAPTION_SIZE))
+                                .line_height(px(typography::SETTINGS_CAPTION_LINE))
+                                .text_color(rgb(pal.danger_text.to_rgb_u32()))
+                                .child("这会覆盖当前 config.json（宿主会先留存安全备份），恢复后需要重启 Tools3000 才能完全生效。"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(action_button(
+                            cx,
+                            view,
+                            ("backup-cancel-restore", 0),
+                            30,
+                            "取消",
+                            busy,
+                            false,
+                            |view, _window, cx| {
+                                view.confirm_restore = None;
+                                cx.notify();
+                            },
+                        ))
+                        .child(action_button(
+                            cx,
+                            view,
+                            ("backup-confirm-restore", 0),
+                            31,
+                            "确认恢复",
+                            busy,
+                            true,
+                            move |view, _window, cx| {
+                                view.confirm_restore_backup(confirm_name.clone(), cx);
+                            },
+                        )),
+                ),
+        );
+    }
+    if let Some((ok, message)) = view.about_message.clone() {
+        backup_rows.push(
+            div()
+                .w_full()
+                .px_4()
+                .py_3()
+                .text_size(px(typography::SETTINGS_BODY_SIZE))
+                .line_height(px(typography::SETTINGS_BODY_LINE))
+                .text_color(rgb(if ok {
+                    pal.success.to_rgb_u32()
+                } else {
+                    pal.danger_text.to_rgb_u32()
+                }))
+                .child(message),
+        );
+    }
+    div().w_full().flex_col().gap_4().children([
+        settings_section("版本与路径", info),
+        settings_section("操作", actions),
+        settings_section("配置备份", backup_rows),
+    ])
+}
 fn toggle<T>(
     cx: &mut Context<SettingsView>,
     view: &mut SettingsView,
@@ -1858,19 +3855,12 @@ fn toggle<T>(
 where
     T: Fn(bool, &mut SettingsView, &mut Context<SettingsView>) + 'static,
 {
+    let pal = theme::palette();
     let animation_id = id;
     let id: gpui::ElementId = id.into();
     let focus = view.focus_handle(FocusKey::Control(view.page, control_index), cx);
-    let track = if enabled {
-        colors::ACCENT
-    } else {
-        colors::TRACK
-    };
-    let border = if enabled {
-        colors::ACCENT
-    } else {
-        colors::HAIRLINE
-    };
+    let track = if enabled { pal.accent } else { pal.track };
+    let border = if enabled { pal.accent } else { pal.hairline };
     let click_edit = std::rc::Rc::new(edit);
     let key_edit = click_edit.clone();
     div()
@@ -1885,11 +3875,7 @@ where
         .cursor_pointer()
         .track_focus(&focus)
         .tab_stop(!disabled)
-        .focus(|style| {
-            style
-                .border_2()
-                .border_color(rgb(colors::ACCENT.to_rgb_u32()))
-        })
+        .focus(|style| style.border_2().border_color(rgb(pal.accent.to_rgb_u32())))
         .bg(rgb(track.to_rgb_u32()))
         .when(disabled, |this| this.opacity(0.55).cursor_default())
         .on_click(cx.listener(move |view, _, window, cx| {
@@ -1943,6 +3929,7 @@ fn choice_row<T: Copy + PartialEq + 'static, F>(
 where
     F: Fn(T, &mut SettingsView, &mut Context<SettingsView>) + 'static,
 {
+    let pal = theme::palette();
     let index = options
         .iter()
         .position(|(_, value)| *value == current)
@@ -1973,20 +3960,16 @@ where
         .gap_3()
         .rounded(px(layout::RADIUS_SMALL))
         .border_1()
-        .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-        .bg(rgb(colors::FIELD.to_rgb_u32()))
+        .border_color(rgb(pal.hairline.to_rgb_u32()))
+        .bg(rgb(pal.field.to_rgb_u32()))
         .text_size(px(typography::SETTINGS_BODY_SIZE))
         .line_height(px(typography::SETTINGS_BODY_LINE))
-        .text_color(rgb(colors::TEXT.to_rgb_u32()))
+        .text_color(rgb(pal.text.to_rgb_u32()))
         .cursor_pointer()
-        .hover(|style| style.bg(rgb(colors::FIELD_HOVER.to_rgb_u32())))
+        .hover(|style| style.bg(rgb(pal.field_hover.to_rgb_u32())))
         .track_focus(&focus)
         .tab_stop(!disabled)
-        .focus(|style| {
-            style
-                .border_1()
-                .border_color(rgb(colors::ACCENT.to_rgb_u32()))
-        })
+        .focus(|style| style.border_1().border_color(rgb(pal.accent.to_rgb_u32())))
         .when(disabled, |this| this.opacity(0.55).cursor_default())
         .child(
             div()
@@ -1998,7 +3981,7 @@ where
         .child(ui_kit::icon(
             ui_kit::icons::CHEVRON_DOWN,
             14.,
-            rgb(colors::MUTED.to_rgb_u32()),
+            rgb(pal.muted.to_rgb_u32()),
         ));
     if !disabled {
         button = button
@@ -2071,19 +4054,15 @@ where
                 .flex_col()
                 .rounded(px(layout::RADIUS_SMALL))
                 .border_1()
-                .border_color(rgb(colors::HAIRLINE_STRONG.to_rgb_u32()))
-                .bg(rgb(colors::CARD.to_rgb_u32()))
+                .border_color(rgb(pal.hairline_strong.to_rgb_u32()))
+                .bg(rgb(pal.card.to_rgb_u32()))
                 .shadow_lg()
                 .text_size(px(typography::SETTINGS_BODY_SIZE))
                 .line_height(px(typography::SETTINGS_BODY_LINE))
-                .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                .text_color(rgb(pal.text.to_rgb_u32()))
                 .track_focus(&popup_focus)
                 .tab_stop(true)
-                .focus(|style| {
-                    style
-                        .border_1()
-                        .border_color(rgb(colors::ACCENT.to_rgb_u32()))
-                })
+                .focus(|style| style.border_1().border_color(rgb(pal.accent.to_rgb_u32())))
                 .on_mouse_down_out(cx.listener(|view, _, _, cx| {
                     if view.choice_popup.take().is_some() {
                         cx.notify();
@@ -2152,11 +4131,11 @@ where
                             .rounded(px(6.))
                             .cursor_pointer()
                             .when(selected, |this| {
-                                this.bg(rgb(colors::ACCENT_SOFT.to_rgb_u32()))
-                                    .text_color(rgb(colors::ACCENT_TEXT.to_rgb_u32()))
+                                this.bg(rgb(pal.accent_soft.to_rgb_u32()))
+                                    .text_color(rgb(pal.accent_text.to_rgb_u32()))
                             })
                             .when(!selected && focused, |this| {
-                                this.bg(rgb(colors::HOVER.to_rgb_u32()))
+                                this.bg(rgb(pal.hover.to_rgb_u32()))
                             })
                             .on_hover(cx.listener(move |view, hovered, _, cx| {
                                 if *hovered
@@ -2181,7 +4160,7 @@ where
                                 this.child(ui_kit::icon(
                                     ui_kit::icons::CHECK,
                                     14.,
-                                    rgb(colors::ACCENT_TEXT.to_rgb_u32()),
+                                    rgb(pal.accent_text.to_rgb_u32()),
                                 ))
                             })
                     },
@@ -2220,6 +4199,7 @@ fn number_stepper<T>(
 where
     T: Fn(u32, &mut SettingsView, &mut Context<SettingsView>) + 'static,
 {
+    let pal = theme::palette();
     let edit = std::rc::Rc::new(edit);
     let decrement_id: gpui::ElementId = id.into();
     let increment_id: gpui::ElementId = (id.0, id.1 + 1).into();
@@ -2233,21 +4213,17 @@ where
         .items_center()
         .justify_center()
         .border_1()
-        .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+        .border_color(rgb(pal.hairline.to_rgb_u32()))
         .text_size(px(18.))
         .line_height(px(20.))
-        .text_color(rgb(colors::TEXT.to_rgb_u32()))
+        .text_color(rgb(pal.text.to_rgb_u32()))
         .cursor_pointer()
-        .hover(|style| style.bg(rgb(colors::FIELD_HOVER.to_rgb_u32())))
+        .hover(|style| style.bg(rgb(pal.field_hover.to_rgb_u32())))
         .rounded(px(layout::RADIUS_SMALL))
-        .bg(rgb(colors::FIELD.to_rgb_u32()))
+        .bg(rgb(pal.field.to_rgb_u32()))
         .track_focus(&minus_focus)
         .tab_stop(!disabled)
-        .focus(|style| {
-            style
-                .border_1()
-                .border_color(rgb(colors::ACCENT.to_rgb_u32()))
-        })
+        .focus(|style| style.border_1().border_color(rgb(pal.accent.to_rgb_u32())))
         .when(disabled, |this| this.opacity(0.55).cursor_default())
         .child("−");
     let mut plus = div()
@@ -2258,21 +4234,17 @@ where
         .items_center()
         .justify_center()
         .border_1()
-        .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
+        .border_color(rgb(pal.hairline.to_rgb_u32()))
         .text_size(px(18.))
         .line_height(px(20.))
-        .text_color(rgb(colors::TEXT.to_rgb_u32()))
+        .text_color(rgb(pal.text.to_rgb_u32()))
         .cursor_pointer()
-        .hover(|style| style.bg(rgb(colors::FIELD_HOVER.to_rgb_u32())))
+        .hover(|style| style.bg(rgb(pal.field_hover.to_rgb_u32())))
         .rounded(px(layout::RADIUS_SMALL))
-        .bg(rgb(colors::FIELD.to_rgb_u32()))
+        .bg(rgb(pal.field.to_rgb_u32()))
         .track_focus(&plus_focus)
         .tab_stop(!disabled)
-        .focus(|style| {
-            style
-                .border_1()
-                .border_color(rgb(colors::ACCENT.to_rgb_u32()))
-        })
+        .focus(|style| style.border_1().border_color(rgb(pal.accent.to_rgb_u32())))
         .when(disabled, |this| this.opacity(0.55).cursor_default())
         .child("+");
     if !disabled {
@@ -2371,13 +4343,19 @@ fn hotkey_input(
     disabled: bool,
     window: &Window,
 ) -> impl IntoElement {
+    let pal = theme::palette();
     let field = field_for_page(view.page);
-    let focused = view.hotkey_focus.is_focused(window) && !disabled;
+    let focused = view.hotkey_focus.is_focused(window) && view.field == field && !disabled;
+    let text = if view.field == field {
+        view.text.clone()
+    } else {
+        view.field_text(field)
+    };
     let reset_focus = view.focus_handle(FocusKey::ResetHotkey(view.page), cx);
     let input = HotkeyInput {
         view: cx.entity().downgrade(),
         field,
-        text: view.text.clone(),
+        text,
         focused,
         disabled,
         has_error: view.hotkey_error.is_some(),
@@ -2401,18 +4379,14 @@ fn hotkey_input(
                 .justify_center()
                 .rounded(px(layout::RADIUS_SMALL))
                 .border_1()
-                .border_color(rgb(colors::HAIRLINE.to_rgb_u32()))
-                .bg(rgb(colors::FIELD.to_rgb_u32()))
-                .text_color(rgb(colors::TEXT.to_rgb_u32()))
+                .border_color(rgb(pal.hairline.to_rgb_u32()))
+                .bg(rgb(pal.field.to_rgb_u32()))
+                .text_color(rgb(pal.text.to_rgb_u32()))
                 .cursor_pointer()
-                .hover(|style| style.bg(rgb(colors::FIELD_HOVER.to_rgb_u32())))
+                .hover(|style| style.bg(rgb(pal.field_hover.to_rgb_u32())))
                 .track_focus(&reset_focus)
                 .tab_stop(!disabled)
-                .focus(|style| {
-                    style
-                        .border_1()
-                        .border_color(rgb(colors::ACCENT.to_rgb_u32()))
-                })
+                .focus(|style| style.border_1().border_color(rgb(pal.accent.to_rgb_u32())))
                 .when(disabled, |this| this.opacity(0.55).cursor_default())
                 .on_click(cx.listener(move |view, _, window, cx| {
                     if !disabled {
@@ -2432,15 +4406,128 @@ fn hotkey_input(
                 .child(ui_kit::icon(
                     ui_kit::icons::REFRESH,
                     14.,
-                    rgb(colors::MUTED.to_rgb_u32()),
+                    rgb(pal.muted.to_rgb_u32()),
                 )),
         )
 }
 
+fn hotkey_input_named(
+    view: &mut SettingsView,
+    cx: &mut Context<SettingsView>,
+    disabled: bool,
+    window: &Window,
+    name: &'static str,
+) -> impl IntoElement {
+    let pal = theme::palette();
+    let field = InputField::HotkeyName(name);
+    let editing = view.field == Some(field);
+    let focus = view.spotlight_focus.clone();
+    let focused = focus.is_focused(window) && editing && !disabled;
+    let text = if editing {
+        view.text.clone()
+    } else {
+        view.field_text(Some(field))
+    };
+    let input = HotkeyInput {
+        view: cx.entity().downgrade(),
+        field: Some(field),
+        text,
+        focused,
+        disabled,
+        has_error: view.hotkey_error.is_some(),
+        focus: focus.clone(),
+    };
+    let reset_focus = view.focus_handle(FocusKey::Control(view.page, 90), cx);
+    let default = crate::settings_model::hotkey_spec(name)
+        .map(|spec| spec.default)
+        .unwrap_or("");
+    div()
+        .w(px(260.))
+        .max_w_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(input)
+        .child(
+            div()
+                .id(("settings-hotkey-reset-named", view.page.index()))
+                .w(px(32.))
+                .h(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(layout::RADIUS_SMALL))
+                .border_1()
+                .border_color(rgb(pal.hairline.to_rgb_u32()))
+                .bg(rgb(pal.field.to_rgb_u32()))
+                .text_color(rgb(pal.text.to_rgb_u32()))
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(pal.field_hover.to_rgb_u32())))
+                .track_focus(&reset_focus)
+                .tab_stop(!disabled)
+                .focus(|style| style.border_1().border_color(rgb(pal.accent.to_rgb_u32())))
+                .when(disabled, |this| this.opacity(0.55).cursor_default())
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    if !disabled {
+                        window.focus(&reset_focus, cx);
+                        view.rebind_hotkey_name(name, default.to_owned(), cx);
+                    }
+                }))
+                .on_key_down(
+                    cx.listener(move |view, event: &gpui::KeyDownEvent, window, cx| {
+                        if !disabled && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            view.rebind_hotkey_name(name, default.to_owned(), cx);
+                        }
+                    }),
+                )
+                .child(ui_kit::icon(
+                    ui_kit::icons::REFRESH,
+                    14.,
+                    rgb(pal.muted.to_rgb_u32()),
+                )),
+        )
+}
+
+fn hotkey_row_input(
+    view: &mut SettingsView,
+    cx: &mut Context<SettingsView>,
+    disabled: bool,
+    window: &Window,
+    index: usize,
+    shortcut: &str,
+) -> impl IntoElement {
+    let field = InputField::HotkeyEntry(index);
+    let editing = view.field == Some(field);
+    let focused = view.hotkey_focus.is_focused(window) && editing && !disabled;
+    let text = if editing {
+        view.text.clone()
+    } else {
+        shortcut.to_owned()
+    };
+    let input = HotkeyInput {
+        view: cx.entity().downgrade(),
+        field: Some(field),
+        text,
+        focused,
+        disabled,
+        has_error: view.hotkey_error.is_some(),
+        focus: view.hotkey_focus.clone(),
+    };
+    div().w(px(220.)).max_w_full().flex_shrink_0().child(input)
+}
+
 fn field_for_page(page: SettingsPage) -> Option<InputField> {
     match page {
-        SettingsPage::General => None,
-        _ => Some(InputField::Hotkey(page)),
+        SettingsPage::Clipboard | SettingsPage::Search | SettingsPage::Capture => {
+            Some(InputField::Hotkey(page))
+        }
+        SettingsPage::General
+        | SettingsPage::Appearance
+        | SettingsPage::Hotkeys
+        | SettingsPage::About => None,
     }
 }
 
@@ -2449,7 +4536,10 @@ fn hotkey_for_page(page: SettingsPage, hotkeys: &HotkeySettings) -> &str {
         SettingsPage::Clipboard => &hotkeys.toggle_clipboard,
         SettingsPage::Search => &hotkeys.toggle_search,
         SettingsPage::Capture => &hotkeys.screenshot,
-        SettingsPage::General => "",
+        SettingsPage::General
+        | SettingsPage::Appearance
+        | SettingsPage::Hotkeys
+        | SettingsPage::About => "",
     }
 }
 
@@ -2458,7 +4548,10 @@ fn hotkey_field_key(page: SettingsPage) -> Option<&'static str> {
         SettingsPage::Clipboard => Some("toggleClipboard"),
         SettingsPage::Search => Some("toggleSearch"),
         SettingsPage::Capture => Some("screenshot"),
-        SettingsPage::General => None,
+        SettingsPage::General
+        | SettingsPage::Appearance
+        | SettingsPage::Hotkeys
+        | SettingsPage::About => None,
     }
 }
 
@@ -2688,6 +4781,15 @@ fn complete_save(
                         before.capture = draft.capture.clone();
                         before.hotkeys.screenshot = draft.hotkeys.screenshot.clone();
                     }
+                    SettingsPage::Appearance => before.appearance = draft.appearance,
+                    SettingsPage::Hotkeys | SettingsPage::About => {}
+                }
+                if page == SettingsPage::General {
+                    before.dialog_enhancer = draft.dialog_enhancer.clone();
+                    before.plugin_list = draft.plugin_list.clone();
+                }
+                if page == SettingsPage::Search {
+                    before.spotlight = draft.spotlight.clone();
                 }
             }
             SaveOutcome {
@@ -2710,7 +4812,13 @@ fn complete_save(
                         SettingsPage::Capture => {
                             draft.hotkeys.screenshot = previous.hotkeys.screenshot.clone();
                         }
-                        SettingsPage::General => {}
+                        SettingsPage::General
+                        | SettingsPage::Appearance
+                        | SettingsPage::Hotkeys
+                        | SettingsPage::About => {}
+                    }
+                    if page == SettingsPage::Appearance {
+                        draft.appearance = previous.appearance;
                     }
                 }
             }
@@ -3264,10 +5372,13 @@ mod tests {
     #[test]
     fn every_settings_page_keeps_its_control_count() {
         for (page, expected) in [
-            (SettingsPage::General, 5),
-            (SettingsPage::Clipboard, 12),
-            (SettingsPage::Search, 4),
+            (SettingsPage::General, 13),
+            (SettingsPage::Clipboard, 24),
+            (SettingsPage::Search, 6),
             (SettingsPage::Capture, 5),
+            (SettingsPage::Appearance, 3),
+            (SettingsPage::Hotkeys, 0),
+            (SettingsPage::About, 9),
         ] {
             let actual: usize = page_sections(page).iter().map(|section| section.rows).sum();
             assert_eq!(actual, expected, "{page:?}");
@@ -3281,7 +5392,7 @@ mod tests {
     #[test]
     fn clipboard_page_scroll_reaches_the_last_control_at_default_height() {
         let viewport = estimated_page_viewport_height(layout::SETTINGS_DEFAULT_HEIGHT, 0);
-        let content = page_content_height(SettingsPage::Clipboard);
+        let content = page_content_height(SettingsPage::Clipboard, 0);
         assert!(content > viewport);
         let max_scroll = clamped_page_scroll(f32::MAX, content, viewport);
         assert!(max_scroll > 0.0);
@@ -3293,6 +5404,93 @@ mod tests {
     #[test]
     fn danger_text_meets_normal_text_contrast() {
         let danger = crate::theme::ColorToken::new(0xFF, 0xB4, 0xAB);
-        assert!(crate::theme::contrast_ratio(danger, colors::CARD) >= 4.5);
+        assert!(crate::theme::contrast_ratio(danger, crate::theme::colors::CARD) >= 4.5);
+    }
+
+    #[test]
+    fn hotkey_check_messages_distinguish_invalid_and_conflicts() {
+        let none = HotkeyCheck {
+            conflict: false,
+            conflict_type: "none".into(),
+            conflict_with: String::new(),
+        };
+        assert!(hotkey_check_message(&none, "Screenshot").is_none());
+        let invalid = HotkeyCheck {
+            conflict: true,
+            conflict_type: "invalid".into(),
+            conflict_with: "无效的快捷键格式".into(),
+        };
+        let message = hotkey_check_message(&invalid, "Screenshot").unwrap();
+        assert!(message.contains("热键格式无效"), "{message}");
+        let conflict = HotkeyCheck {
+            conflict: true,
+            conflict_type: "external".into(),
+            conflict_with: "已被占用".into(),
+        };
+        let message = hotkey_check_message(&conflict, "Screenshot").unwrap();
+        assert!(message.contains("热键冲突"), "{message}");
+        assert!(message.contains("已被占用"), "{message}");
+        let internal = HotkeyCheck {
+            conflict: true,
+            conflict_type: "internal".into(),
+            conflict_with: String::new(),
+        };
+        let message = hotkey_check_message(&internal, "Screenshot").unwrap();
+        assert!(message.contains("与已有快捷键冲突"), "{message}");
+    }
+
+    #[test]
+    fn theme_and_model_appearance_convert_both_ways() {
+        for (model, theme) in [
+            (Appearance::default(), crate::theme::Appearance::default()),
+            (
+                Appearance {
+                    theme: ThemeMode::Light,
+                    accent: Accent::Emerald,
+                    density: Density::Compact,
+                },
+                crate::theme::Appearance {
+                    theme: crate::theme::ThemeMode::Light,
+                    accent: crate::theme::Accent::Emerald,
+                    density: crate::theme::Density::Compact,
+                },
+            ),
+            (
+                Appearance {
+                    theme: ThemeMode::System,
+                    accent: Accent::Amber,
+                    density: Density::Comfortable,
+                },
+                crate::theme::Appearance {
+                    theme: crate::theme::ThemeMode::System,
+                    accent: crate::theme::Accent::Amber,
+                    density: crate::theme::Density::Comfortable,
+                },
+            ),
+        ] {
+            assert_eq!(theme_appearance_from_model(&model), theme);
+            assert_eq!(appearance_from_theme(theme), model);
+        }
+    }
+
+    #[test]
+    fn backup_rows_format_sizes_and_timestamps_readably() {
+        assert_eq!(format_size(64), "64 B");
+        assert_eq!(format_size(2048), "2.0 KB");
+        assert_eq!(format_size(3 * 1024 * 1024), "3.00 MB");
+        assert_eq!(format_unix_utc(0), "未知时间");
+        assert_eq!(format_unix_utc(0), "未知时间");
+        assert_eq!(format_unix_utc(1_700_000_000), "2023-11-14 22:13:20 UTC");
+    }
+
+    #[test]
+    fn hotkey_page_rows_cover_all_supported_names() {
+        for spec in crate::settings_model::SUPPORTED_HOTKEYS {
+            assert!(!spec.label.is_empty(), "{}", spec.name);
+            assert!(!spec.name.is_empty());
+            assert!(crate::settings_model::hotkey_spec(spec.name).is_some());
+        }
+        assert!(crate::settings_model::hotkey_spec("Pause Gestures").is_none());
+        assert!(crate::settings_model::hotkey_spec("WindowKit: Open Workspace Hub").is_none());
     }
 }
