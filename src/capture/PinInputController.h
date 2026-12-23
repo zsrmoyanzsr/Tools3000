@@ -247,6 +247,26 @@ public:
                                        bool isOverlayVisible,
                                        bool isTransientPopupOpen = false) noexcept;
 
+    /// 瞬态贴图失焦确认决策枚举
+    enum class PinTransientBlurDecision {
+        Keep = 0,   // 无需继续轮询（非瞬态，或前景已回到本贴图窗口）
+        Poll = 1,   // 暂不销毁并保持轮询（创建宽限期内 / 处于交互态 / 前景为本进程弹窗）
+        Close = 2,  // 确认失焦至其它进程（或桌面/无前景）且无交互：销毁瞬态贴图
+    };
+
+    /// 瞬态贴图失焦确认输入快照（纯数据，便于无窗口单测穷举）
+    struct PinTransientBlurContext {
+        bool transientDismiss = false;
+        bool foregroundIsSelf = false;
+        bool foregroundSameProcess = false;
+        bool gracePeriodElapsed = false;
+        bool interactionActive = false;
+    };
+
+    /// 判定瞬态贴图在失焦延迟确认时应继续轮询、停止还是销毁（纯函数）
+    static PinTransientBlurDecision resolveTransientBlurAction(
+        const PinTransientBlurContext& context) noexcept;
+
     /// 判断候选矩形（附带外扩安全呼吸间距）是否与任意内容矩形发生重叠
     static bool doesRectOverlapAnyObstacle(const D2D1_RECT_F& candidate,
                                            const std::vector<D2D1_RECT_F>& obstacles,

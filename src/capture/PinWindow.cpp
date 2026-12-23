@@ -307,6 +307,7 @@ std::shared_ptr<PinWindow> PinWindow::create(const cv::Mat& image, int x, int y,
     auto pin = std::shared_ptr<PinWindow>(new PinWindow());
     pin->m_pinInstanceId = s_nextPinInstanceId.fetch_add(1, std::memory_order_relaxed);
     pin->m_lastInteractionTick = GetTickCount64();
+    pin->m_createdTick = pin->m_lastInteractionTick;
     pin->m_origWidth = image.cols;
     pin->m_origHeight = image.rows;
     pin->m_sourceImage = image.clone();  // 保存原图，供右键"复制到剪贴板"
@@ -426,6 +427,8 @@ void PinWindow::close() {
     } catch (const std::bad_weak_ptr&) {
         // 理论上不会发生 (实例总由 create() 用 shared_ptr 持有)
     }
+
+    cancelTransientBlurCheck();
 
     const int closedGroup = m_groupId;
     if (m_pinInstanceId != 0) {

@@ -1427,6 +1427,38 @@ static void hideClipboardWithFallback() {
     tools3000::ui::ClipboardWindow::instance().hide();
 }
 
+// 剪贴板图片“钉在桌面”：校验收敛到合法 blob 后发布瞬态贴图事件（由 Capture 插件异步解码创建 PinWindow）
+static nlohmann::json pinClipboardImageAsTransient(const nlohmann::json& params) {
+    try {
+        if (!params.is_object()) {
+            return {{"success", false}, {"error", "clipboard.pinImage params must be an object"}};
+        }
+        const std::uint64_t id = params.value("id", std::uint64_t{0});
+        if (id == 0) {
+            return {{"success", false}, {"error", "clipboard item id is required"}};
+        }
+        const auto blobPath = tools3000::clipboard::ClipboardManager::instance().resolveImageBlobPath(id);
+        std::error_code ec;
+        if (blobPath.empty() || !blobPath.is_absolute() ||
+            !std::filesystem::is_regular_file(blobPath, ec)) {
+            return {{"success", false}, {"error", "image file not found"}};
+        }
+        const bool autoOcr = params.value("autoOcr", false);
+        const bool autoTranslate = params.value("autoTranslate", false);
+        tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinImageFileEvent{
+            tools3000::core::WinUtils::wstringToUtf8(blobPath.wstring()),
+            autoOcr,
+            autoTranslate,
+            true
+        });
+        return {{"success", true}};
+    } catch (const std::exception& e) {
+        return {{"success", false}, {"error", e.what()}};
+    } catch (...) {
+        return {{"success", false}, {"error", "failed to pin clipboard image"}};
+    }
+}
+
 static void navigateSettingsWithFallback(const nlohmann::json& params) {
 #ifdef TOOLS3000_ENABLE_GPUI
     if (tools3000::core::gpui::GpuiHostAdapter::instance().mode() ==
@@ -3644,23 +3676,13 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         });
 
         mb.registerHostHandler("clipboard.pinImage", [](const nlohmann::json& params) -> nlohmann::json {
-            const uint64_t id = params.is_object() ? params.value("id", static_cast<uint64_t>(0)) : 0;
-            const bool autoOcr = params.is_object() ? params.value("autoOcr", false) : false;
-            const bool autoTranslate = params.is_object() ? params.value("autoTranslate", false) : false;
-            const auto blobPath = tools3000::clipboard::ClipboardManager::instance().resolveImageBlobPath(id);
-            std::error_code ec;
-            if (blobPath.empty() || !std::filesystem::exists(blobPath, ec)) {
-                return {{"success", false}, {"error", "image file not found"}};
+            const auto result = pinClipboardImageAsTransient(params);
+            if (result.value("success", false)) {
+                tools3000::core::MainThreadDispatcher::instance().post([]() {
+                    hideClipboardWithFallback();
+                });
             }
-            tools3000::core::MainThreadDispatcher::instance().post([]() {
-                hideClipboardWithFallback();
-            });
-            tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinImageFileEvent{
-                tools3000::core::WinUtils::wstringToUtf8(blobPath.wstring()),
-                autoOcr,
-                autoTranslate
-            });
-            return {{"success", true}};
+            return result;
         });
 
         mb.registerHostHandler("clipboard.showWindow", [](const nlohmann::json&) -> nlohmann::json {
@@ -5297,6 +5319,13 @@ static nlohmann::json handleGpuiHostRequest(
     if (method == "clipboard.getItem") return bridge.invokeHandler("clipboard.getItem", params);
     if (method == "clipboard.togglePin") return bridge.invokeHandler("clipboard.togglePin", params);
     if (method == "clipboard.deleteItem") return bridge.invokeHandler("clipboard.deleteItem", params);
+    if (method == "clipboard.pinImage") {
+        auto result = pinClipboardImageAsTransient(params);
+        if (result.value("success", false)) {
+            hideClipboardWithFallback();
+        }
+        return result;
+    }
     if (method == "search.getSettings") return bridge.invokeHandler("search.getSettings", params);
     if (method == "clipboard.updateSettings") return bridge.invokeHandler("clipboard.updateSettings", params);
 

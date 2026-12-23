@@ -18579,6 +18579,151 @@ TEST(PinWindowActionPreferenceTest, ParsesAndProtectsDoubleClickAndMiddleClickAc
         PinWindow::MiddleClickAction::Close);
 }
 
+TEST(PinTransientDismissTest, BlurDecisionOnlyClosesTransientOtherProcessAfterGraceWithoutInteraction) {
+    using Controller = tools3000::capture::PinInputController;
+    using Decision = Controller::PinTransientBlurDecision;
+
+    Controller::PinTransientBlurContext ctx;
+    ctx.transientDismiss = true;
+    ctx.gracePeriodElapsed = true;
+    // 瞬态 + 前景为其它进程（或 null 前景）+ 宽限期已过 + 无交互 -> 销毁
+    EXPECT_EQ(Controller::resolveTransientBlurAction(ctx), Decision::Close);
+
+    // 前景已回到本贴图窗口 -> 停止轮询，不销毁
+    ctx.foregroundIsSelf = true;
+    EXPECT_EQ(Controller::resolveTransientBlurAction(ctx), Decision::Keep);
+    ctx.foregroundIsSelf = false;
+
+    // 前景为本进程其它窗口（右键菜单/OCR 结果窗/保存对话框/缩放台等）-> 保持轮询，不销毁
+    ctx.foregroundSameProcess = true;
+    EXPECT_EQ(Controller::resolveTransientBlurAction(ctx), Decision::Poll);
+    ctx.foregroundSameProcess = false;
+
+    // 非瞬态（普通截图贴图 / F3 贴图）-> 不处理
+    ctx.transientDismiss = false;
+    EXPECT_EQ(Controller::resolveTransientBlurAction(ctx), Decision::Keep);
+    ctx.transientDismiss = true;
+
+    // 创建宽限期内 -> 保持轮询，避免启动期焦点切换误杀
+    ctx.gracePeriodElapsed = false;
+    EXPECT_EQ(Controller::resolveTransientBlurAction(ctx), Decision::Poll);
+    ctx.gracePeriodElapsed = true;
+
+    // 拖动/框选/文字编辑/右键菜单/缩放交互态 -> 保持轮询，不误杀
+    ctx.interactionActive = true;
+    EXPECT_EQ(Controller::resolveTransientBlurAction(ctx), Decision::Poll);
+    ctx.interactionActive = false;
+
+    // 瞬态 + 本窗前景即使宽限期未过也保持不销毁
+    ctx.gracePeriodElapsed = false;
+    ctx.foregroundIsSelf = true;
+    EXPECT_EQ(Controller::resolveTransientBlurAction(ctx), Decision::Keep);
+}
+
+TEST(PinTransientDismissTest, LiveWindowDoubleClickClosesTransientPinButKeepsNormalPin) {
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = std::filesystem::path(executablePath.data()).parent_path();
+    const auto pluginDllPath =
+        executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Capture.dll";
+    ASSERT_TRUE(std::filesystem::exists(pluginDllPath));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* capturePlugin = createPlugin();
+    ASSERT_NE(capturePlugin, nullptr);
+    ASSERT_TRUE(capturePlugin->initialize());
+
+    struct PluginCleanupGuard {
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        ~PluginCleanupGuard() {
+            while (HWND existing = FindWindowW(L"Tools3000_PinWindow", nullptr)) {
+                SendMessageW(existing, WM_KEYDOWN, VK_DELETE, 0);
+                if (IsWindow(existing)) DestroyWindow(existing);
+            }
+            if (plugin) plugin->shutdown();
+            if (mod) FreeLibrary(mod);
+        }
+    } cleanupGuard{hMod, capturePlugin};
+
+    while (HWND existing = FindWindowW(L"Tools3000_PinWindow", nullptr)) {
+        SendMessageW(existing, WM_KEYDOWN, VK_DELETE, 0);
+        if (IsWindow(existing)) DestroyWindow(existing);
+    }
+
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    auto invokeRpc = [&](int id, const char* method, const nlohmann::json& params) -> nlohmann::json {
+        nlohmann::json req = {{"id", id}, {"method", method}, {"params", params}};
+        const std::string raw = bridge.handleMessage(req.dump());
+        const auto parsed = nlohmann::json::parse(raw, nullptr, false);
+        return parsed.is_object() && parsed.contains("result") ? parsed["result"] : parsed;
+    };
+
+    cv::Mat sampleImg(60, 120, CV_8UC3, cv::Scalar(56, 72, 96));
+    const auto tempPng = std::filesystem::temp_directory_path() /
+                         (L"tools3000_pin_transient_" + std::to_wstring(GetCurrentProcessId()) + L".png");
+    std::vector<uchar> pngBuf;
+    ASSERT_TRUE(cv::imencode(".png", sampleImg, pngBuf));
+    {
+        std::ofstream ofs(tempPng, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char*>(pngBuf.data()), static_cast<std::streamsize>(pngBuf.size()));
+    }
+    struct TempFileGuard {
+        std::filesystem::path p;
+        ~TempFileGuard() {
+            std::error_code ec;
+            std::filesystem::remove(p, ec);
+        }
+    } tempGuard{tempPng};
+
+    const std::string pngUtf8 = tools3000::core::WinUtils::wstringToUtf8(tempPng.wstring());
+
+    // 1. 瞬态贴图：双击空白处直接销毁（即使已折叠）
+    ASSERT_TRUE(invokeRpc(5101, "capture.pinImageFile", {
+        {"path", pngUtf8},
+        {"transientDismiss", true}
+    }).value("success", false));
+    HWND transientHwnd = FindWindowW(L"Tools3000_PinWindow", nullptr);
+    ASSERT_NE(transientHwnd, nullptr);
+    EXPECT_TRUE(IsWindowVisible(transientHwnd));
+    SendMessageW(transientHwnd, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(10, 10));
+    EXPECT_FALSE(IsWindow(transientHwnd));
+    EXPECT_EQ(FindWindowW(L"Tools3000_PinWindow", nullptr), nullptr);
+
+    ASSERT_TRUE(invokeRpc(5102, "capture.pinImageFile", {
+        {"path", pngUtf8},
+        {"transientDismiss", true}
+    }).value("success", false));
+    HWND foldedTransientHwnd = FindWindowW(L"Tools3000_PinWindow", nullptr);
+    ASSERT_NE(foldedTransientHwnd, nullptr);
+    SendMessageW(foldedTransientHwnd, WM_KEYDOWN, 'M', 0);
+    SendMessageW(foldedTransientHwnd, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(10, 10));
+    EXPECT_FALSE(IsWindow(foldedTransientHwnd));
+
+    // 2. 普通贴图（未传 transientDismiss）：同样的双击（折叠态）只展开，绝不销毁
+    ASSERT_TRUE(invokeRpc(5103, "capture.pinImageFile", {
+        {"path", pngUtf8}
+    }).value("success", false));
+    HWND normalHwnd = FindWindowW(L"Tools3000_PinWindow", nullptr);
+    ASSERT_NE(normalHwnd, nullptr);
+    SendMessageW(normalHwnd, WM_KEYDOWN, 'M', 0);
+    SendMessageW(normalHwnd, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(10, 10));
+    EXPECT_TRUE(IsWindow(normalHwnd));
+    SendMessageW(normalHwnd, WM_KEYDOWN, VK_DELETE, 0);
+    EXPECT_FALSE(IsWindow(normalHwnd));
+}
+
 TEST(CaptureMarkupResizeAndCursorTest, TextCornerResizeTracksCursorOneToOneWithoutDeadZone) {
     using namespace tools3000::capture;
 
