@@ -109,6 +109,7 @@ New request methods (all called through `invoke_host`; unknown methods return
 | `plugins.getAll` | `{}` | `{ "plugins": [...] }`; only allowed ids and never dropped plugins. |
 | `plugins.setEnabled` | `{id,enabled}` | Pass-through host result. The dropped-plugin guard still rejects re-enabling removed modules with `success:false`. |
 | `dialog.updateConfig` | `{enabled?,quickSwitch?,autoSwitch?,perAppMemory?,ribbonEnabled?,inlineSearchEnabled?,directTypeInDialog?,directTypeInExplorer?,quickJumpHotkey?,inlineSearchHotkey?}` | Pass-through of the dialog enhancer handler; unknown keys follow its existing behavior. |
+| `spotlight.updateSettings` | `{enabled}` | Toggles the Spotlight module (boolean `enabled` only; its hotkey is rebound through `hotkey.rebind`). |
 | `appearance.update` | `{theme?,accent?,density?}` | Validates enum values, persists `/ui/appearance/*`, broadcasts `appearance.changed`, returns `{success:true,appearance:{theme,accent,density}}`. Invalid input returns `{success:false,error}` without writing. |
 | `app.about` | `{}` | The same object as `settings.get`'s `about`. |
 | `app.openConfigDir` | `{}` | `{success,error?}` opens the config directory in Explorer. |

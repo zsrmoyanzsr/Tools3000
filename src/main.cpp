@@ -5410,6 +5410,17 @@ static nlohmann::json handleGpuiHostRequest(
         return bridge.invokeHandler("plugins.setEnabled", params);
     }
 
+    if (method == "spotlight.updateSettings") {
+        if (!params.is_object() || params.size() != 1 || !params.contains("enabled") ||
+            !params["enabled"].is_boolean()) {
+            return {{"success", false}, {"error", "spotlight.updateSettings accepts only boolean enabled"}};
+        }
+        if (!bridge.hasHandler("spotlight.updateSettings")) {
+            return {{"success", false}, {"error", "spotlight.updateSettings is unavailable"}};
+        }
+        return bridge.invokeHandler("spotlight.updateSettings", params);
+    }
+
     if (method == "dialog.updateConfig") {
         if (!bridge.hasHandler("dialog.updateConfig")) {
             return {{"success", false}, {"error", "dialog.updateConfig is unavailable"}};
