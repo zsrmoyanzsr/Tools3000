@@ -94,6 +94,7 @@ pub(super) struct SettingsView {
     page_scroll: f32,
     scroll_drag: Option<f32>,
     choice_popup: Option<ChoicePopupState>,
+    narrow_layout: bool,
     show_generation: u64,
     page_generation: u64,
 }
@@ -140,6 +141,7 @@ impl SettingsView {
             page_scroll: 0.0,
             scroll_drag: None,
             choice_popup: None,
+            narrow_layout: false,
             show_generation: 0,
             page_generation: 0,
         }
@@ -1134,7 +1136,7 @@ impl SettingsView {
     }
 
     fn content_height(&self) -> f32 {
-        page_content_height(self.page, self.content_extra_rows())
+        page_content_height(self.page, self.content_extra_rows(), self.narrow_layout)
     }
 }
 
@@ -1142,6 +1144,7 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette();
         let disabled = self.before.is_none() || self.saving || self.loading;
+        self.narrow_layout = window.viewport_size().width.as_f32() < 800.0;
         let content_height = if self.loading || self.before.is_none() {
             240.0
         } else {
@@ -2029,13 +2032,31 @@ fn row_height() -> f32 {
     theme::density_row_height(theme::effective_density(), layout::SETTINGS_ROW_HEIGHT)
 }
 
-fn page_content_height(page: SettingsPage, extra_rows: usize) -> f32 {
+/// Stacked rows put their label/description above the controls so wide
+/// controls (five accent pills, the hotkey editor) never squeeze the copy at
+/// the minimum window width.
+fn stacked_row_height() -> f32 {
+    let density = theme::effective_density();
+    theme::density_space(density, 12.0) * 2.0
+        + typography::SETTINGS_BODY_LINE
+        + theme::density_space(density, 2.0)
+        + typography::SETTINGS_CAPTION_LINE
+        + theme::density_space(density, 10.0)
+        + 32.0
+}
+
+fn page_content_height(page: SettingsPage, extra_rows: usize, narrow: bool) -> f32 {
     let sections = page_sections(page);
     let rows: usize = sections.iter().map(|section| section.rows).sum::<usize>() + extra_rows;
     let section_chrome =
         sections.len() as f32 * (typography::SETTINGS_SECTION_LINE + layout::SPACE_SM + 2.0);
     let section_gaps = sections.len().saturating_sub(1) as f32 * layout::SPACE_LG;
-    rows as f32 * row_height() + section_chrome + section_gaps
+    let row_height = match page {
+        SettingsPage::Appearance => stacked_row_height(),
+        SettingsPage::Hotkeys if narrow => stacked_row_height(),
+        _ => row_height(),
+    };
+    rows as f32 * row_height + section_chrome + section_gaps
 }
 
 fn estimated_page_viewport_height(window_height: f32, status_banners: usize) -> f32 {
@@ -2316,6 +2337,47 @@ fn setting_row(
                 ),
         )
         .child(div().flex_shrink_0().child(control))
+}
+
+fn setting_row_stacked(
+    title: &str,
+    description: impl Into<SharedString>,
+    control: impl IntoElement,
+) -> gpui::Div {
+    let pal = theme::palette();
+    let density = theme::effective_density();
+    div()
+        .w_full()
+        .h(px(stacked_row_height()))
+        .px_4()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(theme::density_space(density, 10.0)))
+        .child(
+            div()
+                .w_full()
+                .flex_col()
+                .gap(px(theme::density_space(density, 2.0)))
+                .child(
+                    div()
+                        .text_size(px(typography::SETTINGS_BODY_SIZE))
+                        .line_height(px(typography::SETTINGS_BODY_LINE))
+                        .text_color(rgb(pal.text.to_rgb_u32()))
+                        .whitespace_nowrap()
+                        .child(title.to_owned()),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(px(typography::SETTINGS_CAPTION_SIZE))
+                        .line_height(px(typography::SETTINGS_CAPTION_LINE))
+                        .text_color(rgb(pal.muted.to_rgb_u32()))
+                        .whitespace_nowrap()
+                        .child(description.into()),
+                ),
+        )
+        .child(div().w_full().flex().items_center().child(control))
 }
 
 fn general_page(
@@ -3004,7 +3066,7 @@ fn search_page(
             vec![
                 setting_row(
                     "启用鼠标聚光灯",
-                    "高亮鼠标位置并显示点击波纹等演示效果",
+                    "高亮鼠标位置与点击波纹",
                     toggle(
                         cx,
                         view,
@@ -3017,7 +3079,7 @@ fn search_page(
                 ),
                 setting_row(
                     "Spotlight 热键",
-                    "用于触发或关闭鼠标聚光灯（留空即停用）",
+                    "用于开关鼠标聚光灯",
                     hotkey_input_named(view, cx, disabled, window, "Toggle Spotlight"),
                 ),
             ],
@@ -3340,13 +3402,13 @@ fn appearance_page(
         .children([settings_section(
             "外观",
             vec![
-                setting_row(
+                setting_row_stacked(
                     "主题",
                     "深色、浅色，或跟随 Windows 系统应用主题",
                     theme_pills,
                 ),
-                setting_row("强调色", "用于选中项、开关、按钮与强调文字", accent_pills),
-                setting_row(
+                setting_row_stacked("强调色", "用于选中项、开关、按钮与强调文字", accent_pills),
+                setting_row_stacked(
                     "界面密度",
                     "紧凑模式将行高、内边距与间距缩小约 18%",
                     density_pills,
@@ -3469,7 +3531,11 @@ fn hotkeys_page(
                 view.rebind_hotkey_name(name, String::new(), cx);
             },
         ));
-        rows.push(setting_row(spec.label, description, controls));
+        if view.narrow_layout {
+            rows.push(setting_row_stacked(spec.label, description, controls));
+        } else {
+            rows.push(setting_row(spec.label, description, controls));
+        }
     }
     div()
         .w_full()
@@ -4375,7 +4441,7 @@ fn hotkey_input(
         focus: view.hotkey_focus.clone(),
     };
     div()
-        .w(px(260.))
+        .w(px(if view.narrow_layout { 160. } else { 260. }))
         .max_w_full()
         .flex_shrink_0()
         .flex()
@@ -4529,7 +4595,11 @@ fn hotkey_row_input(
         has_error: view.hotkey_error.is_some(),
         focus: view.hotkey_focus.clone(),
     };
-    div().w(px(220.)).max_w_full().flex_shrink_0().child(input)
+    div()
+        .w(px(if view.narrow_layout { 160. } else { 220. }))
+        .max_w_full()
+        .flex_shrink_0()
+        .child(input)
 }
 
 fn field_for_page(page: SettingsPage) -> Option<InputField> {
@@ -5405,13 +5475,42 @@ mod tests {
     #[test]
     fn clipboard_page_scroll_reaches_the_last_control_at_default_height() {
         let viewport = estimated_page_viewport_height(layout::SETTINGS_DEFAULT_HEIGHT, 0);
-        let content = page_content_height(SettingsPage::Clipboard, 0);
+        let content = page_content_height(SettingsPage::Clipboard, 0, false);
         assert!(content > viewport);
         let max_scroll = clamped_page_scroll(f32::MAX, content, viewport);
         assert!(max_scroll > 0.0);
         assert_eq!(max_scroll + viewport, content);
         assert_eq!(clamped_page_scroll(-100.0, content, viewport), 0.0);
         assert_eq!(clamped_page_scroll(20.0, viewport, viewport), 0.0);
+    }
+
+    #[test]
+    fn appearance_rows_stack_wide_controls_and_fit_the_default_height() {
+        let row = stacked_row_height();
+        assert!(row > row_height());
+        assert!(row >= typography::SETTINGS_BODY_LINE + typography::SETTINGS_CAPTION_LINE + 32.0);
+        let section_chrome = typography::SETTINGS_SECTION_LINE + layout::SPACE_SM + 2.0;
+        let content = page_content_height(SettingsPage::Appearance, 0, false);
+        assert!((content - (3.0 * row + section_chrome)).abs() < 0.01);
+        let viewport = estimated_page_viewport_height(layout::SETTINGS_DEFAULT_HEIGHT, 0);
+        assert!(content <= viewport);
+    }
+
+    #[test]
+    fn narrow_hotkeys_use_stacked_rows_and_fit_the_minimum_width() {
+        let normal = page_content_height(SettingsPage::Hotkeys, 10, false);
+        let narrow = page_content_height(SettingsPage::Hotkeys, 10, true);
+        let delta = 10.0 * (stacked_row_height() - row_height());
+        assert!(delta > 0.0);
+        assert!((narrow - normal - delta).abs() < 0.01);
+        let min_card_inner = 720.0
+            - layout::SETTINGS_SIDEBAR_WIDTH
+            - CONTENT_PADDING * 2.0
+            - SCROLLBAR_GUTTER
+            - 32.0;
+        assert!(min_card_inner >= 400.0);
+        // Narrow hotkey editor: 160 input + 改键/恢复默认/清空禁用 + 3 gaps.
+        assert!(160.0 + 52.0 + 72.0 + 72.0 + 3.0 * 8.0 <= min_card_inner);
     }
 
     #[test]

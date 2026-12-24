@@ -475,6 +475,8 @@ struct ScrollbarDrag {
 #[derive(Debug, Clone, Copy)]
 struct ListRowGeometry {
     index: usize,
+    group_top: f32,
+    group_start: bool,
     top: f32,
     height: f32,
 }
@@ -482,6 +484,14 @@ struct ListRowGeometry {
 impl ListRowGeometry {
     fn bottom(self) -> f32 {
         self.top + self.height
+    }
+
+    fn visible_top(self) -> f32 {
+        if self.group_start {
+            self.group_top
+        } else {
+            self.top
+        }
     }
 }
 
@@ -977,7 +987,14 @@ impl ClipboardWindow {
         cx: &mut Context<Self>,
     ) {
         if action == ClipboardAction::Close {
-            hide_clipboard_window(&self.bridge, &mut cx.to_async());
+            // This runs inside the window's own key/click handler. Defer the
+            // hide until the effect cycle finishes so `hide_clipboard_window`
+            // does not re-enter the window update and lose the window handle.
+            let bridge = self.bridge.clone();
+            cx.spawn(async move |_, cx| {
+                hide_clipboard_window(&bridge, cx);
+            })
+            .detach();
             return;
         }
         let Some(item_id) = item_id.or_else(|| self.selected_id()) else {
@@ -1747,6 +1764,7 @@ impl ClipboardWindow {
             return;
         }
         if let Some(key) = clipboard_key(key) {
+            self.clear_transient_status();
             let action = self.list.handle_key(key, modifiers);
             self.ensure_selected_list_scroll(now_ms());
             self.refresh_preview(cx);
@@ -1764,6 +1782,7 @@ impl ClipboardWindow {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_transient_status();
         let delta = match event.delta {
             ScrollDelta::Pixels(delta) => delta.y.as_f32(),
             ScrollDelta::Lines(delta) => delta.y * row_height_for(effective_density()) * 3.0,
@@ -1776,6 +1795,7 @@ impl ClipboardWindow {
     }
 
     fn select_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.clear_transient_status();
         self.list.selected = Some(index);
         self.ensure_selected_list_scroll(now_ms());
         self.hovered = None;
@@ -1788,11 +1808,18 @@ impl ClipboardWindow {
             return;
         }
         if self.hovered != Some(index) || self.list.selected != Some(index) {
+            self.clear_transient_status();
             self.hovered = Some(index);
             self.list.selected = Some(index);
             self.ensure_selected_list_scroll(now_ms());
             self.refresh_preview(cx);
             cx.notify();
+        }
+    }
+
+    fn clear_transient_status(&mut self) {
+        if !self.status_error && !self.status.is_empty() {
+            self.status.clear();
         }
     }
 }
@@ -1829,8 +1856,8 @@ impl ClipboardWindow {
         let max_scroll = (content_height - viewport).max(0.0);
         if let Some(selected) = self.list.selected {
             if let Some(row) = rows.iter().find(|row| row.index == selected) {
-                if row.top < self.list_scroll_pixels {
-                    self.list_scroll_pixels = row.top;
+                if row.visible_top() < self.list_scroll_pixels {
+                    self.list_scroll_pixels = row.visible_top();
                 } else if row.bottom() > self.list_scroll_pixels + viewport {
                     self.list_scroll_pixels = row.bottom() - viewport;
                 }
@@ -1962,7 +1989,7 @@ impl Render for ClipboardWindow {
                             .absolute()
                             .left_0()
                             .right_0()
-                            .top(px(row.top - self.list_scroll_pixels))
+                            .top(px(row.group_top - self.list_scroll_pixels))
                             .h(px(group_height_for(density)))
                             .flex()
                             .items_center()
@@ -2112,6 +2139,7 @@ impl Render for ClipboardWindow {
                     .id("clipboard-menu-backdrop")
                     .absolute()
                     .inset_0()
+                    .occlude()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.context_menu = None;
                         cx.notify();
@@ -2125,6 +2153,7 @@ impl Render for ClipboardWindow {
                     .id("clipboard-source-menu-backdrop")
                     .absolute()
                     .inset_0()
+                    .occlude()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.source_menu = None;
                         cx.notify();
@@ -2138,6 +2167,7 @@ impl Render for ClipboardWindow {
                     .id("clipboard-footer-menu-backdrop")
                     .absolute()
                     .inset_0()
+                    .occlude()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.footer_menu = None;
                         cx.notify();
@@ -2154,6 +2184,7 @@ impl ClipboardWindow {
         let pal = crate::theme::palette();
         let close_focus = self.close_focus.clone();
         div()
+            .w_full()
             .h(px(header_height_for(effective_density())))
             .flex_shrink_0()
             .flex()
@@ -2267,6 +2298,7 @@ impl ClipboardWindow {
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     window.focus(&this.list_focus, cx);
+                    this.clear_transient_status();
                     this.list.selected = Some(index);
                     this.hovered = None;
                     this.context_menu = Some(ContextMenuState {
@@ -2497,6 +2529,7 @@ impl ClipboardWindow {
                 .into_any_element()
         };
         div()
+            .w_full()
             .h(px(footer_height_for(effective_density())))
             .flex_shrink_0()
             .flex()
@@ -2591,6 +2624,7 @@ impl ClipboardWindow {
         let focused = self.focus_handle.is_focused(window);
         let density = effective_density();
         div()
+            .w_full()
             .h(px(search_block_height_for(density)))
             .flex_shrink_0()
             .px(px(density_space(density, layout::SPACE_MD)))
@@ -2646,6 +2680,7 @@ impl ClipboardWindow {
             .unwrap_or_else(|| "全部来源".to_owned());
         let source_active = self.list.source_app_filter.is_some();
         div()
+            .w_full()
             .h(px(filter_block_height_for(effective_density())))
             .flex_shrink_0()
             .px(px(sp(layout::SPACE_MD)))
@@ -2808,6 +2843,7 @@ impl ClipboardWindow {
             menu_height,
         );
         div()
+            .occlude()
             .absolute()
             .left(px(x))
             .top(px(y))
@@ -2884,6 +2920,7 @@ impl ClipboardWindow {
             .chain(apps.into_iter().map(Some))
             .collect();
         div()
+            .occlude()
             .absolute()
             .left(px(x))
             .top(px(y))
@@ -2992,6 +3029,7 @@ impl ClipboardWindow {
             - density_space(density, 4.0))
         .max(CONTEXT_MENU_MARGIN);
         div()
+            .occlude()
             .absolute()
             .left(px(x))
             .top(px(y))
@@ -3058,6 +3096,13 @@ struct ClipboardPreview {
     ocr_copied: bool,
     show_generation: u64,
     visible: bool,
+    preview_scroll: gpui::ScrollHandle,
+    ocr_scroll: gpui::ScrollHandle,
+    preview_scroll_drag: Option<ScrollbarDrag>,
+    ocr_scroll_drag: Option<ScrollbarDrag>,
+    preview_scrollbar_hovered: bool,
+    ocr_scrollbar_hovered: bool,
+    scroll_probe: bool,
 }
 
 impl ClipboardPreview {
@@ -3113,6 +3158,90 @@ impl ClipboardPreview {
                 rgb(pal.accent_text.to_rgb_u32()),
             ))
             .child("钉在桌面")
+            .into_any_element()
+    }
+
+    fn render_scrollbar_overlay(
+        &self,
+        handle: gpui::ScrollHandle,
+        scrollbar_id: &'static str,
+        hit_id: &'static str,
+        geometry: ui_kit::ScrollbarGeometry,
+        viewport_height: f32,
+        active: bool,
+        ocr: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let grab_offset = geometry.thumb_top;
+        let handle_down = handle.clone();
+        let handle_move = handle;
+        div()
+            .id(hit_id)
+            .absolute()
+            .right(px(0.0))
+            .top(px(0.0))
+            .w(px(ui_kit::SCROLLBAR_HIT_WIDTH))
+            .h(px(viewport_height))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let target = if ocr {
+                    &mut this.ocr_scrollbar_hovered
+                } else {
+                    &mut this.preview_scrollbar_hovered
+                };
+                if *target != *hovered {
+                    *target = *hovered;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    let bounds = handle_down.bounds();
+                    let pointer_y = event.position.y.as_f32() - bounds.top().as_f32();
+                    let drag = ScrollbarDrag {
+                        grab_offset: (pointer_y - grab_offset).clamp(0.0, geometry.thumb_height),
+                    };
+                    if ocr {
+                        this.ocr_scroll_drag = Some(drag);
+                    } else {
+                        this.preview_scroll_drag = Some(drag);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let drag = if ocr {
+                    this.ocr_scroll_drag
+                } else {
+                    this.preview_scroll_drag
+                };
+                if let Some(drag) = drag {
+                    let bounds = handle_move.bounds();
+                    let pointer_y = event.position.y.as_f32() - bounds.top().as_f32();
+                    set_scroll_handle_from_pointer(&handle_move, pointer_y, drag.grab_offset);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    let drag = if ocr {
+                        this.ocr_scroll_drag.take()
+                    } else {
+                        this.preview_scroll_drag.take()
+                    };
+                    if drag.is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(ui_kit::render_scrollbar(
+                scrollbar_id,
+                geometry,
+                viewport_height,
+                active,
+            ))
             .into_any_element()
     }
 
@@ -3249,22 +3378,47 @@ impl ClipboardPreview {
                                     ),
                             ),
                     )
-                    .child(
-                        div()
-                            .id("clipboard-preview-ocr-scroll")
+                    .child({
+                        let handle = self.ocr_scroll.clone();
+                        let ocr_height = panel_sp(64.0);
+                        let (scrollbar, viewport_height) =
+                            scroll_handle_geometry(&handle, ocr_height);
+                        let mut panel = div()
+                            .relative()
                             .w_full()
-                            .h(px(panel_sp(96.0)))
-                            .overflow_y_scroll()
-                            .p(px(panel_sp(6.0)))
+                            .h(px(ocr_height))
                             .rounded(px(7.0))
                             .border_1()
                             .border_color(rgb(pal.hairline.to_rgb_u32()))
                             .bg(rgb(pal.card.to_rgb_u32()))
-                            .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
-                            .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
-                            .text_color(rgb(pal.text.to_rgb_u32()))
-                            .child(text_for_view),
-                    )
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .id("clipboard-preview-ocr-scroll")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&handle)
+                                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                                    .p(px(panel_sp(6.0)))
+                                    .text_size(px(typography::CLIPBOARD_PREVIEW_CAPTION_SIZE))
+                                    .line_height(px(typography::CLIPBOARD_PREVIEW_CAPTION_LINE))
+                                    .text_color(rgb(pal.text.to_rgb_u32()))
+                                    .child(text_for_view),
+                            );
+                        if let Some(geometry) = scrollbar {
+                            panel = panel.child(self.render_scrollbar_overlay(
+                                handle,
+                                "clipboard-preview-ocr-scrollbar",
+                                "clipboard-preview-ocr-scrollbar-hit",
+                                geometry,
+                                viewport_height,
+                                self.ocr_scrollbar_hovered || self.ocr_scroll_drag.is_some(),
+                                true,
+                                cx,
+                            ));
+                        }
+                        panel.into_any_element()
+                    })
                     .into_any_element()
             }
         }
@@ -3272,10 +3426,16 @@ impl ClipboardPreview {
 }
 
 impl Render for ClipboardPreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = crate::theme::palette();
         let density = effective_density();
         let preview_sp = |value: f32| density_space(density, value);
+        if self.scroll_probe {
+            self.scroll_probe = false;
+            let entity = cx.entity();
+            let entity_id = entity.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(entity_id));
+        }
         let title = row_title(&self.item);
         let meta = row_meta(&self.item, now_ms());
         let body = preview_body(&self.item, self.text.as_deref());
@@ -3433,22 +3593,44 @@ impl Render for ClipboardPreview {
                     )
                     .into_any_element()
             } else {
-                div()
+                let handle = self.preview_scroll.clone();
+                let (scrollbar, viewport_height) = scroll_handle_geometry(&handle, 0.0);
+                let mut panel = div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .id("clipboard-preview-scroll")
-                    .overflow_y_scroll()
-                    .p(px(preview_sp(layout::SPACE_MD)))
                     .rounded(px(layout::RADIUS_MEDIUM))
                     .border_1()
                     .border_color(rgb(pal.hairline.to_rgb_u32()))
                     .bg(rgb(pal.card.to_rgb_u32()))
-                    .text_size(px(typography::CLIPBOARD_PREVIEW_BODY_SIZE))
-                    .line_height(px(typography::CLIPBOARD_PREVIEW_BODY_LINE))
-                    .text_color(rgb(pal.text.to_rgb_u32()))
-                    .child(body)
-                    .into_any_element()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("clipboard-preview-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&handle)
+                            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                            .p(px(preview_sp(layout::SPACE_MD)))
+                            .text_size(px(typography::CLIPBOARD_PREVIEW_BODY_SIZE))
+                            .line_height(px(typography::CLIPBOARD_PREVIEW_BODY_LINE))
+                            .text_color(rgb(pal.text.to_rgb_u32()))
+                            .child(body),
+                    );
+                if let Some(geometry) = scrollbar {
+                    panel = panel.child(self.render_scrollbar_overlay(
+                        handle,
+                        "clipboard-preview-scrollbar",
+                        "clipboard-preview-scrollbar-hit",
+                        geometry,
+                        viewport_height,
+                        self.preview_scrollbar_hovered || self.preview_scroll_drag.is_some(),
+                        false,
+                        cx,
+                    ));
+                }
+                panel.into_any_element()
             });
         ui_kit::animate_show_slide_x(self.show_generation, root)
     }
@@ -4230,11 +4412,26 @@ fn update_preview_window_now(
     if let Some(handle) = preview_handle() {
         if handle
             .update(cx, |preview, window, cx| {
+                let content_changed = preview.item.id != item.id || preview.text != text;
+                let ocr_changed = preview.ocr != ocr;
+                if content_changed {
+                    preview.preview_scroll.set_offset(point(px(0.0), px(0.0)));
+                    preview.preview_scroll_drag = None;
+                    preview.preview_scrollbar_hovered = false;
+                }
+                if ocr_changed {
+                    preview.ocr_scroll.set_offset(point(px(0.0), px(0.0)));
+                    preview.ocr_scroll_drag = None;
+                    preview.ocr_scrollbar_hovered = false;
+                }
                 preview.item = item.clone();
                 preview.text = text.clone();
-                if preview.ocr != ocr {
+                if ocr_changed {
                     preview.ocr = ocr.clone();
                     preview.ocr_copied = false;
+                }
+                if content_changed || ocr_changed {
+                    preview.scroll_probe = true;
                 }
                 if !preview.visible {
                     preview.show_generation = preview.show_generation.wrapping_add(1);
@@ -4278,6 +4475,13 @@ fn update_preview_window_now(
                     ocr_copied: false,
                     show_generation: 0,
                     visible: false,
+                    preview_scroll: gpui::ScrollHandle::new(),
+                    ocr_scroll: gpui::ScrollHandle::new(),
+                    preview_scroll_drag: None,
+                    ocr_scroll_drag: None,
+                    preview_scrollbar_hovered: false,
+                    ocr_scrollbar_hovered: false,
+                    scroll_probe: true,
                 })
             },
         );
@@ -4348,6 +4552,7 @@ fn clear_window_handle() {
     WINDOW.with(|slot| *slot.borrow_mut() = None);
     CREATING_WINDOW.set(false);
 }
+
 fn preview_handle() -> Option<WindowHandle<ClipboardPreview>> {
     PREVIEW.with(|slot| *slot.borrow())
 }
@@ -4529,17 +4734,22 @@ fn list_geometry_for(
 ) -> (Vec<ListRowGeometry>, f32) {
     let mut rows = Vec::with_capacity(items.len());
     let mut top = 0.0;
+    let mut group_top = 0.0;
     let mut previous_group = None;
     let group_height = group_height_for(density);
     let row_height = row_height_for(density);
     for (index, item) in items.iter().enumerate() {
         let group = date_group(item, now);
-        if previous_group != Some(group) {
+        let group_start = previous_group != Some(group);
+        if group_start {
+            group_top = top;
             top += group_height;
             previous_group = Some(group);
         }
         rows.push(ListRowGeometry {
             index,
+            group_top,
+            group_start,
             top,
             height: row_height,
         });
@@ -4577,8 +4787,56 @@ fn visible_row_range(rows: &[ListRowGeometry], scroll: f32, viewport: f32) -> Ra
         return 0..0;
     }
     let start = rows.partition_point(|row| row.bottom() <= scroll + 0.5);
-    let end = rows.partition_point(|row| row.top < scroll + viewport.max(1.0));
+    let end = rows.partition_point(|row| row.visible_top() < scroll + viewport.max(1.0));
     start.min(rows.len())..end.max(start.min(rows.len()) + usize::from(start < rows.len()))
+}
+
+fn scroll_handle_geometry(
+    handle: &gpui::ScrollHandle,
+    fallback_height: f32,
+) -> (Option<ui_kit::ScrollbarGeometry>, f32) {
+    let measured = handle.bounds().size.height.as_f32();
+    let viewport_height = if measured > 1.0 {
+        measured
+    } else {
+        fallback_height
+    };
+    let max_scroll = handle.max_offset().y.as_f32().max(0.0);
+    let scroll_top = (-handle.offset().y.as_f32()).clamp(0.0, max_scroll);
+    (
+        ui_kit::vertical_scrollbar(
+            viewport_height,
+            viewport_height,
+            viewport_height + max_scroll,
+            scroll_top,
+        ),
+        viewport_height,
+    )
+}
+
+fn set_scroll_handle_from_pointer(handle: &gpui::ScrollHandle, pointer_y: f32, grab_offset: f32) {
+    let viewport_height = handle.bounds().size.height.as_f32();
+    let max_scroll = handle.max_offset().y.as_f32().max(0.0);
+    if viewport_height <= 1.0 || max_scroll <= 0.0 {
+        return;
+    }
+    let scroll_top = (-handle.offset().y.as_f32()).clamp(0.0, max_scroll);
+    let Some(geometry) = ui_kit::vertical_scrollbar(
+        viewport_height,
+        viewport_height,
+        viewport_height + max_scroll,
+        scroll_top,
+    ) else {
+        return;
+    };
+    let offset = ui_kit::scrollbar_drag_offset(
+        pointer_y,
+        grab_offset,
+        viewport_height,
+        geometry.thumb_height,
+        max_scroll,
+    );
+    handle.set_offset(point(px(0.0), px(-offset)));
 }
 
 #[cfg(test)]
@@ -5704,7 +5962,20 @@ mod tests {
             height,
             2.0 * layout::CLIPBOARD_GROUP_HEIGHT + 3.0 * layout::CLIPBOARD_ROW_HEIGHT
         );
+        assert!(rows[0].group_start);
+        assert_eq!(rows[0].group_top, 0.0);
         assert_eq!(rows[0].top, layout::CLIPBOARD_GROUP_HEIGHT);
+        assert!(!rows[1].group_start);
+        assert_eq!(rows[1].group_top, 0.0);
+        assert!(rows[2].group_start);
+        assert_eq!(
+            rows[2].group_top,
+            2.0 * layout::CLIPBOARD_ROW_HEIGHT + layout::CLIPBOARD_GROUP_HEIGHT
+        );
+        assert_eq!(
+            rows[2].top - rows[2].group_top,
+            layout::CLIPBOARD_GROUP_HEIGHT
+        );
         assert_eq!(
             rows[2].top,
             2.0 * layout::CLIPBOARD_GROUP_HEIGHT + 2.0 * layout::CLIPBOARD_ROW_HEIGHT
@@ -5715,6 +5986,9 @@ mod tests {
         );
         let range = visible_row_range(&rows, 100.0, 100.0);
         assert_eq!(range, 1..3);
+        // A group header at the bottom edge keeps its first row in the render
+        // range even before the row body itself enters the viewport.
+        assert_eq!(visible_row_range(&rows, 100.0, 70.0), 1..3);
         let geometry = ui_kit::vertical_scrollbar(200.0, 100.0, height, 50.0).unwrap();
         assert_eq!(geometry.max_scroll, height - 100.0);
         assert!(geometry.thumb_top > 0.0);
