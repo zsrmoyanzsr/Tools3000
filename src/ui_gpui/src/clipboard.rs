@@ -2439,7 +2439,7 @@ impl ClipboardWindow {
             .p(px(sp(layout::SPACE_LG)))
             .child(
                 div()
-                    .w(px(280.0))
+                    .w(px(320.0))
                     .max_w_full()
                     .p(px(sp(layout::SPACE_XL)))
                     .rounded(px(layout::RADIUS_MEDIUM))
