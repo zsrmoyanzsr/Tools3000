@@ -202,6 +202,10 @@ impl SettingsView {
         self.show_generation = self.show_generation.wrapping_add(1);
     }
 
+    pub(super) fn saved_geometry(&self) -> Option<crate::settings_model::WindowGeometry> {
+        self.before.as_ref().and_then(|state| state.window_geometry)
+    }
+
     pub(super) fn set_hwnd(&mut self, hwnd: Option<isize>) {
         self.hwnd = hwnd;
     }

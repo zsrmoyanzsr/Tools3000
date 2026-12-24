@@ -4195,7 +4195,7 @@ fn ensure_clipboard_window(bridge: Bridge, cx: &mut AsyncApp) {
     }
     let monitor = MonitorSnapshot::current();
     let rect = monitor.window_rect(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT);
-    let bounds = physical_bounds(rect, monitor.scale);
+    let bounds = logical_bounds(rect, monitor.scale);
     let close_bridge = bridge.clone();
     cx.spawn(async move |cx| {
         let opening = cx.open_window(
@@ -4453,7 +4453,7 @@ fn update_preview_window_now(
         });
         return;
     }
-    let bounds = physical_bounds(placement.rect, scale);
+    let bounds = dip_bounds(placement.rect);
     cx.spawn(async move |cx| {
         let opening = cx.open_window(
             WindowOptions {
@@ -4561,14 +4561,88 @@ fn clear_preview_handle() {
     CREATING_PREVIEW.set(false);
 }
 
-fn physical_bounds(rect: Rect, scale: f64) -> Bounds<Pixels> {
+/// GPUI `WindowBounds` are logical (DIP) coordinates relative to the virtual
+/// desktop and get scaled by the target display's factor when placed. Raw Win32
+/// rects from [`MonitorSnapshot::window_rect`] are physical pixels, so divide
+/// by the monitor scale before handing them to `open_window`; otherwise GPUI
+/// scales a second time on non-100% displays and the window opens oversized
+/// (and its initial placement no longer matches `position_main_window`).
+fn logical_bounds(rect: Rect, scale: f64) -> Bounds<Pixels> {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
     Bounds::new(
-        point(px((rect.x * scale) as f32), px((rect.y * scale) as f32)),
+        point(px((rect.x / scale) as f32), px((rect.y / scale) as f32)),
         size(
-            px((rect.width * scale) as f32),
-            px((rect.height * scale) as f32),
+            px((rect.width / scale) as f32),
+            px((rect.height / scale) as f32),
         ),
     )
+}
+
+/// Preview placement rects are already computed in DIPs by `preview_placement`,
+/// which matches GPUI's logical window bounds directly.
+fn dip_bounds(rect: Rect) -> Bounds<Pixels> {
+    Bounds::new(
+        point(px(rect.x as f32), px(rect.y as f32)),
+        size(px(rect.width as f32), px(rect.height as f32)),
+    )
+}
+
+/// Positions a topmost GPUI popup so that its **client** area lands on the
+/// requested physical-pixel rect. Raw `SetWindowPos` takes outer-window
+/// coordinates, while GPUI's layout contracts (440x560 clipboard, 292x328/180
+/// preview) are client/DIP sizes. Without compensating for the invisible
+/// resize frame, every call to `SetWindowPos` shrinks the content by the frame
+/// thickness (16x8 px at 96 DPI), which is visible after the clipboard is
+/// hidden and shown again.
+#[cfg(windows)]
+fn set_client_rect_topmost(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    client_x: i32,
+    client_y: i32,
+    client_w: i32,
+    client_h: i32,
+    flags: u32,
+) {
+    use windows_sys::Win32::{
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::ClientToScreen,
+        UI::WindowsAndMessaging::{GetClientRect, GetWindowRect, SetWindowPos, HWND_TOPMOST},
+    };
+    let mut window_rect = RECT::default();
+    let mut client_rect = RECT::default();
+    let mut origin = POINT { x: 0, y: 0 };
+    let (mut outer_x, mut outer_y, mut outer_w, mut outer_h) =
+        (client_x, client_y, client_w, client_h);
+    let have_metrics = unsafe { GetWindowRect(hwnd, &mut window_rect) } != 0
+        && unsafe { GetClientRect(hwnd, &mut client_rect) } != 0
+        && unsafe { ClientToScreen(hwnd, &mut origin) } != 0;
+    if have_metrics {
+        let frame_w =
+            (window_rect.right - window_rect.left) - (client_rect.right - client_rect.left);
+        let frame_h =
+            (window_rect.bottom - window_rect.top) - (client_rect.bottom - client_rect.top);
+        let frame_left = origin.x - window_rect.left;
+        let frame_top = origin.y - window_rect.top;
+        outer_x = client_x - frame_left;
+        outer_y = client_y - frame_top;
+        outer_w = client_w + frame_w;
+        outer_h = client_h + frame_h;
+    }
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            outer_x,
+            outer_y,
+            outer_w,
+            outer_h,
+            flags,
+        );
+    }
 }
 
 #[cfg(windows)]
@@ -4580,22 +4654,19 @@ fn position_main_window(
     cx: &mut App,
 ) {
     use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE;
     let Some(hwnd) = window_shell::window_hwnd(window) else {
         return;
     };
     let rect = monitor.window_rect(width, height);
-    unsafe {
-        SetWindowPos(
-            hwnd as HWND,
-            HWND_TOPMOST,
-            rect.x.round() as i32,
-            rect.y.round() as i32,
-            rect.width.round() as i32,
-            rect.height.round() as i32,
-            SWP_NOACTIVATE,
-        );
-    }
+    set_client_rect_topmost(
+        hwnd as HWND,
+        rect.x.round() as i32,
+        rect.y.round() as i32,
+        rect.width.round() as i32,
+        rect.height.round() as i32,
+        SWP_NOACTIVATE,
+    );
     // Resizing through raw Win32 inside a window update prevents GPUI's
     // resize callback from re-entering App; refresh the viewport ourselves.
     window.bounds_changed(cx);
@@ -4636,8 +4707,8 @@ fn configure_main_window(_window: &Window) {}
 fn position_preview_window(window: &mut Window, rect: Rect, scale: f64, cx: &mut App) {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
-        SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     };
     let Some(hwnd) = window_shell::window_hwnd(window) else {
         return;
@@ -4649,16 +4720,15 @@ fn position_preview_window(window: &mut Window, rect: Rect, scale: f64, cx: &mut
             GWL_EXSTYLE,
             style | WS_EX_NOACTIVATE as isize | WS_EX_TOOLWINDOW as isize | WS_EX_TOPMOST as isize,
         );
-        SetWindowPos(
-            hwnd as HWND,
-            HWND_TOPMOST,
-            (rect.x * scale).round() as i32,
-            (rect.y * scale).round() as i32,
-            (rect.width * scale).round() as i32,
-            (rect.height * scale).round() as i32,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
     }
+    set_client_rect_topmost(
+        hwnd as HWND,
+        (rect.x * scale).round() as i32,
+        (rect.y * scale).round() as i32,
+        (rect.width * scale).round() as i32,
+        (rect.height * scale).round() as i32,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+    );
     // The preview is created hidden and positioned with raw Win32 from inside
     // a window update; sync GPUI's viewport so the layout matches the resized
     // client area instead of the creation-time default.
@@ -6385,5 +6455,29 @@ mod tests {
         let no_response = history_transfer_outcome(HistoryTransfer::Export, None);
         assert_eq!(no_response.message, "导出失败：宿主无响应");
         assert!(no_response.is_error);
+    }
+
+    #[test]
+    fn window_creation_bounds_are_logical_not_double_scaled() {
+        let monitor = MonitorSnapshot {
+            work_area: Rect::new(1920.0, 0.0, 2560.0, 1370.0),
+            scale: 1.25,
+        };
+        let physical = monitor.window_rect(440.0, 560.0);
+        assert!((physical.width - 550.0).abs() < 1e-9);
+        assert!((physical.height - 700.0).abs() < 1e-9);
+        let logical = logical_bounds(physical, monitor.scale);
+        // GPUI multiplies logical bounds by the display scale factor again, so
+        // the round-trip must land back on the physical 550x700 client rect.
+        assert!((logical.origin.x.as_f32() * 1.25 - physical.x as f32).abs() < 0.01);
+        assert!((logical.origin.y.as_f32() * 1.25 - physical.y as f32).abs() < 0.01);
+        assert!((logical.size.width.as_f32() * 1.25 - 550.0).abs() < 0.01);
+        assert!((logical.size.height.as_f32() * 1.25 - 700.0).abs() < 0.01);
+        // Preview placements are already DIPs and must be handed over as-is.
+        let preview = dip_bounds(Rect::new(292.0, 180.0, 292.0, 328.0));
+        assert_eq!(preview.origin.x.as_f32(), 292.0);
+        assert_eq!(preview.origin.y.as_f32(), 180.0);
+        assert_eq!(preview.size.width.as_f32(), 292.0);
+        assert_eq!(preview.size.height.as_f32(), 328.0);
     }
 }

@@ -1,6 +1,6 @@
 # 当前状态
 
-核对时间：2026-12-23（Asia/Shanghai）。生产已从旧 Win32 部署切换到 **GPUI v2**（PR #59–#65），当前以 `--silent` 运行。
+核对时间：2026-12-25（Asia/Shanghai）。生产已从旧 Win32 部署切换到 **GPUI v2**（PR #59–#65），并已部署 2026-12-25 最终门禁构建，当前以 `--silent` 运行。最新部署与验收证据见 [30-gpui-final-acceptance.md](30-gpui-final-acceptance.md)。
 
 > 本文记录生产部署与代码状态。生产实例当前仍是 `--silent`，没有逐项打开窗口做交互验收；所有动态未验证项见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)。旧版 2026-12-21/22 的 Win32 生产快照已不再代表当前部署。
 
@@ -10,20 +10,20 @@
 | --- | --- |
 | 可执行文件 | `D:\project\grok\tools3000\deploy_dist\Tools3000.exe` |
 | 参数 | `--silent` |
-| PID | **26952** |
-| 启动时间 | 2026-12-23 21:51:07（UTC+8） |
+| PID | **6824** |
+| 启动时间 | 2026-12-25 03:05:09（UTC+8） |
 | 启动方式 | 计划任务 `\Tools3000\Autorun for Admin` |
 | GPUI 模式 | 日志 `GPUI host runtime starting: mode=auto, generation=1` |
 | GPUI 就绪 | 日志 `GPUI ready: capabilities=0x7` |
 | 已注册热键 | `Toggle Search = Alt+Space`、`Toggle Clipboard = Win+V` |
-| `Tools3000.exe` | SHA-256 前缀 `EAD83B75A924`，与最终构建一致 |
-| `Tools3000Core.dll` | SHA-256 前缀 `01F1EC520D63`，与最终构建一致 |
+| `Tools3000.exe` | SHA-256 `051A215E850152E30F01FACAF12F7D15FCDDE9D9936FFEED8521E86497CA2E37`，与最终构建一致 |
+| `Tools3000Core.dll` | SHA-256 `00462B427E71F92E2C860D73BFCB7F65500E21784ED69D41A18FE29D83698D99`，与最终构建一致 |
 | 部署包 | `deploy_dist` 共 **52 个文件** |
 | 插件 | 仅 `capture` / `search` / `dialogenhancer` 3 个插件；无 Keycast / WindowKit 残留 |
-| 真实配置 SHA-256 | `9360DA4C87E662DD85C2092BEE354894A278ADF1AFEBF11631A9BD1318A079A6`（部署期间保持不变） |
-| 旧部署备份 | `D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\v2-20261223-215037\deploy_dist`（52 个文件） |
+| 真实配置 SHA-256 | `CA237B9044D7FDF8248E05DF7F35A2E95AB472EB95C93BA8D16F6411F6AB105E`（部署期间保持不变） |
+| 旧部署备份 | `D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\v2-final-20261225-030506\deploy_dist`（52 个文件） |
 
-旧 PID 26544 已通过 `WM_CLOSE` 优雅停止，日志为 `GPUI stop completed in 16ms`。本次不触碰 PID 26952；重新部署前先确认授权与回退备份。
+旧 PID 18444 已通过 `WM_CLOSE` 优雅停止，日志为 `GPUI stop completed in 0ms` / `GPUI runtime stopped`。重新部署前先确认授权与回退备份。
 
 ## `--silent`
 
