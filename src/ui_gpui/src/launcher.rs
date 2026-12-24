@@ -2848,7 +2848,7 @@ impl Render for Launcher {
                 .empty_hint()
                 .unwrap_or(LauncherEmptyHint::RecentApps);
             let message = match hint {
-                LauncherEmptyHint::RecentApps => "最近打开",
+                LauncherEmptyHint::RecentApps => "暂无最近打开，输入以搜索",
                 LauncherEmptyHint::TypeFileOrPath => {
                     "输入文件或路径，按 Enter 在 Everything 中搜索"
                 }
@@ -3201,6 +3201,7 @@ impl Render for Launcher {
                     .id("launcher-menu-backdrop")
                     .absolute()
                     .inset_0()
+                    .occlude()
                     .on_click(cx.listener(|view, _, window, cx| {
                         view.close_context_menu(window, cx);
                         window.focus(&view.focus_handle, cx);
@@ -3231,6 +3232,7 @@ impl Launcher {
         let pinned = menu.row.pinned;
         div()
             .id("launcher-context-menu")
+            .occlude()
             .absolute()
             .left(px(x))
             .top(px(y))
