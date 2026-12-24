@@ -94,6 +94,18 @@ fn launcher_height(result_rows: usize) -> f32 {
     launcher_height_for(effective_density(), result_rows)
 }
 
+fn launcher_height_with_context_menu(normal_height: f32, item_count: usize, pointer_y: f32) -> f32 {
+    let menu_height = context_menu_height(item_count);
+    let below_y = (pointer_y - geometry::SPACE_SM).max(CONTEXT_MENU_MARGIN);
+    let fits_below = below_y + menu_height + CONTEXT_MENU_MARGIN <= normal_height;
+    let fits_above = pointer_y - geometry::SPACE_SM - menu_height >= CONTEXT_MENU_MARGIN;
+    if fits_below || fits_above {
+        normal_height
+    } else {
+        normal_height.max(below_y + menu_height + CONTEXT_MENU_MARGIN)
+    }
+}
+
 fn query_height() -> f32 {
     query_height_for(effective_density())
 }
@@ -298,9 +310,18 @@ fn launcher_context_menu_position(
     let height = context_menu_height(item_count);
     let max_x = (window_width - CONTEXT_MENU_WIDTH - CONTEXT_MENU_MARGIN).max(CONTEXT_MENU_MARGIN);
     let max_y = (window_height - height - CONTEXT_MENU_MARGIN).max(CONTEXT_MENU_MARGIN);
+    let below_y = (pointer.1 - geometry::SPACE_SM).max(CONTEXT_MENU_MARGIN);
+    let above_y = pointer.1 - geometry::SPACE_SM - height;
+    let y = if below_y <= max_y {
+        below_y
+    } else if above_y >= CONTEXT_MENU_MARGIN {
+        above_y
+    } else {
+        max_y
+    };
     (
         (pointer.0 - geometry::SPACE_SM).clamp(CONTEXT_MENU_MARGIN, max_x),
-        (pointer.1 - geometry::SPACE_SM).clamp(CONTEXT_MENU_MARGIN, max_y),
+        y,
     )
 }
 
@@ -799,6 +820,36 @@ fn cursor_work_area() -> Option<WorkArea> {
 }
 
 #[cfg(windows)]
+fn window_work_area(hwnd: isize) -> Option<WorkArea> {
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        },
+    };
+    let monitor = unsafe { MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONEAREST) };
+    if monitor.is_null() {
+        return None;
+    }
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        rcMonitor: Default::default(),
+        rcWork: Default::default(),
+        dwFlags: 0,
+    };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return None;
+    }
+    let work = info.rcWork;
+    Some(WorkArea {
+        left: work.left,
+        top: work.top,
+        right: work.right,
+        bottom: work.bottom,
+    })
+}
+
+#[cfg(windows)]
 fn initial_launcher_bounds() -> Bounds<Pixels> {
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     let height = launcher_height(0);
@@ -830,21 +881,46 @@ fn initial_launcher_bounds() -> Bounds<Pixels> {
 
 #[cfg(windows)]
 fn resize_launcher_window(window: &mut Window, height: f32, cx: &mut App) {
+    resize_launcher_window_impl(window, height, false, cx);
+}
+
+#[cfg(windows)]
+fn resize_launcher_window_keep_origin(window: &mut Window, height: f32, cx: &mut App) {
+    resize_launcher_window_impl(window, height, true, cx);
+}
+
+#[cfg(windows)]
+fn resize_launcher_window_impl(window: &mut Window, height: f32, keep_origin: bool, cx: &mut App) {
     use windows_sys::Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, RECT},
         UI::{
             HiDpi::GetDpiForWindow,
-            WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER},
+            WindowsAndMessaging::{GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER},
         },
-    };
-    let Some(work_area) = cursor_work_area() else {
-        return;
     };
     let Some(hwnd) = window_hwnd(window) else {
         return;
     };
+    let Some(work_area) = cursor_work_area().or_else(|| window_work_area(hwnd)) else {
+        return;
+    };
     let dpi = unsafe { GetDpiForWindow(hwnd as HWND) }.max(96);
-    let (x, y, width, height) = launcher_geometry(work_area, dpi, height);
+    let (mut x, mut y, width, height) = launcher_geometry(work_area, dpi, height);
+    if keep_origin {
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd as HWND, &mut rect) } != 0 {
+            x = rect.left;
+            y = rect.top;
+        }
+        x = x.clamp(
+            work_area.left,
+            (work_area.right - width).max(work_area.left),
+        );
+        y = y.clamp(
+            work_area.top,
+            (work_area.bottom - height).max(work_area.top),
+        );
+    }
     // Apply size and position atomically. Calling Window::resize first can
     // race the platform's asynchronous resize and restore stale placement.
     unsafe {
@@ -867,6 +943,11 @@ fn resize_launcher_window(window: &mut Window, height: f32, cx: &mut App) {
 
 #[cfg(not(windows))]
 fn resize_launcher_window(window: &mut Window, height: f32, _cx: &mut App) {
+    window.resize(size(px(geometry::LAUNCHER_WIDTH), px(height)));
+}
+
+#[cfg(not(windows))]
+fn resize_launcher_window_keep_origin(window: &mut Window, height: f32, _cx: &mut App) {
     window.resize(size(px(geometry::LAUNCHER_WIDTH), px(height)));
 }
 
@@ -1100,6 +1181,17 @@ impl Launcher {
         let visible_rows = rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
         self.query_state.list_mut().set_visible_rows(visible_rows);
         resize_launcher_window(window, launcher_height(rows), cx);
+    }
+
+    fn sync_window_height_keep_origin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = if self.query_status.is_error() {
+            0
+        } else {
+            self.query_state.list().rows().len()
+        };
+        let visible_rows = rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
+        self.query_state.list_mut().set_visible_rows(visible_rows);
+        resize_launcher_window_keep_origin(window, launcher_height(rows), cx);
     }
 
     fn load_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1500,7 +1592,13 @@ impl Launcher {
         .detach();
     }
 
-    fn open_context_menu(&mut self, index: usize, pointer: (f32, f32), cx: &mut Context<Self>) {
+    fn open_context_menu(
+        &mut self,
+        index: usize,
+        pointer: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.query_status.is_error() {
             return;
         }
@@ -1511,6 +1609,7 @@ impl Launcher {
         if actions.is_empty() {
             return;
         }
+        let item_count = actions.len();
         self.query_state.list_mut().select(index);
         self.notice = None;
         self.context_menu = Some(LauncherContextMenuState {
@@ -1520,10 +1619,20 @@ impl Launcher {
             pointer,
             selected: 0,
         });
+        let normal_height = launcher_height(self.query_state.list().rows().len());
+        let height = launcher_height_with_context_menu(normal_height, item_count, pointer.1);
+        resize_launcher_window_keep_origin(window, height, cx);
         cx.notify();
     }
 
-    fn handle_context_menu_key(&mut self, key: &str, cx: &mut Context<Self>) {
+    fn close_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            self.sync_window_height_keep_origin(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn handle_context_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some((selected, action)) = self.context_menu.as_ref().and_then(|menu| {
             context_menu_key_action(key, menu.selected, menu.actions.len())
                 .map(|action| (menu.selected, action))
@@ -1537,27 +1646,32 @@ impl Launcher {
                 }
                 cx.notify();
             }
-            ContextMenuKeyAction::Activate => self.activate_context_menu_index(selected, cx),
-            ContextMenuKeyAction::Close => {
-                self.context_menu = None;
-                cx.notify();
+            ContextMenuKeyAction::Activate => {
+                self.activate_context_menu_index(selected, window, cx)
             }
+            ContextMenuKeyAction::Close => self.close_context_menu(window, cx),
         }
     }
 
-    fn activate_context_menu_index(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn activate_context_menu_index(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(menu) = self.context_menu.as_mut() {
             if index < menu.actions.len() {
                 menu.selected = index;
             }
         }
-        self.activate_context_menu_selected(cx);
+        self.activate_context_menu_selected(window, cx);
     }
 
-    fn activate_context_menu_selected(&mut self, cx: &mut Context<Self>) {
+    fn activate_context_menu_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.context_menu.take() else {
             return;
         };
+        self.sync_window_height_keep_origin(window, cx);
         let Some(action) = menu.actions.get(menu.selected).copied() else {
             return;
         };
@@ -2418,7 +2532,7 @@ impl Render for Launcher {
                     return;
                 }
                 if view.context_menu.is_some() {
-                    view.handle_context_menu_key(key, cx);
+                    view.handle_context_menu_key(key, window, cx);
                     window.prevent_default();
                     cx.stop_propagation();
                     return;
@@ -2459,7 +2573,7 @@ impl Render for Launcher {
                                 view.query_state.list().scroll_offset(),
                             );
                             window.focus(&view.focus_handle, cx);
-                            view.open_context_menu(selected, pointer, cx);
+                            view.open_context_menu(selected, pointer, window, cx);
                         }
                     }
                     window.prevent_default();
@@ -2861,6 +2975,7 @@ impl Render for Launcher {
                             view.open_context_menu(
                                 absolute_index,
                                 (f32::from(event.position.x), f32::from(event.position.y)),
+                                window,
                                 cx,
                             );
                         }),
@@ -3087,16 +3202,14 @@ impl Render for Launcher {
                     .absolute()
                     .inset_0()
                     .on_click(cx.listener(|view, _, window, cx| {
-                        view.context_menu = None;
+                        view.close_context_menu(window, cx);
                         window.focus(&view.focus_handle, cx);
-                        cx.notify();
                     }))
                     .on_mouse_down(
                         gpui::MouseButton::Right,
                         cx.listener(|view, _, window, cx| {
-                            view.context_menu = None;
+                            view.close_context_menu(window, cx);
                             window.focus(&view.focus_handle, cx);
-                            cx.notify();
                         }),
                     ),
             );
@@ -3161,9 +3274,9 @@ impl Launcher {
                     .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
                     .cursor(CursorStyle::PointingHand)
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                    .on_click(cx.listener(move |view, _, window, cx| {
                         cx.stop_propagation();
-                        view.activate_context_menu_index(index, cx);
+                        view.activate_context_menu_index(index, window, cx);
                     }))
                     .child(ui_kit::icon(
                         action.glyph(),
@@ -4094,6 +4207,52 @@ mod tests {
         );
         let (x, y) = launcher_context_menu_position((100.0, 120.0), 640.0, 582.0, item_count);
         assert_eq!((x, y), (92.0, 112.0));
+    }
+
+    #[test]
+    fn context_menu_expands_a_short_launcher_window_to_fit_all_items() {
+        let item_count = 7;
+        let comfortable = crate::theme::Density::Comfortable;
+        let menu_height = context_menu_height_for(comfortable, item_count);
+        let normal_height = launcher_height_for(comfortable, 1);
+        let pointer_y = 84.0;
+        let expanded = launcher_height_with_context_menu(normal_height, item_count, pointer_y);
+        let expected_y = pointer_y - geometry::SPACE_SM;
+        assert_eq!(
+            expanded,
+            expected_y + menu_height + CONTEXT_MENU_MARGIN,
+            "a one-result launcher must grow enough to show every context menu item"
+        );
+        let (_, y) = launcher_context_menu_position(
+            (geometry::LAUNCHER_WIDTH * 0.5, pointer_y),
+            geometry::LAUNCHER_WIDTH,
+            expanded,
+            item_count,
+        );
+        assert_eq!(y, expected_y);
+        assert!(y + menu_height <= expanded - CONTEXT_MENU_MARGIN + 0.01);
+
+        let tall_normal = launcher_height_for(comfortable, 8);
+        assert_eq!(
+            launcher_height_with_context_menu(tall_normal, item_count, pointer_y),
+            tall_normal,
+            "an already-tall launcher should not grow for the menu"
+        );
+
+        // Near the bottom of a tall launcher, open upward instead of resizing.
+        let bottom_pointer = tall_normal - 40.0;
+        assert_eq!(
+            launcher_height_with_context_menu(tall_normal, item_count, bottom_pointer),
+            tall_normal
+        );
+        let (_, bottom_y) = launcher_context_menu_position(
+            (geometry::LAUNCHER_WIDTH * 0.5, bottom_pointer),
+            geometry::LAUNCHER_WIDTH,
+            tall_normal,
+            item_count,
+        );
+        assert_eq!(bottom_y, bottom_pointer - geometry::SPACE_SM - menu_height);
+        assert!(bottom_y >= CONTEXT_MENU_MARGIN);
     }
 
     #[test]

@@ -40,6 +40,7 @@ pub(super) const INPUT_PADDING: f32 = 12.0;
 pub(super) const HOTKEY_TEXT_INSET: f32 = 36.0;
 const SCROLL_STEP: f32 = 56.0;
 const CONTENT_PADDING: f32 = layout::SPACE_XL;
+const SCROLLBAR_GUTTER: f32 = ui_kit::SCROLLBAR_HIT_WIDTH + 4.0;
 const PAGE_HEADER_HEIGHT: f32 =
     typography::SETTINGS_TITLE_LINE + typography::SETTINGS_SUBTITLE_LINE + layout::SPACE_XS;
 const PAGE_FOOTER_HEIGHT: f32 = typography::SETTINGS_CAPTION_LINE;
@@ -1149,10 +1150,8 @@ impl Render for SettingsView {
         let status_banners = usize::from(self.error.is_some())
             + usize::from(self.hotkey_error.is_some())
             + usize::from(self.saving);
-        let viewport_height = estimated_page_viewport_height(
-            f32::from(window.viewport_size().height),
-            status_banners,
-        );
+        let window_height = sanitize_window_height(f32::from(window.viewport_size().height));
+        let viewport_height = estimated_page_viewport_height(window_height, status_banners);
         self.page_scroll = clamped_page_scroll(self.page_scroll, content_height, viewport_height);
         let scroll_geometry = ui_kit::vertical_scrollbar(
             viewport_height,
@@ -1335,7 +1334,8 @@ impl Render for SettingsView {
         let mut content = div()
             .flex_1()
             .min_w_0()
-            .h_full()
+            .min_h_0()
+            .h(px(window_height))
             .flex_col()
             .p(px(CONTENT_PADDING))
             .gap_3()
@@ -1371,6 +1371,7 @@ impl Render for SettingsView {
         let translated_body = div()
             .relative()
             .w_full()
+            .pr(px(SCROLLBAR_GUTTER))
             .flex_col()
             .gap_4()
             .top(px(-self.page_scroll))
@@ -1381,8 +1382,8 @@ impl Render for SettingsView {
         let mut body = div()
             .id("settings-page-viewport")
             .relative()
-            .flex_1()
-            .min_h_0()
+            .h(px(viewport_height))
+            .flex_shrink_0()
             .w_full()
             .overflow_hidden()
             .child(translated_body);
@@ -2038,7 +2039,8 @@ fn page_content_height(page: SettingsPage, extra_rows: usize) -> f32 {
 }
 
 fn estimated_page_viewport_height(window_height: f32, status_banners: usize) -> f32 {
-    let banners = status_banners as f32 * 48.0;
+    // Every status banner adds one row plus the flex-column gap before the next child.
+    let banners = status_banners as f32 * (48.0 + layout::SPACE_MD);
     (window_height
         - CONTENT_PADDING * 2.0
         - PAGE_HEADER_HEIGHT
@@ -2046,6 +2048,17 @@ fn estimated_page_viewport_height(window_height: f32, status_banners: usize) -> 
         - layout::SPACE_MD * 2.0
         - banners)
         .max(160.0)
+}
+
+fn sanitize_window_height(raw: f32) -> f32 {
+    // GPUI can report an uninitialized sentinel on the first render before the
+    // native window has a valid client size. Keep that frame on the contract
+    // height instead of propagating a huge negative height into layout.
+    if raw.is_finite() && raw >= 160.0 {
+        raw
+    } else {
+        layout::SETTINGS_DEFAULT_HEIGHT
+    }
 }
 
 fn clamped_page_scroll(offset: f32, content_height: f32, viewport_height: f32) -> f32 {
@@ -5399,6 +5412,20 @@ mod tests {
         assert_eq!(max_scroll + viewport, content);
         assert_eq!(clamped_page_scroll(-100.0, content, viewport), 0.0);
         assert_eq!(clamped_page_scroll(20.0, viewport, viewport), 0.0);
+    }
+
+    #[test]
+    fn invalid_initial_viewport_height_falls_back_to_contract_height() {
+        assert_eq!(
+            sanitize_window_height(-2147483600.0),
+            layout::SETTINGS_DEFAULT_HEIGHT
+        );
+        assert_eq!(sanitize_window_height(0.0), layout::SETTINGS_DEFAULT_HEIGHT);
+        assert_eq!(
+            sanitize_window_height(f32::NAN),
+            layout::SETTINGS_DEFAULT_HEIGHT
+        );
+        assert_eq!(sanitize_window_height(640.0), 640.0);
     }
 
     #[test]
