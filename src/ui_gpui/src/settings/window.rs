@@ -1166,6 +1166,7 @@ impl Render for SettingsView {
             .w(px(layout::SETTINGS_SIDEBAR_WIDTH))
             .flex_shrink_0()
             .h_full()
+            .flex()
             .flex_col()
             .p_3()
             .gap_1()
@@ -1176,6 +1177,7 @@ impl Render for SettingsView {
             div()
                 .h(px(68.))
                 .px_2()
+                .flex()
                 .flex_col()
                 .justify_center()
                 .gap_0p5()
@@ -1317,8 +1319,9 @@ impl Render for SettingsView {
         );
         let page_generation = self.page_generation;
         let header = div()
+            .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(layout::SPACE_XS))
             .child(
                 div()
                     .text_size(px(typography::SETTINGS_TITLE_SIZE))
@@ -1339,9 +1342,10 @@ impl Render for SettingsView {
             .min_w_0()
             .min_h_0()
             .h(px(window_height))
+            .flex()
             .flex_col()
             .p(px(CONTENT_PADDING))
-            .gap_3()
+            .gap(px(layout::SPACE_MD))
             .child(ui_kit::animate_page_enter(
                 ui_kit::generated_id("settings-page-header", page_generation, 0),
                 header,
@@ -1352,7 +1356,7 @@ impl Render for SettingsView {
         if let Some(error) = &self.hotkey_error {
             content = content.child(error_banner(error));
         }
-        let mut page_body = div().w_full().flex_col().gap_4();
+        let mut page_body = div().w_full().flex().flex_col().gap_4();
         if self.loading {
             page_body = page_body.child(loading_panel(
                 "正在读取宿主设置…",
@@ -1375,6 +1379,7 @@ impl Render for SettingsView {
             .relative()
             .w_full()
             .pr(px(SCROLLBAR_GUTTER))
+            .flex()
             .flex_col()
             .gap_4()
             .top(px(-self.page_scroll))
@@ -2203,6 +2208,7 @@ fn loading_panel(title: &str, detail: &str) -> gpui::Div {
         .w_full()
         .min_h(px(180.))
         .p_6()
+        .flex()
         .flex_col()
         .items_center()
         .justify_center()
@@ -2285,6 +2291,7 @@ fn settings_section(title: &str, rows: Vec<gpui::Div>) -> gpui::Div {
         }));
     div()
         .w_full()
+        .flex()
         .flex_col()
         .gap_2()
         .child(
@@ -2315,6 +2322,7 @@ fn setting_row(
             div()
                 .flex_1()
                 .min_w_0()
+                .flex()
                 .flex_col()
                 .gap_0p5()
                 .child(
@@ -2357,6 +2365,7 @@ fn setting_row_stacked(
         .child(
             div()
                 .w_full()
+                .flex()
                 .flex_col()
                 .gap(px(theme::density_space(density, 2.0)))
                 .child(
@@ -2388,7 +2397,7 @@ fn general_page(
 ) -> gpui::Div {
     let g = view.draft.general.clone();
     let d = view.draft.dialog_enhancer.clone();
-    div().w_full().flex_col().gap_4().children([
+    div().w_full().flex().flex_col().gap_4().children([
         settings_section(
             "外观与启动",
             vec![
@@ -2928,7 +2937,7 @@ fn clipboard_page(
         }
         excluded_rows.push(chips);
     }
-    div().w_full().flex_col().gap_4().children([
+    div().w_full().flex().flex_col().gap_4().children([
         settings_section("剪贴板行为", behavior_rows),
         settings_section("存储限制", limits),
         settings_section("窗口与快捷键", window_rows),
@@ -3012,7 +3021,7 @@ fn search_page(
 ) -> gpui::Div {
     let s = view.draft.search.clone();
     let spot = view.draft.spotlight.clone();
-    div().w_full().flex_col().gap_4().children([
+    div().w_full().flex().flex_col().gap_4().children([
         settings_section(
             "搜索行为",
             vec![
@@ -3152,7 +3161,7 @@ fn capture_page(
             )
         })
         .collect();
-    div().w_full().flex_col().gap_4().children([
+    div().w_full().flex().flex_col().gap_4().children([
         settings_section("截图行为", behavior_rows),
         settings_section(
             "快捷键",
@@ -3397,6 +3406,7 @@ fn appearance_page(
     );
     div()
         .w_full()
+        .flex()
         .flex_col()
         .gap_4()
         .children([settings_section(
@@ -3424,7 +3434,7 @@ fn hotkeys_page(
 ) -> gpui::Div {
     let pal = theme::palette();
     if view.hotkeys_loading && view.hotkey_entries.is_empty() {
-        return div().w_full().flex_col().child(loading_panel(
+        return div().w_full().flex().flex_col().child(loading_panel(
             "正在读取快捷键…",
             "快捷键总表来自宿主的 hotkey.getAll。",
         ));
@@ -3539,6 +3549,7 @@ fn hotkeys_page(
     }
     div()
         .w_full()
+        .flex()
         .flex_col()
         .gap_4()
         .children([settings_section("快捷键总表", rows)])
@@ -3850,6 +3861,7 @@ fn about_page(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .flex()
                         .flex_col()
                         .gap_1()
                         .child(
@@ -3916,7 +3928,7 @@ fn about_page(
                 .child(message),
         );
     }
-    div().w_full().flex_col().gap_4().children([
+    div().w_full().flex().flex_col().gap_4().children([
         settings_section("版本与路径", info),
         settings_section("操作", actions),
         settings_section("配置备份", backup_rows),
@@ -4130,6 +4142,7 @@ where
                 ))
                 .w(px(200.))
                 .p_1()
+                .flex()
                 .flex_col()
                 .rounded(px(layout::RADIUS_SMALL))
                 .border_1()
@@ -5511,6 +5524,18 @@ mod tests {
         assert!(min_card_inner >= 400.0);
         // Narrow hotkey editor: 160 input + 改键/恢复默认/清空禁用 + 3 gaps.
         assert!(160.0 + 52.0 + 72.0 + 72.0 + 3.0 * 8.0 <= min_card_inner);
+    }
+
+    #[test]
+    fn page_viewport_height_matches_flex_vertical_budget() {
+        let window_height = layout::SETTINGS_DEFAULT_HEIGHT;
+        let viewport = estimated_page_viewport_height(window_height, 0);
+        let used = CONTENT_PADDING * 2.0
+            + PAGE_HEADER_HEIGHT
+            + PAGE_FOOTER_HEIGHT
+            + layout::SPACE_MD * 2.0
+            + viewport;
+        assert!((used - window_height).abs() < 0.01);
     }
 
     #[test]
