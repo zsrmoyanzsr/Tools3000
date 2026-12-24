@@ -1126,8 +1126,12 @@ impl SettingsView {
             }
             SettingsPage::Hotkeys => self.hotkey_entries.len().max(1),
             SettingsPage::About => {
-                self.backups.len().max(1)
-                    + usize::from(self.confirm_restore.is_some())
+                about_backup_list_rows(
+                    self.backups.len(),
+                    self.backups_loaded,
+                    self.backups_loading,
+                    self.backups_error.is_some(),
+                ) + usize::from(self.confirm_restore.is_some())
                     + usize::from(self.about_message.is_some())
                     + usize::from(self.about_busy == Some("restore"))
             }
@@ -2062,6 +2066,26 @@ fn page_content_height(page: SettingsPage, extra_rows: usize, narrow: bool) -> f
         _ => row_height(),
     };
     rows as f32 * row_height + section_chrome + section_gaps
+}
+
+fn about_backup_list_rows(
+    backups_len: usize,
+    backups_loaded: bool,
+    backups_loading: bool,
+    has_error: bool,
+) -> usize {
+    // The backup section always has its header row, plus one row for the
+    // current list state (backups, empty/loading/error placeholder).
+    let list_rows = if has_error {
+        1
+    } else if backups_len > 0 {
+        backups_len
+    } else if backups_loaded || backups_loading {
+        1
+    } else {
+        0
+    };
+    1 + list_rows
 }
 
 fn estimated_page_viewport_height(window_height: f32, status_banners: usize) -> f32 {
@@ -5536,6 +5560,15 @@ mod tests {
             + layout::SPACE_MD * 2.0
             + viewport;
         assert!((used - window_height).abs() < 0.01);
+    }
+
+    #[test]
+    fn about_extra_rows_include_backup_header_and_list_state() {
+        assert_eq!(about_backup_list_rows(0, false, false, false), 1);
+        assert_eq!(about_backup_list_rows(0, true, false, false), 2);
+        assert_eq!(about_backup_list_rows(0, false, true, false), 2);
+        assert_eq!(about_backup_list_rows(0, false, false, true), 2);
+        assert_eq!(about_backup_list_rows(3, true, false, false), 4);
     }
 
     #[test]
