@@ -4616,36 +4616,58 @@ fn set_client_rect_topmost(
         Graphics::Gdi::ClientToScreen,
         UI::WindowsAndMessaging::{GetClientRect, GetWindowRect, SetWindowPos, HWND_TOPMOST},
     };
-    let mut window_rect = RECT::default();
-    let mut client_rect = RECT::default();
-    let mut origin = POINT { x: 0, y: 0 };
-    let (mut outer_x, mut outer_y, mut outer_w, mut outer_h) =
-        (client_x, client_y, client_w, client_h);
-    let have_metrics = unsafe { GetWindowRect(hwnd, &mut window_rect) } != 0
-        && unsafe { GetClientRect(hwnd, &mut client_rect) } != 0
-        && unsafe { ClientToScreen(hwnd, &mut origin) } != 0;
-    if have_metrics {
-        let frame_w =
-            (window_rect.right - window_rect.left) - (client_rect.right - client_rect.left);
-        let frame_h =
-            (window_rect.bottom - window_rect.top) - (client_rect.bottom - client_rect.top);
-        let frame_left = origin.x - window_rect.left;
-        let frame_top = origin.y - window_rect.top;
-        outer_x = client_x - frame_left;
-        outer_y = client_y - frame_top;
-        outer_w = client_w + frame_w;
-        outer_h = client_h + frame_h;
-    }
-    unsafe {
-        SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            outer_x,
-            outer_y,
-            outer_w,
-            outer_h,
-            flags,
-        );
+    // Moving a window to a monitor with a different DPI makes the platform
+    // deliver `WM_DPICHANGED` from inside `SetWindowPos`, and GPUI's handler
+    // re-applies the system-suggested rect. When the requested rect is already
+    // sized for the destination DPI, that suggestion scales it a second time
+    // (e.g. 440x560 -> 352x448 at 125% -> 100%). Apply once, and if the
+    // platform changed the result, recompute the frame and apply again after
+    // the DPI change has settled.
+    for attempt in 0..2 {
+        let mut window_rect = RECT::default();
+        let mut client_rect = RECT::default();
+        let mut origin = POINT { x: 0, y: 0 };
+        let (mut outer_x, mut outer_y, mut outer_w, mut outer_h) =
+            (client_x, client_y, client_w, client_h);
+        let have_metrics = unsafe { GetWindowRect(hwnd, &mut window_rect) } != 0
+            && unsafe { GetClientRect(hwnd, &mut client_rect) } != 0
+            && unsafe { ClientToScreen(hwnd, &mut origin) } != 0;
+        if have_metrics {
+            let frame_w =
+                (window_rect.right - window_rect.left) - (client_rect.right - client_rect.left);
+            let frame_h =
+                (window_rect.bottom - window_rect.top) - (client_rect.bottom - client_rect.top);
+            let frame_left = origin.x - window_rect.left;
+            let frame_top = origin.y - window_rect.top;
+            outer_x = client_x - frame_left;
+            outer_y = client_y - frame_top;
+            outer_w = client_w + frame_w;
+            outer_h = client_h + frame_h;
+        }
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                outer_x,
+                outer_y,
+                outer_w,
+                outer_h,
+                flags,
+            );
+        }
+        if attempt == 0 {
+            let mut actual_client = RECT::default();
+            let mut actual_origin = POINT { x: 0, y: 0 };
+            let matches = unsafe { GetClientRect(hwnd, &mut actual_client) } != 0
+                && unsafe { ClientToScreen(hwnd, &mut actual_origin) } != 0
+                && (actual_client.right - actual_client.left) == client_w
+                && (actual_client.bottom - actual_client.top) == client_h
+                && actual_origin.x == client_x
+                && actual_origin.y == client_y;
+            if matches {
+                break;
+            }
+        }
     }
 }
 
