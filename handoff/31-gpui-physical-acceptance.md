@@ -1,4 +1,4 @@
-# GPUI 物理验收与混合 DPI 收尾（2026-12-25 17:00–17:35）
+# GPUI 物理验收与混合 DPI 收尾（2026-12-25 17:00–17:50）
 
 > 性质：本轮门禁收尾记录。所有 PASS/FAIL 计数来自本机实际运行输出；未执行项目单独标为 **NOT RUN**，不写成通过。
 > 生产环境：Windows 11 25H2 Build 26200.8037；物理主屏 Q27G4KD 2560×1440 @100%；系统应用模式为深色。
@@ -52,6 +52,8 @@
 | 剪贴板 | 22 | 0 | `clipboard\`（37 张截图） |
 | 设置（托盘物理点击、改键、主题/强调色/密度、最小尺寸、标题栏关闭重开） | 18 | 0 | `settings\`（24 张截图） |
 | 截图/捕获（staging） | 12 | 0 | `capture\`（4 张截图） |
+| 剪贴板图片钉桌面（右键/预览按钮、双击解除、失焦销毁、工具栏复制） | 4 | 0 | `clipboard-phase.log`、`clipboard\33..37-*` |
+| OCR 真实语言包识别（en-US） | 1 | 0 | `clipboard-phase.log`：`OCR_CLIPBOARD='CIipboard Pin Test'`，`PASS OCR result copied to clipboard via physical click` |
 | Notepad 自动粘贴 | — | 0 | `notepad-fix-ab.log`（`HAS_XYZ=True`，`sent=4/4`，修饰键已释放） |
 | 单屏 DPI 125% | 23 | 0 | `dpi-125\`（8 张截图） |
 | 单屏 DPI 150% | 23 | 0 | `dpi-150\`（8 张截图） |
@@ -100,25 +102,59 @@
 - 标题栏像素（窗口相对 300,14）= `255,255,255`（浅色），内容区像素 = `242,244,248`（浅色）；
 - 说明：设置窗标题栏为 GPUI 自绘浅色标题栏，随主题切换；30 号文档记录的“DWM 原生标题栏在系统深色下保持深色”属系统行为，不影响自绘标题栏。
 
-## 7. 证据目录索引
+## 7. 补充动态功能验收（17:35–17:50，物理点击/按键）
+
+三项均在 `staging-mmdpi-1`（exe SHA `E62D8C01…`，与生产一致）的隔离 sandbox 执行，使用物理 SendInput 点击/按键；均 `FAILURE_COUNT=0`，隔离实例优雅退出。
+
+### 7.1 设置“关于”页（检查更新、立即备份、恢复）
+
+证据：`extras-about\`（8 张截图）、`about-evidence.txt`、`tools3000-about.log`。
+
+- 物理点击“关于”页 → “检查更新”：日志 `更新检查完成: upToDate`，页面底部显示绿色“已是最新版本”（`03-about-after-checkupdate.png`、`04-about-bottom.png`）；
+- 物理点击“立即备份配置”：生成 `config-20261225-173752.json`（1590 字节），日志 `PASS config.createBackup created a backup file`（`05/06-about-*.png`）；
+- 物理点击“恢复” → 红色确认条 → “确认恢复”：生成 `pre-restore-config-20261225-173756.json` 安全备份，日志 `PASS config.restoreBackup wrote a pre-restore safety backup`，备份列表保留两个条目（`07-about-restore-confirm.png`、`08-about-after-restore.png`）；
+- 结果：`FAILURE_COUNT=0`，隔离实例优雅退出。
+
+### 7.2 剪贴板历史导出、导入与删除
+
+证据：`extras-history\`（12 张截图、`history-evidence.txt`、`export-history.json`、`roundtrip-history.json`、两个实例日志）。
+
+- **导出**：物理点击底栏“…” → “导出历史…” → 原生保存框（物理点击“保存”）；写出 `export-history.json`，`format=tools3000-clipboard-history`、`version=1`、`items=24`；
+- **导入**：启动全新空 profile（`history.t3k` 不存在，界面 0 项），物理点击“…” → “导入历史…” → 原生打开框（物理点击“打开”）；`history.t3k` 由 0 增至 4373 字节，界面显示 22 项、状态“已导入 24 条”。说明：导出 24 条含 5 张图片、其中 2 组内容相同，剪贴板存储按内容去重后为 22 个唯一行（`08-after-import.png`）；
+- **删除**：物理点击首行 + `Delete` 键；`history.t3k` 由 4373 变为 4206 字节，界面 21 项（`09-after-row-select.png`、`10-after-delete.png`）；
+- **回环导出**：再次物理导出得到 `roundtrip-history.json`，`items=21`，与“唯一项 22 − 删除 1”一致（`12-after-roundtrip-export.png`）；
+- 结果：两隔离实例均 `APP_EXITED=True`，`FAILURE_COUNT=0`。
+
+### 7.3 启动器动作与 Everything 路由
+
+证据：`extras-launcher\`（7 张截图、`launcher-actions-evidence.txt`、`tools3000-launcher-actions.log`）。
+
+- `openLocation`：物理 `Shift+F10` → Down×2 → Enter；打开新 Explorer 窗口 `CabinetWClass`，标题 `Notepad - 文件资源管理器`，验证后关闭；
+- `properties`：物理 `Shift+F10` → End → Enter；打开新 `#32770` 对话框，标题 `Notepad.exe 属性`，验证后关闭；
+- **Everything 路由**：输入 `file: Tools3000`，物理 `Ctrl+Enter`；打开新 Everything 窗口 `EVERYTHING`，标题 `file: Tools3000 - Everything`；验证后关闭并清理测试拉起的 Everything 进程（既有 Everything PID 3116 未动）；
+- 结果：`FAILURE_COUNT=0`，隔离实例优雅退出。
+
+## 8. 证据目录索引
 
 `D:\project\grok\tools3000\.tools3000-test-cache\gpui-physical-acceptance\`：
 - 部署：`deploy-final-2.log`、`deploy-final-2-console.log`、`prod-final-state.txt`、`verify-deploy-post.log`、`verify-deploy-post2.log`
-- 物理走查：`launcher\`、`clipboard\`、`settings\`、`capture\`、`notepad-fix-ab.log`、`dpi-125\`、`dpi-150\`
+- 物理走查：`launcher\`、`clipboard\`、`settings\`、`capture\`、`notepad-fix-ab.log`、`dpi-125\`、`dpi-150\`、`clipboard-phase.log`
 - 混合 DPI：`multimonitor-125c\` / `.log`、`multimonitor-150b\` / `.log`、`staging-mmdpi-1\`
 - IME：`ime\`、`ime.log`、`ime-acceptance.ps1`
 - 浅色标题栏：`light-titlebar\`、`light-titlebar.log`、`light-titlebar-acceptance.ps1`
+- 补充验收：`extras-about\`、`extras-history\`、`extras-launcher\`（截图、证据日志、导出 JSON）
 - 构建/测试：`build-mmdpi.log`、`cargo-test-mmdpi.log`、`api-push-mmdpi.log`、`pr-body-mmdpi.md`
 
-## 8. 仍未验证（NOT RUN）
+## 9. 仍未验证（NOT RUN）
 
-- 真实 OCR 语言包识别、历史导出/导入原生对话框、交互式截图/长截图/贴图保存端到端；
-- `launcher.action` 的 UAC 提权/属性窗口/网页搜索、托盘“检查更新”点击；
+- 长截图多帧拼接端到端、截图工具栏“贴图/另存为”按钮（基础交互式截图选区/确认/复制/自动保存/热键取消，以及剪贴板图片钉桌面/双击解除/失焦销毁/工具栏复制均已实测通过）；
+- `launcher.action` 的 `runAsAdmin` UAC 提权（会进入安全桌面，不能自动确认）与 `?query` 网页搜索（会打开默认浏览器）；`openLocation` / `properties` 已实测通过；
+- 托盘右键菜单“检查更新”项（设置关于页“检查更新”已实测通过并显示“已是最新版本”；托盘菜单项未单独点击，避免触发额外更新网络/下载）；
 - 生产实例（PID 17288，`--silent`）未人工逐项操作其窗口；所有交互证据来自与生产 exe 哈希一致的隔离 staging；
 - ARM64、代码签名、安装包、干净 CI 环境（仓库当前未触发 checks）。
 
-## 9. 清理状态
+## 10. 清理状态
 
-- 生产：PID 17288 存活，`deploy_dist` 52 文件，真实配置未变，计划任务 Running；
+- 生产：PID 17288 存活，`deploy_dist` 52 文件，计划任务 Running；真实配置 SHA-256 已恢复为 `DF6195907E6899A2A0A91B11D640B98AE5536E4D9E26F7092394DBCEF16DEF4A`（测试期间生产 DialogEnhancer 曾记录测试目录，已清除并热加载；污染快照保存在 `gpui-physical-acceptance\config-polluted-20261225-174555.json`）；
 - 显示：仅 `\\.\DISPLAY1` 2560×1440 @100%；ToDesk 虚拟屏已移除，适配器 Disabled、服务 Stopped、`ToDesk.exe` 已关闭；
-- Temp 下无遗留 sandbox；测试脚本与截图均位于 ignored 缓存目录，未提交。
+- 进程/临时目录：仅生产 Tools3000 PID 17288、既有 Everything PID 3116、Explorer PID 8496；测试拉起的 Explorer/Everything 进程与窗口已清理；Temp 下 `t3k-*` 目录为 0；测试脚本与截图均位于 ignored 缓存目录，未提交。
