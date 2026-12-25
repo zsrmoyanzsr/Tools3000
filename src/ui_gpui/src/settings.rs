@@ -214,10 +214,24 @@ pub(crate) fn show_loaded_window(bridge: &Bridge, cx: &mut AsyncApp) {
                 .update(cx, |view, window, cx| {
                     view.mark_shown();
                     window.bounds_changed(cx);
-                    crate::window_shell::apply_titlebar_theme(crate::window_shell::window_hwnd(
-                        window,
-                    ));
+                    let hwnd = crate::window_shell::window_hwnd(window);
+                    crate::window_shell::apply_titlebar_theme(hwnd);
+                    let geometry = view.saved_geometry();
                     crate::window_shell::show_window(window);
+                    // GPUI applies the creation-time placement on the first
+                    // `activate()` task, which would overwrite the persisted
+                    // DPI-aware geometry applied while the window was hidden.
+                    // Re-apply it on the same foreground executor so the saved
+                    // position/size wins instead of the centered default.
+                    // Without saved geometry the centered GPUI default stays
+                    // authoritative (it is laid out in logical 860x640 client
+                    // pixels, unlike `settings_placement(None)` outer bounds).
+                    if geometry.is_some() {
+                        cx.spawn(async move |_, _| {
+                            crate::window_shell::apply_hwnd_geometry(hwnd, geometry);
+                        })
+                        .detach();
+                    }
                     cx.notify();
                 })
                 .is_ok()

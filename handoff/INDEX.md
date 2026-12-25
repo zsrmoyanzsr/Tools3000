@@ -51,6 +51,7 @@
 | [27-gpui-isolated-acceptance-rerun.md](27-gpui-isolated-acceptance-rerun.md) | 运行时 DLL 补齐后的 5/5 验收补跑与限制 |
 | [28-gpui-visible-acceptance.md](28-gpui-visible-acceptance.md) | GPUI 真实宿主可见启动器隔离验收 |
 | [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md) | PR #59–#65 功能批次、验证、生产部署、回退与未验证项 |
+| [30-gpui-final-acceptance.md](30-gpui-final-acceptance.md) | 2026-12-25 最终门禁：剪贴板/设置 DPI 修复、真实可见走查、125%/150% DPI 实测、生产部署 PID 6824 与回退备份 |
 | [PR_WORKFLOW.md](PR_WORKFLOW.md) | 集成 fork/分支拓扑、API 推送脚本、PR 审查合并流程 |
 | [HANDOFF.md](HANDOFF.md) | 指向本索引的旧入口 |
 
