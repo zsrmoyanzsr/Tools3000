@@ -52,27 +52,27 @@
 | [28-gpui-visible-acceptance.md](28-gpui-visible-acceptance.md) | GPUI 真实宿主可见启动器隔离验收 |
 | [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md) | PR #59–#65 功能批次、验证、生产部署、回退与未验证项 |
 | [30-gpui-final-acceptance.md](30-gpui-final-acceptance.md) | 2026-12-25 最终门禁：剪贴板/设置 DPI 修复、真实可见走查、125%/150% DPI 实测、生产部署 PID 6824 与回退备份 |
-| [31-gpui-physical-acceptance.md](31-gpui-physical-acceptance.md) | 2026-12-25 物理验收收尾：混合 DPI 双屏实测（PR #77）、真实中文 IME、浅色标题栏、生产部署 PID 17288 与部署后冒烟 |
+| [31-gpui-physical-acceptance.md](31-gpui-physical-acceptance.md) | 2026-12-25 物理验收收尾：混合 DPI 双屏实测（PR #77）、真实中文 IME、浅色标题栏、OCR/钉桌面、设置关于页、历史导出/导入、启动器动作与 Everything 路由、生产部署 PID 17288 与部署后冒烟 |
 | [PR_WORKFLOW.md](PR_WORKFLOW.md) | 集成 fork/分支拓扑、API 推送脚本、PR 审查合并流程 |
 | [HANDOFF.md](HANDOFF.md) | 指向本索引的旧入口 |
 
 ## 当前正在跑什么
 
-核对时间：2026-12-23。生产已切换到 GPUI v2（PR #59–#65），当前以 `--silent` 运行。
+核对时间：2026-12-25 17:50（Asia/Shanghai）。生产已切换到 GPUI v2（PR #59–#65、#77、#78 等均已合并），当前以 `--silent` 运行。
 
 - 进程：PID **17288**
 - 命令行：`D:\project\grok\tools3000\deploy_dist\Tools3000.exe --silent`
-- 启动时间：2026-12-23 **21:51:07**（UTC+8）
+- 启动时间：2026-12-25 **17:31:00**（UTC+8）
 - 启动方式：计划任务 `\Tools3000\Autorun for Admin`
 - GPUI 日志：`GPUI host runtime starting: mode=auto, generation=1`；`GPUI ready: capabilities=0x7`
 - 热键：`Toggle Search = Alt+Space`、`Toggle Clipboard = Win+V` 均注册成功
 - 部署包：`deploy_dist` 共 **52 个文件**；仅保留 `capture` / `search` / `dialogenhancer` 3 个插件，无 Keycast / WindowKit 残留
-- 部署二进制：`Tools3000.exe` SHA-256 前缀 `EAD83B75A924`；`Tools3000Core.dll` 前缀 `01F1EC520D63`
-- 部署备份：`D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\v2-20261223-215037\deploy_dist`（52 个文件）
-- 真实配置：SHA-256 保持 `9360DA4C87E662DD85C2092BEE354894A278ADF1AFEBF11631A9BD1318A079A6`，未被本次部署改写
-- 本批 PR **#59–#65** 已全部合并到 `integration/gpui`；功能、验证与部署细节见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)。
-- 本机验证：最终树 Rust 测试全部通过；GPUI ON CMake Release 构建成功；Search 相关过滤测试 16/16；隔离 staging 完成设置七页、浅色/强调色/紧凑密度、实时主题切换、计算器、启动器与剪贴板实窗检查。
-- 仍未验证：真实生产实例的逐项窗口交互（当前 `--silent`）、真实 IME、多显示器/多 DPI、Everything 路由、托盘检查更新、OCR 实际识别、导出/导入原生对话框、备份恢复、交互式截图/长截图与捕获插件实际行为。详见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)。
+- 部署二进制：`Tools3000.exe` SHA-256 `E62D8C0154310D9B87E3351AA6D1642563D61BF053E84BDB16DF7C2B6311CAEF`；`Tools3000Core.dll` 前缀 `00462B42…8D99`
+- 部署备份：`D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\v2-final-20261225-173059\deploy_dist`（52 个文件）
+- 真实配置：SHA-256 `DF6195907E6899A2A0A91B11D640B98AE5536E4D9E26F7092394DBCEF16DEF4A`（测试期间 DialogEnhancer 曾记录测试目录，已清除并热加载恢复）
+- 本批 PR **#59–#65**、**#77**（混合 DPI 剪贴板修复）、**#78**（物理验收记录）均已合并到 `integration/gpui`；功能细节见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)，验收细节见 [31-gpui-physical-acceptance.md](31-gpui-physical-acceptance.md)。
+- 本机验证：最终树 Rust 测试 195 passed / 1 ignored；GPUI ON CMake Release 构建成功；真实可见桌面物理走查（启动器 14、剪贴板 22、设置 18、截图 12 PASS）；单屏 DPI 125%/150%；双屏混合 DPI 各 29 PASS；真实中文 IME 9 PASS；浅色自绘标题栏 3 PASS；补充验收通过 OCR 真实识别、剪贴板图片钉桌面/双击解除/失焦销毁、设置关于页检查更新/备份/恢复、历史导出/导入/删除/回环导出、启动器 `openLocation`/`properties` 与 Everything 路由。
+- 仍未验证：长截图多帧拼接端到端与截图工具栏“贴图/另存为”按钮；`launcher.action` 的 UAC 提权与 `?query` 网页搜索；托盘右键“检查更新”项；生产实例逐项人工操作（当前 `--silent`）；ARM64/签名/安装包/干净 CI。详见 [31-gpui-physical-acceptance.md](31-gpui-physical-acceptance.md) 第 9 节。
 
 除非已获授权并要求重新部署，**不要关掉生产 PID 17288，也不要弹出生产设置**。交互式动态验证使用隔离数据根（如 `TOOLS3000_DATA_ROOT` staging），不要拿生产实例当验收环境。
 
