@@ -1,6 +1,6 @@
 # 当前状态
 
-核对时间：2026-12-25（Asia/Shanghai）。生产已从旧 Win32 部署切换到 **GPUI v2**（PR #59–#65），并已部署 2026-12-25 最终门禁构建，当前以 `--silent` 运行。最新部署与验收证据见 [30-gpui-final-acceptance.md](30-gpui-final-acceptance.md)。
+核对时间：2026-12-25（Asia/Shanghai）。生产已从旧 Win32 部署切换到 **GPUI v2**（PR #59–#65），并已部署 2026-12-25 17:30 最终门禁构建（含 PR #77 混合 DPI 剪贴板修复），当前以 `--silent` 运行。最新部署与验收证据见 [31-gpui-physical-acceptance.md](31-gpui-physical-acceptance.md)；上一轮记录见 [30-gpui-final-acceptance.md](30-gpui-final-acceptance.md)。
 
 > 本文记录生产部署与代码状态。生产实例当前仍是 `--silent`，没有逐项打开窗口做交互验收；所有动态未验证项见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)。旧版 2026-12-21/22 的 Win32 生产快照已不再代表当前部署。
 
@@ -10,20 +10,20 @@
 | --- | --- |
 | 可执行文件 | `D:\project\grok\tools3000\deploy_dist\Tools3000.exe` |
 | 参数 | `--silent` |
-| PID | **6824** |
-| 启动时间 | 2026-12-25 03:05:09（UTC+8） |
+| PID | **17288** |
+| 启动时间 | 2026-12-25 17:31:00（UTC+8） |
 | 启动方式 | 计划任务 `\Tools3000\Autorun for Admin` |
 | GPUI 模式 | 日志 `GPUI host runtime starting: mode=auto, generation=1` |
 | GPUI 就绪 | 日志 `GPUI ready: capabilities=0x7` |
 | 已注册热键 | `Toggle Search = Alt+Space`、`Toggle Clipboard = Win+V` |
-| `Tools3000.exe` | SHA-256 `051A215E850152E30F01FACAF12F7D15FCDDE9D9936FFEED8521E86497CA2E37`，与最终构建一致 |
+| `Tools3000.exe` | SHA-256 `E62D8C0154310D9B87E3351AA6D1642563D61BF053E84BDB16DF7C2B6311CAEF`，与最终构建一致 |
 | `Tools3000Core.dll` | SHA-256 `00462B427E71F92E2C860D73BFCB7F65500E21784ED69D41A18FE29D83698D99`，与最终构建一致 |
 | 部署包 | `deploy_dist` 共 **52 个文件** |
 | 插件 | 仅 `capture` / `search` / `dialogenhancer` 3 个插件；无 Keycast / WindowKit 残留 |
-| 真实配置 SHA-256 | `CA237B9044D7FDF8248E05DF7F35A2E95AB472EB95C93BA8D16F6411F6AB105E`（部署期间保持不变） |
-| 旧部署备份 | `D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\v2-final-20261225-030506\deploy_dist`（52 个文件） |
+| 真实配置 SHA-256 | `DF6195907E6899A2A0A91B11D640B98AE5536E4D9E26F7092394DBCEF16DEF4A`（部署期间保持不变） |
+| 旧部署备份 | `D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\v2-final-20261225-173059\deploy_dist`（52 个文件） |
 
-旧 PID 18444 已通过 `WM_CLOSE` 优雅停止，日志为 `GPUI stop completed in 0ms` / `GPUI runtime stopped`。重新部署前先确认授权与回退备份。
+旧 PID 20548 已通过 `WM_CLOSE` 优雅停止，日志为 `GPUI stop completed in 0ms` / `GPUI runtime stopped`。重新部署前先确认授权与回退备份。
 
 ## `--silent`
 
@@ -69,10 +69,10 @@
 
 ## 当前验证边界
 
-本机已验证最终树 Rust 测试、GPUI ON CMake Release 构建、Search 过滤测试与隔离 staging 实窗；生产部署已核对二进制哈希、插件清单、启动日志与配置哈希。
+本机已验证最终树 Rust 测试（195 passed / 1 ignored）、GPUI ON CMake Release 构建、真实可见桌面物理走查（启动器 14、剪贴板 22、设置 18、截图 12 PASS）、单屏 DPI 125%/150%、双屏混合 DPI（副屏 125%/150% 各 29 PASS，发现并修复跨屏二次缩放 PR #77）、真实中文 IME 组合/提交/取消（9 PASS）、浅色自绘标题栏（3 PASS）；生产部署已核对二进制哈希、插件清单、启动日志、配置哈希与部署后生命周期冒烟。
 
-仍未验证（NOT RUN）：生产窗口逐项交互、真实 IME、多显示器/多 DPI、Everything 路由、托盘“检查更新”点击、OCR 真实识别、导出/导入原生对话框、配置备份恢复、交互式截图/长截图、捕获插件在部署实例中的实际行为、`launcher.action` 的 UAC/属性/网页搜索、外部进程改配置触发外观刷新、ARM64/签名/安装包/干净 CI。
+仍未验证（NOT RUN）：生产窗口逐项交互、Everything 路由、托盘“检查更新”点击、OCR 真实识别、导出/导入原生对话框、配置备份恢复、交互式截图/长截图/贴图保存端到端、`launcher.action` 的 UAC/属性/网页搜索、ARM64/签名/安装包/干净 CI。
 
 ## 源码与部署是否一致
 
-部署的 `Tools3000.exe`、`Tools3000Core.dll` 与 3 个插件 DLL 已按最终构建校验一致；最终构建树对应本地 `feat/gpui-v2-final`（`90ee82ced2acd5a4f8a2edc47576c7cc3fe6c3fc`），其 tree `2d9555ab86934462241a3a1fca93fd9f936c52ba` 与 GitHub `integration/gpui` 的 `7186f15c2f2c35c77a150494502e07a0ae90b6b9` 一致。后续若改源码但未重新构建/部署，以部署文件哈希与实际日志为准。
+部署的 `Tools3000.exe`、`Tools3000Core.dll` 与 3 个插件 DLL 已按最终构建校验一致；最终构建对应 `integration/gpui@04be897196437f7ee675097ad98f85af068c9d12`（PR #77 合并后），部署的 `Tools3000.exe` SHA-256 为 `E62D8C0154310D9B87E3351AA6D1642563D61BF053E84BDB16DF7C2B6311CAEF`。后续若改源码但未重新构建/部署，以部署文件哈希与实际日志为准。
