@@ -94,7 +94,11 @@ fn show(bridge: &Bridge, cx: &mut AsyncApp, page: Option<SettingsPage>, reload: 
                 window.bounds_changed(cx);
                 crate::window_shell::apply_titlebar_theme(crate::window_shell::window_hwnd(window));
                 crate::window_shell::show_window(window);
-                window.activate_window();
+                // Do not call window.activate_window() unconditionally here:
+                // show_window() already falls back to it when foreground
+                // activation is denied, and a redundant call would consume
+                // GPUI's creation-time placement on the first reopen and
+                // reset the saved window geometry.
                 emit_visibility(bridge, true);
                 if reload {
                     view.load(bridge, cx);
