@@ -5139,7 +5139,11 @@ fn replace_input_text(
     let range = input_replacement_range(range, marked, selection);
     replace_utf16(text, &range, replacement);
     let caret = range.start + replacement.encode_utf16().count();
-    *selection = range.start..caret;
+    // Direct text input (WM_CHAR / committed IME result) must collapse the
+    // caret after the inserted text. Keeping the replacement selected makes
+    // every following character replace the previous one, so typing "ab"
+    // after select-all would leave only "b".
+    *selection = caret..caret;
     *marked = None;
 }
 
@@ -5363,11 +5367,31 @@ mod tests {
         assert_eq!(marked, Some(3..4));
         assert_eq!(selection, 3..4);
 
-        // Commit must replace the composition, not a stale cursor selection.
+        // Commit must replace the composition, not a stale cursor selection,
+        // and collapse the caret after the committed text.
         replace_input_text(&mut text, &mut selection, &mut marked, None, "好");
         assert_eq!(text, "A😀好B");
         assert_eq!(marked, None);
-        assert_eq!(selection, 3..4);
+        assert_eq!(selection, 4..4);
+    }
+
+    #[test]
+    fn consecutive_typed_characters_replace_select_all_once_then_append() {
+        let mut text = "Shift+Win+F10".to_owned();
+        let mut selection = 0..text.encode_utf16().count();
+        let mut marked = None;
+        for ch in ['a', 'b', 'c'] {
+            replace_input_text(
+                &mut text,
+                &mut selection,
+                &mut marked,
+                None,
+                &ch.to_string(),
+            );
+        }
+        assert_eq!(text, "abc");
+        assert_eq!(selection, 3..3);
+        assert_eq!(marked, None);
     }
 
     #[test]

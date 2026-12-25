@@ -16,7 +16,7 @@ use crate::settings_model::{
 
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    IsWindowVisible, ShowWindowAsync, SW_HIDE, SW_SHOW,
+    GetForegroundWindow, IsWindowVisible, SetForegroundWindow, ShowWindowAsync, SW_HIDE, SW_SHOW,
 };
 
 /// Returns the native Win32 handle of a GPUI window.
@@ -292,6 +292,13 @@ pub(crate) fn show_window(window: &Window) {
     if let Some(hwnd) = window_hwnd(window) {
         unsafe {
             ShowWindowAsync(hwnd as _, SW_SHOW);
+            // Hotkey/tray shows already own the foreground activation right.
+            // Avoid GPUI's synthetic Alt tap in that common case: the tap lands
+            // on the previously focused app (e.g. Notepad) and can leave it in
+            // menu-keytip mode, which swallows the clipboard auto-paste Ctrl+V.
+            if SetForegroundWindow(hwnd as _) != 0 && GetForegroundWindow() == hwnd as _ {
+                return;
+            }
         }
     }
     window.activate_window();

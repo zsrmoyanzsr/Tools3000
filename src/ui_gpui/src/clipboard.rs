@@ -1030,12 +1030,16 @@ impl ClipboardWindow {
                         }),
                     );
                     // Invoke the host while this window is still foreground so
-                    // the host can resolve the real paste target, then hide GPUI.
-                    if hide_after && request.is_ok() {
-                        hide_clipboard_window(&bridge, cx);
-                    }
+                    // the host can resolve the real paste target, then hide GPUI
+                    // only after the host has handled the request. Hiding first
+                    // emits window.visibility(false), which clears the host's
+                    // saved paste target before the queued host handler runs.
+                    let request_sent = request.is_ok();
                     if let Ok((_, receiver)) = request {
                         let _ = receiver.recv().await;
+                    }
+                    if hide_after && request_sent {
+                        hide_clipboard_window(&bridge, cx);
                     }
                     if let Some(window) = window {
                         let _ = window.update(cx, |view, _, _| {
