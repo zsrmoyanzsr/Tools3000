@@ -67,6 +67,56 @@ TEST(PinyinEngineTest, PreservesUnsupportedUnicodeAndSurrogatePairs) {
     EXPECT_EQ(PinyinEngine::GetFullPinyin(supplementary), supplementary);
 }
 
+TEST(PinyinEngineTest, HomophoneKeyForCjkAndMixedQueries) {
+    EXPECT_EQ(PinyinEngine::GetInitials(L"薇信"), L"wx");
+    EXPECT_EQ(PinyinEngine::GetFullPinyin(L"薇信"), L"weixin");
+    EXPECT_EQ(PinyinEngine::BuildHomophoneKey(L"薇信"), L"weixin");
+    EXPECT_EQ(PinyinEngine::BuildHomophoneKey(L"wei信"), L"weixin");
+    EXPECT_EQ(PinyinEngine::BuildHomophoneKey(L"微信"), L"weixin");
+    EXPECT_EQ(PinyinEngine::BuildHomophoneKey(L"wei'信"), L"weixin");
+    // Pure ASCII queries keep the existing initials/full-pinyin path (empty key).
+    EXPECT_TRUE(PinyinEngine::BuildHomophoneKey(L"weixin").empty());
+    EXPECT_TRUE(PinyinEngine::BuildHomophoneKey(L"wx").empty());
+    EXPECT_TRUE(PinyinEngine::BuildHomophoneKey(L"").empty());
+}
+
+TEST(SearchExpressionTest, HomophoneToleranceMatchesChineseAndMixedQueries) {
+    FileRecord wechat;
+    wechat.fileName = L"微信.txt";
+    wechat.normalizedName = L"微信.txt";
+    // FileIndexStore keeps compact initials resident; full pinyin stays lazy.
+    wechat.pinyinInitials = L"wx.txt";
+    EXPECT_TRUE(SearchExpression::parse(L"微信").matches(wechat, L'C'));
+    EXPECT_TRUE(SearchExpression::parse(L"薇信").matches(wechat, L'C'));
+    EXPECT_TRUE(SearchExpression::parse(L"wei信").matches(wechat, L'C'));
+    EXPECT_TRUE(SearchExpression::parse(L"weixin").matches(wechat, L'C'));
+    EXPECT_TRUE(SearchExpression::parse(L"wx").matches(wechat, L'C'));
+    EXPECT_FALSE(SearchExpression::parse(L"文件").matches(wechat, L'C'));
+
+    // Disabling pinyin turns homophone tolerance off while literal matching stays.
+    SearchParseOptions noPinyin{false, false, false};
+    EXPECT_FALSE(SearchExpression::parse(L"薇信", noPinyin).matches(wechat, L'C'));
+    EXPECT_FALSE(SearchExpression::parse(L"wei信", noPinyin).matches(wechat, L'C'));
+    EXPECT_TRUE(SearchExpression::parse(L"微信", noPinyin).matches(wechat, L'C'));
+
+    // file:/folder: clauses share the same homophone tolerance.
+    FileRecord wechatFolder;
+    wechatFolder.fileName = L"微信";
+    wechatFolder.normalizedName = L"微信";
+    wechatFolder.isDirectory = true;
+    EXPECT_TRUE(SearchExpression::parse(L"folder:薇信").matches(wechatFolder, L'C'));
+    EXPECT_TRUE(SearchExpression::parse(L"file:薇信").matches(wechat, L'C'));
+    EXPECT_FALSE(SearchExpression::parse(L"file:薇信").matches(wechatFolder, L'C'));
+
+    // Records with precomputed pinyin (FileIndexStore path) also match.
+    FileRecord stored;
+    stored.fileName = L"薇信.docx";
+    stored.normalizedName = L"薇信.docx";
+    stored.pinyinInitials = L"wx.docx";
+    EXPECT_TRUE(SearchExpression::parse(L"微信").matches(stored, L'C'));
+    EXPECT_TRUE(SearchExpression::parse(L"wei信").matches(stored, L'C'));
+}
+
 // -----------------------------------------------------------------------------
 // 15. Everything 风格搜索表达式解析测试套件
 // -----------------------------------------------------------------------------
@@ -2506,6 +2556,63 @@ TEST(ContentExtractorMatrixTest, DocOle2CompoundBinaryFallbackExtractsChinese) {
     );
 }
 
+TEST(ContentExtractorMatrixTest, OfficeWpsPptxRtfEpubFormatCoverage) {
+    using namespace tools3000_content_search_test_helpers;
+    auto& engine = tools3000::service::content::ContentSearchEngine::instance();
+    tools3000::service::content::ContentTextCache::instance().clear();
+
+    for (const wchar_t* ext : {
+             L"doc", L"docx", L"xls", L"xlsx", L"ppt", L"pptx", L"pdf",
+             L"wps", L"et", L"dps", L"rtf", L"epub", L"odt", L"ods", L"odp"}) {
+        EXPECT_TRUE(engine.canSearchContent(ext)) << "missing content extractor for ."
+                                                   << tools3000::core::WinUtils::wstringToUtf8(ext);
+    }
+
+    wchar_t tempDir[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, tempDir);
+
+    struct Case {
+        const wchar_t* ext;
+        std::string entryName;
+        std::string xml;
+        std::wstring needle;
+    };
+    const std::vector<Case> cases = {
+        {L"wps", "wps/document.xml",
+         "<w:document><w:body><w:p><w:r><w:t>星云部署手册WPS核心</w:t></w:r></w:p></w:body></w:document>",
+         L"星云部署手册WPS核心"},
+        {L"et", "et/sharedStrings.xml",
+         "<sst><si><t>星云部署手册ET核心</t></si></sst>",
+         L"星云部署手册ET核心"},
+        {L"dps", "dps/slides/slide1.xml",
+         "<p:sld><a:t>星云部署手册DPS核心</a:t></p:sld>",
+         L"星云部署手册DPS核心"},
+        {L"pptx", "ppt/slides/slide1.xml",
+         "<p:sld><a:t>星云部署手册PPTX核心</a:t></p:sld>",
+         L"星云部署手册PPTX核心"},
+        {L"odt", "content.xml",
+         "<office:document-content><text:p>星云部署手册ODT核心</text:p></office:document-content>",
+         L"星云部署手册ODT核心"}
+    };
+
+    for (const auto& item : cases) {
+        const auto archive = buildZipArchive({{item.entryName, item.xml}}, /*useDeflate=*/true);
+        const std::wstring path = std::wstring(tempDir) + L"Tools3000_Test_Office_" +
+            std::to_wstring(GetCurrentProcessId()) + L"." + item.ext;
+        TempFileDeleter guard{path};
+        {
+            std::ofstream ofs(path, std::ios::binary);
+            ofs.write(reinterpret_cast<const char*>(archive.data()),
+                      static_cast<std::streamsize>(archive.size()));
+        }
+        std::vector<tools3000::service::content::ContentSnippet> snippets;
+        ASSERT_TRUE(engine.searchFile(path, std::vector<std::wstring>{item.needle}, false, snippets, 3))
+            << "ext: " << tools3000::core::WinUtils::wstringToUtf8(item.ext);
+        ASSERT_FALSE(snippets.empty());
+        EXPECT_NE(snippets[0].lineContent.find(item.needle), std::wstring::npos);
+    }
+}
+
 TEST(ContentTextCacheAndCancellationTest, CacheHitInvalidationOnModifyAndCooperativeCancel) {
     using namespace tools3000_content_search_test_helpers;
     auto& engine = tools3000::service::content::ContentSearchEngine::instance();
@@ -4117,6 +4224,43 @@ TEST(SearchPluginInteractionAndSettingsSyncTest, ReturnsFileNotFoundCodeAndPersi
     EXPECT_TRUE(callSync("search.toggleMaximized", nlohmann::json::object()).value("maximized", false));
     EXPECT_FALSE(callSync("search.resetPlacement", nlohmann::json::object()).value("maximized", true));
     EXPECT_FALSE(callSync("search.getMaximized", nlohmann::json::object()).value("maximized", true));
+
+    // 4. search.queryFiles：原始文件/内容通道（不混入本地 app/bookmark/command 融合）
+    const auto emptyFiles = callSync("search.queryFiles", {{"query", ""}, {"category", "file"}});
+    EXPECT_TRUE(emptyFiles.value("available", false));
+    EXPECT_EQ(emptyFiles.value("status", ""), "ready");
+    EXPECT_TRUE(emptyFiles.value("results", nlohmann::json::array()).empty());
+    EXPECT_FALSE(emptyFiles.value("hasMore", true));
+
+    const auto badFiles = callSync("search.queryFiles", {{"query", 123}});
+    EXPECT_EQ(badFiles.value("status", ""), "error");
+    EXPECT_FALSE(badFiles.value("available", true));
+
+    const auto filteredFiles = callSync("search.queryFiles", {
+        {"query", "report"},
+        {"category", "file"},
+        {"filters", {
+            {"kind", "doc"},
+            {"time", "7d"},
+            {"size", "small"},
+            {"location", "C:"},
+            {"ext", "py"}
+        }},
+        {"sort", "name"},
+        {"sortDir", "asc"},
+        {"limit", 5},
+        {"offset", 0},
+        {"autoStart", false}
+    });
+    EXPECT_TRUE(filteredFiles.contains("available"));
+    EXPECT_TRUE(filteredFiles.contains("status"));
+    EXPECT_TRUE(filteredFiles.contains("error"));
+    EXPECT_TRUE(filteredFiles.contains("elapsedMs"));
+    EXPECT_TRUE(filteredFiles.contains("hasMore"));
+    ASSERT_TRUE(filteredFiles.contains("results") && filteredFiles["results"].is_array());
+    for (const auto& item : filteredFiles["results"]) {
+        EXPECT_FALSE(item.contains("resultType"));
+    }
 }
 
 TEST(SearchServiceWakeupNonBlockingTest, MarkMetadataDirtyAndFastConcurrentDbStats) {
@@ -4755,6 +4899,7 @@ TEST(ExternalApiPolicyTest, EnforcesReadOnlyActionsAndSensitiveCredentialBlockli
 
 #include "search/BrowserBookmarkIndex.h"
 #include "search/LauncherBackend.h"
+#include "search/LauncherFileSearch.h"
 
 TEST(LauncherBackendTest, ParsesEverythingPrefixesWithoutStealingDrivePaths) {
     using tools3000::search::parseLauncherDiskQuery;
@@ -4986,6 +5131,276 @@ TEST(LauncherBackendTest, KeepsExactAliasAheadOfFrecencyAndEverythingFailureVisi
     activated.status = LauncherActivationStatus::Activated;
     activated.shouldHide = true;
     EXPECT_TRUE(shouldHideAfterLauncherActivation(activated));
+}
+
+TEST(LauncherBackendTest, GpuiInlineFileQueriesSkipEverythingPlaceholder) {
+    using tools3000::search::LauncherBackend;
+
+    LauncherBackend backend;
+    const auto explicitFile = backend.query("file:report", "file", 0, /*inlineFileResults=*/true);
+    EXPECT_TRUE(explicitFile.rows.empty());
+    EXPECT_FALSE(explicitFile.routesToEverything);
+
+    const auto emptyFileCategory = backend.query("", "file", 0, true);
+    EXPECT_TRUE(emptyFileCategory.rows.empty());
+    EXPECT_FALSE(emptyFileCategory.routesToEverything);
+
+    for (const char* query : {"D:\\repo\\Tools3000", "content:report", "folder:docs", "regex:^a.*"}) {
+        const auto result = backend.query(query, "all", 0, true);
+        EXPECT_TRUE(result.rows.empty()) << "query: " << query;
+        EXPECT_FALSE(result.routesToEverything) << "query: " << query;
+    }
+
+    // Legacy Win32 caller keeps the Everything placeholder routing.
+    const auto legacy = backend.query("file:report", "file", 0);
+    EXPECT_TRUE(legacy.routesToEverything);
+    ASSERT_FALSE(legacy.rows.empty());
+    EXPECT_EQ(legacy.rows[0].resultType, "everything");
+}
+
+TEST(LauncherFileSearchTest, ParsesFiltersAndBuildsServiceQuery) {
+    using namespace tools3000::search::launcher_files;
+
+    const nlohmann::json params = {
+        {"query", "  报告  "},
+        {"category", "file"},
+        {"filters", {
+            {"kind", "doc"},
+            {"time", "today"},
+            {"size", "large"},
+            {"location", "D:/work"},
+            {"ext", ".py;.JS"}
+        }},
+        {"sort", "date"},
+        {"sortDir", "asc"},
+        {"limit", 999},
+        {"offset", 3},
+        {"searchMode", "both"},
+        {"pinyinEnabled", false},
+        {"matchPath", true},
+        {"caseSensitive", true},
+        {"contentCustomExts", {"foo"}},
+        {"contentDisabledExts", {"bar"}}
+    };
+    const auto request = parseSearchRequest(params);
+    EXPECT_EQ(request.query, "报告");
+    EXPECT_EQ(request.category, "file");
+    EXPECT_EQ(request.filters.kind, "doc");
+    EXPECT_EQ(request.filters.time, "today");
+    EXPECT_EQ(request.filters.size, "large");
+    EXPECT_EQ(request.filters.location, "D:/work");
+    EXPECT_EQ(request.filters.ext, ".py;.JS");
+    EXPECT_EQ(request.sort, "date");
+    EXPECT_EQ(request.sortDir, "asc");
+    EXPECT_EQ(request.limit, kMaxLimit);
+    EXPECT_EQ(request.offset, 3u);
+    EXPECT_TRUE(request.hasSearchMode);
+    EXPECT_EQ(request.searchMode, "both");
+    EXPECT_TRUE(request.hasPinyinEnabled);
+    EXPECT_FALSE(request.pinyinEnabled);
+    EXPECT_TRUE(request.hasMatchPath);
+    EXPECT_TRUE(request.matchPath);
+    EXPECT_TRUE(request.hasCaseSensitive);
+    EXPECT_TRUE(request.caseSensitive);
+    EXPECT_TRUE(request.hasContentCustomExts);
+    EXPECT_EQ(request.contentCustomExts, std::vector<std::string>{"foo"});
+    EXPECT_TRUE(request.hasContentDisabledExts);
+    EXPECT_EQ(request.contentDisabledExts, std::vector<std::string>{"bar"});
+
+    const auto defaults = parseSearchRequest(nlohmann::json::object());
+    EXPECT_EQ(defaults.limit, kDefaultLimit);
+    EXPECT_EQ(defaults.offset, 0u);
+    EXPECT_EQ(defaults.sort, "relevance");
+    EXPECT_EQ(defaults.sortDir, "desc");
+    EXPECT_EQ(defaults.filters.kind, "all");
+    EXPECT_EQ(defaults.category, "all");
+    EXPECT_EQ(parseSearchRequest(nlohmann::json{{"limit", 0}, {"offset", 999999}}).limit, kDefaultLimit);
+    EXPECT_EQ(parseSearchRequest(nlohmann::json{{"offset", 999999}}).offset, kMaxOffset);
+    EXPECT_EQ(parseSearchRequest(nlohmann::json{
+        {"filters", {{"kind", "bogus"}, {"time", "bogus"}, {"size", "bogus"}}}}).filters.kind, "all");
+    EXPECT_EQ(parseSearchRequest(nlohmann::json{{"filters", {{"time", "bogus"}}}}).filters.time, "any");
+    EXPECT_EQ(parseSearchRequest(nlohmann::json{{"filters", {{"size", "bogus"}}}}).filters.size, "any");
+
+    const std::string query = buildEffectiveQuery(request);
+    EXPECT_EQ(query.rfind("报告 ext:doc;dot;docx", 0), 0u) << query;
+    EXPECT_NE(query.find("dm:today"), std::string::npos) << query;
+    EXPECT_NE(query.find("size:>100mb"), std::string::npos) << query;
+    EXPECT_NE(query.find("path:\"D:\\work\""), std::string::npos) << query;
+    EXPECT_NE(query.find("ext:py;js"), std::string::npos) << query;
+
+    // Drive-only location becomes a drive token; user syntax stays verbatim.
+    SearchRequest driveRequest;
+    driveRequest.query = "regex:^a.* *.docx ext:py";
+    driveRequest.filters.location = "c:\\";
+    driveRequest.filters.kind = "folder";
+    driveRequest.filters.size = "small";
+    const std::string driveQuery = buildEffectiveQuery(driveRequest);
+    EXPECT_EQ(driveQuery.rfind("regex:^a.* *.docx ext:py folder: size:<10mb C:", 0), 0u) << driveQuery;
+
+    SearchRequest contentRequest;
+    contentRequest.query = "合同";
+    contentRequest.filters.kind = "content";
+    EXPECT_EQ(buildEffectiveQuery(contentRequest), "合同");
+
+    // Empty query never produces a filter-only service query.
+    SearchRequest emptyRequest;
+    emptyRequest.filters.kind = "doc";
+    EXPECT_TRUE(buildEffectiveQuery(emptyRequest).empty());
+}
+
+TEST(LauncherFileSearchTest, ResolvesSearchModeAndClassifiesKinds) {
+    using namespace tools3000::search::launcher_files;
+
+    SearchRequest request;
+    EXPECT_EQ(resolveSearchMode(request), "name");
+    request.category = "file";
+    EXPECT_EQ(resolveSearchMode(request), "name");
+    request.category = "content";
+    EXPECT_EQ(resolveSearchMode(request), "content");
+    request.category = "all";
+    request.filters.kind = "content";
+    EXPECT_EQ(resolveSearchMode(request), "content");
+    request.hasSearchMode = true;
+    request.searchMode = "both";
+    EXPECT_EQ(resolveSearchMode(request), "both");
+
+    EXPECT_EQ(kindForPath("C:\\Docs\\报告.DOCX", false), "doc");
+    EXPECT_EQ(kindForPath("C:\\Pics\\a.png", false), "image");
+    EXPECT_EQ(kindForPath("C:\\Videos\\a.mp4", false), "video");
+    EXPECT_EQ(kindForPath("C:\\Music\\a.flac", false), "audio");
+    EXPECT_EQ(kindForPath("C:\\Pack\\a.7z", false), "archive");
+    EXPECT_EQ(kindForPath("C:\\Code\\main.py", false), "code");
+    EXPECT_EQ(kindForPath("C:\\Data\\blob.bin", false), "other");
+    EXPECT_EQ(kindForPath("C:\\Docs", true), "folder");
+    EXPECT_EQ(extensionOfPath("C:\\Docs\\报告.DOCX"), "docx");
+    EXPECT_TRUE(extensionOfPath("C:\\Docs.v2\\README").empty());
+    EXPECT_EQ(directoryOfPath("C:\\Docs\\报告.docx"), "C:\\Docs");
+    EXPECT_EQ(directoryOfPath("C:\\报告.docx"), "C:\\");
+}
+
+TEST(LauncherFileSearchTest, SortsAndPaginatesServiceResults) {
+    using namespace tools3000::search::launcher_files;
+
+    auto makeItems = []() {
+        return nlohmann::json::array({
+            {{"name", "beta.txt"}, {"path", "C:\\a\\beta.txt"}, {"size", 300}, {"lastWriteTime", 30}},
+            {{"name", "Alpha.docx"}, {"path", "C:\\a\\Alpha.docx"}, {"size", 100}, {"lastWriteTime", 10}},
+            {{"name", "gamma.png"}, {"path", "C:\\a\\gamma.png"}, {"size", 200}, {"lastWriteTime", 20}},
+        });
+    };
+
+    auto results = makeItems();
+    sortServiceResults(results, "name", "asc");
+    EXPECT_EQ(results[0].value("name", ""), "Alpha.docx");
+    EXPECT_EQ(results[1].value("name", ""), "beta.txt");
+    EXPECT_EQ(results[2].value("name", ""), "gamma.png");
+    sortServiceResults(results, "name", "desc");
+    EXPECT_EQ(results[0].value("name", ""), "gamma.png");
+
+    results = makeItems();
+    sortServiceResults(results, "size", "asc");
+    EXPECT_EQ(results[0].value("name", ""), "Alpha.docx");
+    EXPECT_EQ(results[2].value("name", ""), "beta.txt");
+    sortServiceResults(results, "size", "desc");
+    EXPECT_EQ(results[0].value("name", ""), "beta.txt");
+
+    results = makeItems();
+    sortServiceResults(results, "date", "asc");
+    EXPECT_EQ(results[0].value("name", ""), "Alpha.docx");
+    EXPECT_EQ(results[2].value("name", ""), "beta.txt");
+    sortServiceResults(results, "date", "desc");
+    EXPECT_EQ(results[0].value("name", ""), "beta.txt");
+
+    results = makeItems();
+    sortServiceResults(results, "type", "asc");
+    EXPECT_EQ(results[0].value("name", ""), "Alpha.docx");
+    EXPECT_EQ(results[1].value("name", ""), "gamma.png");
+    EXPECT_EQ(results[2].value("name", ""), "beta.txt");
+
+    results = makeItems();
+    sortServiceResults(results, "relevance", "asc");
+    EXPECT_EQ(results[0].value("name", ""), "gamma.png");
+    results = makeItems();
+    sortServiceResults(results, "relevance", "desc");
+    EXPECT_EQ(results[0].value("name", ""), "beta.txt");
+
+    results = makeItems();
+    bool hasMore = false;
+    const auto page1 = paginateServiceResults(results, 1, 2, &hasMore);
+    ASSERT_EQ(page1.size(), 2u);
+    EXPECT_FALSE(hasMore);
+    const auto page2 = paginateServiceResults(results, 0, 2, &hasMore);
+    ASSERT_EQ(page2.size(), 2u);
+    EXPECT_TRUE(hasMore);
+    const auto page3 = paginateServiceResults(results, 10, 2, &hasMore);
+    EXPECT_TRUE(page3.empty());
+    EXPECT_FALSE(hasMore);
+}
+
+TEST(LauncherFileSearchTest, MapsServiceItemsToLauncherRows) {
+    using namespace tools3000::search::launcher_files;
+
+    const nlohmann::json fileItem = {
+        {"name", "报告.docx"},
+        {"path", "D:\\Docs\\报告.docx"},
+        {"isDirectory", false},
+        {"size", 2048},
+        {"lastWriteTime", 133485408000000000ull}
+    };
+    const auto fileRow = launcherRowFromFileServiceItem(fileItem);
+    EXPECT_EQ(fileRow.id, "file:D:\\Docs\\报告.docx");
+    EXPECT_EQ(fileRow.title, "报告.docx");
+    EXPECT_EQ(fileRow.subtitle, "D:\\Docs");
+    EXPECT_EQ(fileRow.path, "D:\\Docs\\报告.docx");
+    EXPECT_EQ(fileRow.iconPath, "D:\\Docs\\报告.docx");
+    EXPECT_EQ(fileRow.action, "open");
+    EXPECT_EQ(fileRow.resultType, "file");
+    EXPECT_EQ(fileRow.source, "file");
+    EXPECT_EQ(fileRow.size, 2048u);
+    EXPECT_EQ(fileRow.modifiedUnixMs, 1704067200000ll);
+    EXPECT_FALSE(fileRow.isDirectory);
+    EXPECT_EQ(fileRow.extension, "docx");
+    EXPECT_EQ(fileRow.kind, "doc");
+    EXPECT_FALSE(fileRow.contentMatch);
+    EXPECT_FALSE(fileRow.hasPreview);
+    EXPECT_TRUE(fileRow.snippets.empty());
+
+    const nlohmann::json contentItem = {
+        {"name", "合同.pdf"},
+        {"path", "D:\\Docs\\合同.pdf"},
+        {"isDirectory", false},
+        {"size", 4096},
+        {"lastWriteTime", 133485408000000000ull},
+        {"contentRelevanceTier", 1},
+        {"contentRelevanceScore", 95},
+        {"snippets", nlohmann::json::array({
+            {{"lineNumber", 3}, {"lineContent", "甲方应于签署后付款"}, {"matchOffset", 2}, {"matchLength", 2}}
+        })}
+    };
+    const auto contentRow = launcherRowFromFileServiceItem(contentItem);
+    EXPECT_EQ(contentRow.resultType, "content");
+    EXPECT_TRUE(contentRow.contentMatch);
+    EXPECT_TRUE(contentRow.hasPreview);
+    ASSERT_EQ(contentRow.snippets.size(), 1u);
+    EXPECT_EQ(contentRow.snippets[0].lineNumber, 3u);
+    EXPECT_EQ(contentRow.snippets[0].lineContent, "甲方应于签署后付款");
+    EXPECT_EQ(contentRow.snippets[0].matchOffset, 2u);
+    EXPECT_EQ(contentRow.snippets[0].matchLength, 2u);
+
+    const nlohmann::json folderItem = {
+        {"name", "Docs"},
+        {"path", "D:\\Docs"},
+        {"isDirectory", true},
+        {"size", 0},
+        {"lastWriteTime", 0}
+    };
+    const auto folderRow = launcherRowFromFileServiceItem(folderItem);
+    EXPECT_EQ(folderRow.resultType, "folder");
+    EXPECT_TRUE(folderRow.isDirectory);
+    EXPECT_EQ(folderRow.kind, "folder");
+    EXPECT_TRUE(folderRow.extension.empty());
+    EXPECT_EQ(folderRow.modifiedUnixMs, 0);
+    EXPECT_EQ(folderRow.subtitle, "D:\\");
 }
 
 TEST(BrowserBookmarkIndexTest, ParsesZeroConflictPrefixAndSearchesChromiumJson) {
@@ -5699,6 +6114,54 @@ TEST(InstalledAppIndexTest, MatchesWordBoundaryShortcutsTargetDirsAndCuratedAlia
         L"visual studio code", L"visual studio code"));
     EXPECT_FALSE(tools3000::search::text_match::uninstallDisplayNameMatchesLauncherTitle(
         L"encode", L"code"));
+}
+
+TEST(InstalledAppIndexTest, HomophoneChineseAndMixedQueriesMatchApps) {
+    using namespace tools3000::search;
+
+    const std::vector<InstalledAppEntry> entries = {
+        InstalledAppIndex::buildEntryForMatching(
+            "微信",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\微信.lnk",
+            "start_menu",
+            "D:\\soft\\Tencent\\WeChat\\WeChat.exe"),
+        InstalledAppIndex::buildEntryForMatching(
+            "微信输入法",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\微信输入法.lnk",
+            "start_menu",
+            "C:\\Program Files\\Tencent\\WeType\\wetype.exe"),
+        InstalledAppIndex::buildEntryForMatching(
+            "记事本",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\记事本.lnk",
+            "start_menu",
+            "C:\\Windows\\System32\\notepad.exe")
+    };
+
+    // Chinese homophone query: 薇信 -> 微信
+    const auto homophone = InstalledAppIndex::searchEntriesToJson(entries, "薇信", 5, false, true);
+    ASSERT_FALSE(homophone.empty());
+    EXPECT_EQ(homophone[0].value("name", ""), "微信");
+    EXPECT_TRUE(homophone[0].value("exactAliasMatch", false));
+
+    // Mixed CJK + ASCII query: wei信 -> 微信
+    const auto mixed = InstalledAppIndex::searchEntriesToJson(entries, "wei信", 5, false, true);
+    ASSERT_FALSE(mixed.empty());
+    EXPECT_EQ(mixed[0].value("name", ""), "微信");
+
+    // Existing full-pinyin / initials paths keep working.
+    for (const char* query : {"weixin", "wx", "微信"}) {
+        const auto hits = InstalledAppIndex::searchEntriesToJson(entries, query, 5, false, true);
+        ASSERT_FALSE(hits.empty()) << "query: " << query;
+        EXPECT_EQ(hits[0].value("name", ""), "微信") << "query: " << query;
+    }
+
+    // Unrelated CJK query must not match by homophone noise.
+    EXPECT_TRUE(InstalledAppIndex::searchEntriesToJson(entries, "文件", 5, false, true).empty());
+    // Pinyin disabled: literal CJK still matches, homophone does not.
+    EXPECT_TRUE(InstalledAppIndex::searchEntriesToJson(entries, "薇信", 5, false, false).empty());
+    const auto literal = InstalledAppIndex::searchEntriesToJson(entries, "微信", 5, false, false);
+    ASSERT_FALSE(literal.empty());
+    EXPECT_EQ(literal[0].value("name", ""), "微信");
 }
 
 TEST(InstalledAppIndexTest, HidesLauncherJunkUnlessQueryAsks) {
@@ -7405,6 +7868,8 @@ TEST(SearchPluginAsyncRegistrationContractTest, GetIndexGenerationMarkedAsyncAnd
     ASSERT_NE(asyncListStart, std::string::npos);
     const std::string asyncListSlice = content.substr(asyncListStart, asyncBlockPos - asyncListStart);
     EXPECT_NE(asyncListSlice.find("\"search.getIndexGeneration\""), std::string::npos);
+    EXPECT_NE(asyncListSlice.find("\"search.queryFiles\""), std::string::npos);
+    EXPECT_NE(content.find("mb.registerHandler(\"search.queryFiles\""), std::string::npos);
 
     // search.batchGetIcons 必须携带条数硬上限与时间预算护栏，杜绝机械盘单批锁死 IPC worker 18 秒
     EXPECT_NE(content.find("kMaxBatchIconItems"), std::string::npos);

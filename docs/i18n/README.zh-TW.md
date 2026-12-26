@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+<img src="../images/brand-mark-squircle-512.png" alt="Qiankun" width="96" height="96" />
 
-# Tools3000
+# Qiankun
+
+**Qiankun（袖里乾坤）** — Tools3000 的新顯示名稱
 
 **輕量、原生的 Windows 多合一桌面效率工具集**
 
@@ -21,14 +23,18 @@
 
 <br />
 
-Tools3000 將日常高頻使用的**檔案/應用/系統工具與原站圖示書籤搜尋（含即時刷新、3 檔記憶體模式與命令列/MCP）、文件內容搜尋、重啟不遺失的剪貼簿歷史、檔案對話框內嵌即搜、檔案佔用解鎖、捲動長擷圖、精準擷圖標註、桌面釘選貼圖與群組管理、8 國語言自動離線識字與原位擷圖翻譯、螢幕錄影（自動運鏡演播室，支援匯出 WeChat GIF、動態 WebP 與 MP4）、全域滑鼠手勢與 Rust 輕量看圖器**整合為單一原生軟體。核心功能 100% 本機離線執行、完整支援中文及多語系安裝資料夾與使用者名稱，待機僅佔約十餘 MB 記憶體（搜尋背景支援閒置 0 MB 休眠），同時適配個人電腦（`x64` / `ARM64`）與 Windows Server 多使用者併發辦公環境。
+Qiankun 將日常高頻使用的**檔案/應用/系統工具與原站圖示書籤搜尋（含即時刷新、3 檔記憶體模式與命令列/MCP）、文件內容搜尋、重啟不遺失的剪貼簿歷史、檔案對話框內嵌即搜、檔案佔用解鎖、捲動長擷圖、精準擷圖標註、桌面釘選貼圖與群組管理、8 國語言自動離線識字與原位擷圖翻譯、螢幕錄影（自動運鏡演播室，支援匯出 WeChat GIF、動態 WebP 與 MP4）、全域滑鼠手勢與 Rust 輕量看圖器**整合為單一原生軟體。核心功能 100% 本機離線執行、完整支援中文及多語系安裝資料夾與使用者名稱，待機僅佔約十餘 MB 記憶體（搜尋背景支援閒置 0 MB 休眠），同時適配個人電腦（`x64` / `ARM64`）與 Windows Server 多使用者併發辦公環境。
+
+> **名稱與相容性** — **Qiankun（袖里乾坤）** 是 **Tools3000** 的新顯示名稱。內部識別碼與相容路徑維持不變：`Tools3000.exe`、`Tools3000Core.dll`、`Tools3000_Service.exe`、`%LOCALAPPDATA%\Tools3000`、設定鍵、具名管道、互斥鎖、AUMID、排程工作、外掛 DLL 名稱、CLI 名稱與儲存庫名稱。
+>
+> **升級方向** — 內建 NTFS 索引取代 Everything、全文搜尋、預覽、工作列搜尋框、雙擊 `Ctrl`。這些是本輪 Qiankun 升級的方向，本文不宣稱已經驗證的結果。
 
 ---
 
 ## 核心功能一覽
 
 <p align="center">
-  <img src="../images/zh-TW/feature_bento_overview.png" alt="Tools3000 十五大核心功能一圖速覽" width="100%" />
+  <img src="../images/zh-TW/feature_bento_overview.png" alt="Qiankun 十五大核心功能一圖速覽" width="100%" />
 </p>
 
 ---
@@ -38,7 +44,7 @@ Tools3000 將日常高頻使用的**檔案/應用/系統工具與原站圖示書
 1 款原生 C++20 + Rust 微核心 vs 8 款主流獨立效率軟體——基於 Windows 11 實機、**308.5 萬真實檔案**與 **40 組單軟體實體隔離實測**，Private WS、Private Commit 與 GPU 顯存零隱藏完整揭露：
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-zh.svg" alt="Tools3000 vs 8 款分立效率軟體：實機隔離記憶體基準與同軸即時時間線對比" width="100%" />
+  <img src="../images/compare/memory-showdown-zh.svg" alt="Qiankun vs 8 款分立效率軟體：實機隔離記憶體基準與同軸即時時間線對比" width="100%" />
 </p>
 
 > **互動式對比與完整報告**：開啟 **[11 款同類軟體實機對比與自由記憶體測算（tools3000.org/compare.html）](https://tools3000.org/compare.html?lang=zh)**，下滑查看 **[8 賽道工作峰值對比與一軟替代清單](#一軟替代清單)**，或檢視 **[完整 40 組實機測試報告](../BENCHMARK_AND_COMPARISON.md)**。
@@ -144,7 +150,7 @@ Tools3000 將日常高頻使用的**檔案/應用/系統工具與原站圖示書
 | **文字擴展器** | 在任意 Windows 應用輸入簡短觸發詞（如 `;date`、`;now`、`;sig`）瞬間展開完整片語與 15 類動態巨集（含 `{{date+Nd}}` 天數偏移、本地化星期 `{{weekday}}`、`{{uuid}}`、`{{timestamp}}`、`{{user}}`、剪貼簿與 `{{cursor}}` 游標定位）；預設相容中日韓全形符號觸發、支援保留觸發邊界鍵與即時展開預覽，內建密碼管理器自動避讓與隱私排除標記，關閉時零掛鉤零記憶體佔用。 |
 | **視窗管理套件（按需 · 預設關閉）** | 純 Rust + Slint Fluent 獨立引擎（零 WebView2、零 GPU 顯存，未開啟時零處理程序零佔用）：雙層共視 **SnapZones 分割**與 1:1 等比磁吸畫布、**工作區（Workspaces）** 4px 正紅細邊快照與桌面捷徑、自由拖縮 **視窗速切器（`Alt+Tab` 1–9 直達搜尋 & 獨立同應用 `Alt+``）**，以及零延遲焦點/置頂邊框。 |
 | **CapsLayer 引導改鍵（按需 · 預設關閉）** | 將 `CapsLock` 升級為主鍵區方向鍵（`I/J/K/L`）、編輯層與快速鍵引導層，支援依前景應用自動切換鍵位設定；預設關閉零掛鉤，啟用時附帶輸入法習慣提示。 |
-| **檔案對話框助手** | 在 Windows「開啟 / 另存新檔 / 選擇資料夾」及 Tools3000 自身彈窗上方自動顯示快捷導覽列，像 Listary 一樣直接輸入搜目錄一鍵跳轉，並嚴格保護另存檔名不被覆蓋。 |
+| **檔案對話框助手** | 在 Windows「開啟 / 另存新檔 / 選擇資料夾」及 Qiankun 自身彈窗上方自動顯示快捷導覽列，像 Listary 一樣直接輸入搜目錄一鍵跳轉，並嚴格保護另存檔名不被覆蓋。 |
 | **檔案佔用解鎖** | 刪不掉檔案時一鍵找出佔用程式：在檔案總管右鍵檔案或資料夾（可選僅按住 `Shift + 右鍵` 顯示）、搜尋結果右鍵，或在設定頁內直接選取檔案/資料夾，即可秒查佔用行程並一鍵安全解鎖；平時零記憶體常駐，不改動系統底層，關閉自動清理右鍵項。 |
 | **捲動長擷圖** | 網頁、文件與聊天紀錄自動捲動無縫拼接，右側即時預覽，支援首尾無損裁切（隨時可拖回還原）與長圖原位標註。 |
 | **精準擷圖標註** | `F1` 自動吸附視窗與介面控制項，支援像素級取色、預設虛線光學放大鏡、6 種箭頭、自癒步驟序號、隱私馬賽克、美化分享外框、自動複製與自動儲存獨立開關，並支援 `Shift + F1` / `R` 快速重用固定與歷史選區。 |
@@ -153,7 +159,7 @@ Tools3000 將日常高頻使用的**檔案/應用/系統工具與原站圖示書
 | **錄影與自動運鏡演播室** | 螢幕錄影聯動鍵鼠回顯，停止即進入演播室——滑鼠點擊處智慧自動運鏡聚焦，搭配多款質感背景與聲波時間軸剪輯；支援一鍵匯出 **MP4**、**WeChat 直傳 GIF**（自動播放小圖 / 可雙擊放大高畫質大圖分檔）與**高畫質動態 WebP**。 |
 | **全域滑鼠手勢** | 按住右鍵一劃即可切換分頁、上一頁或關閉視窗；預設開啟「劃動中途停頓自動取消」防誤觸，支援「執行程式」精準切回已有視窗（含 Chrome 多開不同設定檔）、不放鍵瞬發、螢幕邊緣滾輪調音量/亮度、8 秒彩蛋、全螢幕遊戲自動避讓與 Lua 擴充。 |
 | **簡報特效與遠端控制助手** | 投屏清透鍵帽與雙擊 `Ctrl` 聚光燈；mstsc、RustDesk、ToDesk、AnyDesk 等遠端桌面熱鍵直通與卡鍵一鍵釋放；側邊欄左下角內建自動替敏感資訊打碼的「問題回饋」與診斷匯出通道。 |
-| **Picasa 圖片檢視器（Rust 復刻 · 選用）** | 基於 Rust + Direct2D 復刻的經典 Picasa 輕量圖片檢視器（**非原版 Google Picasa 全功能套件**）。**單檔不到 2 MB、零外部執行庫相依，既可隨 Tools3000 使用也可直接單獨複製出去完全獨立執行**；安裝預設不勾選，勾選或於設定頁啟用即自動關聯全部 41 種支援的圖片格式（附經典拍立得圖示與原生深淺自適應 Direct2D 關聯面板）。在還原原版游標阻尼縮放、膠片縮圖漣漪、關閉收攏與全螢幕交叉疊化幻燈片的同時，**補足了原版缺少的現代功能**：4K High-DPI 100%–250%+ 實體像素銳度與 60–240Hz VSync 硬體算圖、WebP / AVIF / HEIC / SVG / QOI / DDS / 主流相機 RAW 解碼、動圖逐幀與倍速控制、水平／垂直無損鏡像翻轉及全 8 語種介面。 |
+| **Picasa 圖片檢視器（Rust 復刻 · 選用）** | 基於 Rust + Direct2D 復刻的經典 Picasa 輕量圖片檢視器（**非原版 Google Picasa 全功能套件**）。**單檔不到 2 MB、零外部執行庫相依，既可隨 Qiankun 使用也可直接單獨複製出去完全獨立執行**；安裝預設不勾選，勾選或於設定頁啟用即自動關聯全部 41 種支援的圖片格式（附經典拍立得圖示與原生深淺自適應 Direct2D 關聯面板）。在還原原版游標阻尼縮放、膠片縮圖漣漪、關閉收攏與全螢幕交叉疊化幻燈片的同時，**補足了原版缺少的現代功能**：4K High-DPI 100%–250%+ 實體像素銳度與 60–240Hz VSync 硬體算圖、WebP / AVIF / HEIC / SVG / QOI / DDS / 主流相機 RAW 解碼、動圖逐幀與倍速控制、水平／垂直無損鏡像翻轉及全 8 語種介面。 |
 
 ---
 
@@ -182,7 +188,7 @@ scoop install tools3000/tools3000
 
 ### 安全校驗與信任說明
 
-Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](../../.github/SECURITY.md)**）：
+Qiankun 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](../../.github/SECURITY.md)**）：
 
 1. **SHA-256 完整性校驗**：下載後可在 PowerShell 核對雜湊並與 `SHA256SUMS.txt` 比對：
    ```powershell
@@ -201,11 +207,11 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 
 我是 **Everything** 十多年的老用戶；擷圖軟體最早用 **QQ、微信擷圖**，後來換到標註方便的 **FastStone Capture**，再之後換到可以貼圖的 **Snipaste**，後來因為需要捲動長擷圖、擷圖放大鏡效果與文字辨識，又換到了 **PixPin**；滑鼠手勢從 **WGestures** 用到 **WGestures 2**；錄影軟體也前前後後換過許多款，中途還試過微軟的 **PowerToys** 工具套件，但總還是少那麼幾塊核心拼圖，最後依然得同時常駐好幾個工具。
 
-至於看圖軟體，國產看圖工具大多充滿彈窗廣告與捆綁推廣；Google 停更 **Picasa** 後，我也在網上試過不少替代品——像是 **FastStone Image Viewer**，甚至 **Everything** 官方推出的看圖工具（Void Image Viewer）——但用下來總覺得少了 Picasa 那種行雲流水的跟手操作與靈魂動效，最後索性放棄，改回湊合使用 Windows 內建相片應用。趁著打造 Tools3000，便用 Rust + Direct2D 把最懷念的經典 Picasa 輕量檢視器親手復刻回來（不到 2 MB 單檔零相依、亦可獨立使用），並補足原版欠缺的高分屏銳度與現代格式支援。
+至於看圖軟體，國產看圖工具大多充滿彈窗廣告與捆綁推廣；Google 停更 **Picasa** 後，我也在網上試過不少替代品——像是 **FastStone Image Viewer**，甚至 **Everything** 官方推出的看圖工具（Void Image Viewer）——但用下來總覺得少了 Picasa 那種行雲流水的跟手操作與靈魂動效，最後索性放棄，改回湊合使用 Windows 內建相片應用。趁著打造 Qiankun，便用 Rust + Direct2D 把最懷念的經典 Picasa 輕量檢視器親手復刻回來（不到 2 MB 單檔零相依、亦可獨立使用），並補足原版欠缺的高分屏銳度與現代格式支援。
 
-某天看著 Windows 系統匣裡排成一串的圖示，心想：**要是能把它們合併成一個軟體就好了。** 再加上日常使用一直被幾個痛點困擾——PixPin 的文字辨識在辨識率與速度上始終不如微信；WGestures 從某一天起總會在螢幕上殘留一個很小的文字框擋住畫面，只有重啟軟體才能消除。趁著 AI 時代到來，我決定自己動手，借助 AI 一步步打造出這款多合一效率工具 **Tools3000**。
+某天看著 Windows 系統匣裡排成一串的圖示，心想：**要是能把它們合併成一個軟體就好了。** 再加上日常使用一直被幾個痛點困擾——PixPin 的文字辨識在辨識率與速度上始終不如微信；WGestures 從某一天起總會在螢幕上殘留一個很小的文字框擋住畫面，只有重啟軟體才能消除。趁著 AI 時代到來，我決定自己動手，借助 AI 一步步打造出這款多合一效率工具 **Qiankun**。
 
-給各位潛在使用者一個真誠的交代：在公開前我已經**重度自用了 4 個月**，一邊漸進式開發新功能，一邊陸續修掉日常踩到的各種問題。一開始仍開著舊軟體備援，Tools3000 哪裡不好用就先切回去，修好再切回來；**而現在，我的系統匣終於清靜了，只留下 Tools3000 這一個軟體。**
+給各位潛在使用者一個真誠的交代：在公開前我已經**重度自用了 4 個月**，一邊漸進式開發新功能，一邊陸續修掉日常踩到的各種問題。一開始仍開著舊軟體備援，Qiankun 哪裡不好用就先切回去，修好再切回來；**而現在，我的系統匣終於清靜了，只留下 Qiankun 這一個軟體。**
 
 當然，考量到實際桌面環境與使用情境的複雜性，難免還是會遇到新問題。在 AI 時代，無論是透過 **[GitHub Issues](https://github.com/yuan278501381/Tools3000/issues) 把問題回報給我**，還是**直接參與共創（Pull Request）**，都非常歡迎一起把它越磨越順手。
 
@@ -213,10 +219,10 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 
 ## 一軟替代清單
 
-老牌專精軟體各有深厚累積，Tools3000 的目標並非否定它們，而是用**一個介面統一、零廣告零付費牆的原生程序**，涵蓋日常 90%+ 高頻組合情境，讓系統匣重回清靜：
+老牌專精軟體各有深厚累積，Qiankun 的目標並非否定它們，而是用**一個介面統一、零廣告零付費牆的原生程序**，涵蓋日常 90%+ 高頻組合情境，讓系統匣重回清靜：
 
 <p align="center">
-  <img src="../images/compare/memory-workload-3state-zh.svg" alt="Tools3000 vs 競品：8 大真實工作負載 3 態記憶體生命週期對比（基線 T0 -> 峰值 Peak -> +30s / +60s）" width="100%" />
+  <img src="../images/compare/memory-workload-3state-zh.svg" alt="Qiankun vs 競品：8 大真實工作負載 3 態記憶體生命週期對比（基線 T0 -> 峰值 Peak -> +30s / +60s）" width="100%" />
 </p>
 
 > **互動式對比與完整報告**：開啟 **[11 款同類軟體對比中心與自由記憶體測算](https://tools3000.org/compare.html?lang=zh)**（支援 Private WS / Commit 雙口徑與 1v1 競品對決），或閱讀 **[完整實機基準與 11 款對比矩陣報告](../BENCHMARK_AND_COMPARISON.md)**。
@@ -224,10 +230,10 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 > <details>
 > <summary><b>展開檢視：8 大賽道平替與誠實邊界全景圖</b></summary>
 > <br />
-> <img src="../images/compare/feature-landscape-zh.svg" alt="Tools3000 8 大賽道覆蓋與誠實邊界圖譜" width="100%" />
+> <img src="../images/compare/feature-landscape-zh.svg" alt="Qiankun 8 大賽道覆蓋與誠實邊界圖譜" width="100%" />
 > </details>
 
-| 常見獨立工具 | Tools3000 涵蓋的日常高頻情境 | 仍建議保留或搭配原工具的專精情境 |
+| 常見獨立工具 | Qiankun 涵蓋的日常高頻情境 | 仍建議保留或搭配原工具的專精情境 |
 | :--- | :--- | :--- |
 | **Everything** | `Alt + Space` 毫秒級全磁碟檔名、拼音、`bm:` 瀏覽器書籤與 `content:` 文件內文穿透搜尋，內建 350 KB 純 Rust CLI / MCP Server，按需啟動不拖慢開機 | 需要 HTTP/ETP 區網共享搜尋、EXIF/影音全屬性欄索引，或強綁定既有 `es.exe` 第三方腳本語法 |
 | **Ditto / Windows `Win + V` 剪貼簿** | `Alt + V` 純 Rust 原子持久化剪貼簿歷史（重開機不遺失），支援 `Shift / Ctrl` 批次按序合併貼上與刪除、HTML/RTF 富文字、自訂分組、內嵌編輯與 `Alt + 1..9` 秒貼 | 需要多台電腦間的區網剪貼簿即時同步，或海量歷史項目的雲端帳號漫遊 |
@@ -247,7 +253,7 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 
 > 以下 28 項能力皆可獨立開關（關閉即 0 行程 / 0 掛鉤 / 0 記憶體）；亦可前往 **[互動式 28 項平替工作台](https://tools3000.org/compare.html?lang=zh#atomic)** 即時搜尋篩選。
 
-| 場景域 | 具體原子功能 | 常見獨立替代軟體 | Tools3000 實裝與平替結論（免費開源） |
+| 場景域 | 具體原子功能 | 常見獨立替代軟體 | Qiankun 實裝與平替結論（免費開源） |
 | :--- | :--- | :--- | :--- |
 | 搜尋與預覽 | **1. 全磁碟檔案毫秒搜尋** | Everything / Listary | `Alt+Space` 308 萬 NTFS 毫秒秒搜，支援 0M 休眠；需 HTTP/ETP 區網共享留 Everything |
 | 搜尋與預覽 | **2. 文件內文全文搜尋** | AnyTXT / Everything 1.5 | `content:` Rust SIMD 直搜 PDF/Office/程式碼內文，雲端檔零水合（直接平替） |
@@ -340,7 +346,7 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
  <picture>
    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date&theme=dark" />
    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
-   <img alt="Tools3000 Star History Chart" src="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
+   <img alt="Qiankun Star History Chart" src="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
  </picture>
 </a>
 
@@ -348,7 +354,7 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 
 ## 開源致謝
 
-Tools3000 感謝以下開源專案、開源模型社群與公益基礎設施的支持：
+Qiankun 感謝以下開源專案、開源模型社群與公益基礎設施的支持：
 
 - **開源程式碼簽章**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**。
 - **核心開源函式庫**：**[FFmpeg](https://ffmpeg.org/)**（含 `x264`、`libvpx`、`Opus`、`OpenH264`）、**[OpenCV](https://opencv.org/)**、**[Slint](https://slint.dev/)**、**[Lua](https://www.lua.org/)** 與 **[sol2](https://github.com/ThePhD/sol2)**、**[spdlog](https://github.com/gabime/spdlog)**、**[fmt](https://github.com/fmtlib/fmt)**、**[nlohmann/json](https://github.com/nlohmann/json)**、**[React](https://react.dev/)**、**[Lucide Icons](https://lucide.dev/)** 與 **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**（完整授權條文與 SBOM 隨發佈檔附於 `THIRD_PARTY_NOTICES.txt` 與 `SBOM.spdx.json`）。
@@ -362,4 +368,4 @@ Tools3000 感謝以下開源專案、開源模型社群與公益基礎設施的�
 - **開發與安全**：原始碼編譯與外掛 SDK 見 **[開發者指南](../DEVELOPER.md)**，安全驗證與漏洞揭露見 **[SECURITY.md](../../.github/SECURITY.md)**，版本更新紀錄見 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**。
 - **合法用途聲明**：內建截圖文字編輯與影像清理僅限合法文件排版、截圖翻譯與示範隱私脫敏，嚴禁用於偽造金融憑證、對話紀錄、公文證件或移除他人版權標示（詳見 **[SECURITY.md](../../.github/SECURITY.md)**）。
 - **開源授權**：本專案採用 **[GNU GPL v3.0](../../LICENSE)** 開源釋出（附 [Windows / WebView2 連結豁免](../../LICENSE-EXCEPTION.md)）。
-- **版權聲明**：`Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)
+- **版權聲明**：`Copyright (c) 2026 Yy1 (yuan278501381) & Qiankun contributors` · [@yuan278501381](https://github.com/yuan278501381)

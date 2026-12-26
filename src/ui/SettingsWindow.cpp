@@ -450,8 +450,8 @@ bool SettingsWindow::createWindow(HINSTANCE hInstance) {
     const bool zh = preferChinese();
     const bool elevated = tools3000::core::WinUtils::isCurrentProcessElevated();
     const wchar_t* title = zh
-        ? (elevated ? L"Tools3000 设置 (管理员)" : L"Tools3000 设置")
-        : (elevated ? L"Tools3000 Settings (Administrator)" : L"Tools3000 Settings");
+        ? (elevated ? L"Qiankun 设置 (管理员)" : L"Qiankun 设置")
+        : (elevated ? L"Qiankun Settings (Administrator)" : L"Qiankun Settings");
 
     m_hwnd = CreateWindowExW(
         WS_EX_APPWINDOW,
@@ -681,8 +681,8 @@ void SettingsWindow::refreshLabels() {
     if (m_hwnd) {
         const bool elevated = tools3000::core::WinUtils::isCurrentProcessElevated();
         SetWindowTextW(m_hwnd, zh
-            ? (elevated ? L"Tools3000 设置 (管理员)" : L"Tools3000 设置")
-            : (elevated ? L"Tools3000 Settings (Administrator)" : L"Tools3000 Settings"));
+            ? (elevated ? L"Qiankun 设置 (管理员)" : L"Qiankun 设置")
+            : (elevated ? L"Qiankun Settings (Administrator)" : L"Qiankun Settings"));
     }
     SetWindowTextW(m_title, zh ? L"设置" : L"Settings");
     SetWindowTextW(m_navGeneral, zh ? L"常规" : L"General");
@@ -695,7 +695,7 @@ void SettingsWindow::refreshLabels() {
     SetWindowTextW(m_hideTray, zh ? L"隐藏托盘图标" : L"Hide tray icon");
     SetWindowTextW(m_trayLeftLabel, zh ? L"托盘左键" : L"Tray left click");
     SetWindowTextW(m_logLabel, zh ? L"日志级别" : L"Log level");
-    SetWindowTextW(m_quit, zh ? L"退出 Tools3000" : L"Quit Tools3000");
+    SetWindowTextW(m_quit, zh ? L"退出 Qiankun" : L"Quit Qiankun");
     SetWindowTextW(m_hint, zh
         ? L"关闭本窗口只会隐藏，程序仍在运行。隐藏托盘后，可不带 --silent 再启动一次来打开设置。"
         : L"Closing this window only hides it. If the tray icon is hidden, launch again without --silent to open settings.");
@@ -1301,7 +1301,7 @@ LRESULT CALLBACK SettingsWindow::windowProc(HWND hwnd, UINT msg, WPARAM wParam, 
             if (wasVisible && !hideTray) {
                 const bool zh = tools3000::core::isUiLanguageChinese();
                 tools3000::tray::TrayIcon::instance().showNotification(
-                    L"Tools3000",
+                    L"Qiankun",
                     zh ? L"已收到系统托盘，程序仍在运行。右键托盘图标可以退出。"
                        : L"Minimized to the notification area. Right-click the tray icon to exit.");
             }

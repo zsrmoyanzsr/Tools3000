@@ -820,7 +820,7 @@ bool StudioPreviewWindow::ensureWindowCreated() {
     m_hwnd = CreateWindowExW(
         WS_EX_APPWINDOW,
         kStudioWndClass,
-        L"Tools3000 Studio",
+        L"Qiankun Studio",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         posX, posY, fitted.cx, fitted.cy,
         nullptr, nullptr, hInst, this);
@@ -976,7 +976,7 @@ bool StudioPreviewWindow::showPreparingOverlay(double recordedDurationSec) {
 
     SetTimer(m_hwnd, kPlaybackTimerId, kTimerIntervalMs, nullptr);
     const bool isZhTitle = tools3000::core::NativeThemePalette::isUiLanguageChinese();
-    SetWindowTextW(m_hwnd, isZhTitle ? L"Tools3000 录屏演播室 - 正在准备..." : L"Tools3000 Studio - Preparing...");
+    SetWindowTextW(m_hwnd, isZhTitle ? L"Qiankun 录屏演播室 - 正在准备..." : L"Qiankun Studio - Preparing...");
     RedrawWindow(m_hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
     return true;
 }
@@ -1254,7 +1254,7 @@ bool StudioPreviewWindow::showSession(
 
     SetTimer(m_hwnd, kPlaybackTimerId, kTimerIntervalMs, nullptr);
     const bool isZhReady = tools3000::core::NativeThemePalette::isUiLanguageChinese();
-    SetWindowTextW(m_hwnd, isZhReady ? L"Tools3000 录屏演播室" : L"Tools3000 Studio");
+    SetWindowTextW(m_hwnd, isZhReady ? L"Qiankun 录屏演播室" : L"Qiankun Studio");
     RedrawWindow(m_hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
 
     LOG_INFO("StudioPreviewWindow opened: raw={}, deckFrames={}, proxyJpegKB={}, zoomSegments={}, wallpapers={}",

@@ -12,6 +12,7 @@
 #include "search/GhostDownloadBridge.h"
 #include "search/InstalledAppIndex.h"
 #include "search/LinkOpenRules.h"
+#include "search/LauncherFileSearch.h"
 #include "search/SearchInteractionHandlers.h"
 #include "search/SearchPropertyExtractor.h"
 #include "search/SearchQueryConfigUtils.h"
@@ -1256,7 +1257,7 @@ static nlohmann::json buildLocalFusedResultsShared(
                     mixedCommands.push_back({
                         {"name", wsName},
                         {"path", "ws://" + wsId},
-                        {"directory", "Tools3000 Workspaces"},
+                        {"directory", "Qiankun Workspaces"},
                         {"extension", ""},
                         {"isDirectory", false},
                         {"size", 0},
@@ -1682,6 +1683,209 @@ public:
                 fallbackResp["partialLocalResults"] = true;
             }
             return fallbackResp;
+        });
+
+        // 原始文件/内容搜索通道（供 GPUI 启动器 launcher.searchFiles 内联文件结果使用）：
+        // 不混入本地 app/bookmark/command 融合；filters 翻译为服务查询参数，排序/分页/hasMore
+        // 在返回前完成，结果保持搜索服务的原始 item 结构。
+        mb.registerHandler("search.queryFiles", [](const nlohmann::json& params) -> nlohmann::json {
+            using namespace tools3000::search::launcher_files;
+            const auto started = std::chrono::steady_clock::now();
+            const auto elapsedMs = [&started]() -> std::uint64_t {
+                return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - started).count());
+            };
+            const auto makeResponse = [&](const char* status, bool available,
+                                          std::string error = {}) -> nlohmann::json {
+                return {
+                    {"available", available},
+                    {"status", status},
+                    {"error", std::move(error)},
+                    {"elapsedMs", elapsedMs()},
+                    {"hasMore", false},
+                    {"results", nlohmann::json::array()},
+                };
+            };
+
+            if (!params.is_object()) {
+                return makeResponse("error", false, "search params must be an object");
+            }
+            if (params.contains("query") && !params["query"].is_string()) {
+                return makeResponse("error", false, "query must be a string");
+            }
+            if (!validStringArray(params, "contentCustomExts",
+                                  tools3000::service::search_limits::MaxFormatItems,
+                                  tools3000::service::search_limits::MaxFormatUtf8Bytes) ||
+                !validStringArray(params, "contentDisabledExts",
+                                  tools3000::service::search_limits::MaxFormatItems,
+                                  tools3000::service::search_limits::MaxFormatUtf8Bytes) ||
+                !validStringArray(params, "drives",
+                                  tools3000::service::search_limits::MaxDriveItems, 2) ||
+                !validStringArray(params, "excludes",
+                                  tools3000::service::search_limits::MaxExcludeItems,
+                                  tools3000::service::search_limits::MaxExcludeUtf8Bytes)) {
+                return makeResponse("error", false, "search options exceed their limits");
+            }
+
+            const auto request = parseSearchRequest(params);
+            if (request.query.empty()) {
+                return makeResponse("ready", true);
+            }
+            const std::string effectiveQuery = buildEffectiveQuery(request);
+            if (effectiveQuery.empty()) {
+                return makeResponse("ready", true);
+            }
+            if (effectiveQuery.size() > tools3000::service::search_limits::MaxQueryUtf8Bytes) {
+                return makeResponse("error", false, "query exceeds 1024-byte limit");
+            }
+
+            const std::string searchMode = resolveSearchMode(request);
+            const bool isContentSearch = searchMode == "content" || searchMode == "both" ||
+                                         tools3000::search::hasExplicitContentQuerySyntax(request.query);
+
+            std::size_t fetchLimit = static_cast<std::size_t>(request.offset) + request.limit + 1;
+            if (request.sort != "relevance") {
+                const std::size_t minPool = isContentSearch ? 120u : 300u;
+                fetchLimit = (std::max)(fetchLimit, minPool);
+            }
+            fetchLimit = (std::min)(fetchLimit, tools3000::service::search_limits::MaxResults);
+
+            auto& cfg = tools3000::core::ConfigManager::instance();
+            nlohmann::json serviceRequest = {
+                {"query", effectiveQuery},
+                {"searchMode", searchMode},
+                {"limit", fetchLimit},
+                {"progressive", false},
+                {"pinyinEnabled", request.hasPinyinEnabled
+                    ? request.pinyinEnabled
+                    : tools3000::search::resolveEffectivePinyinEnabled(cfg)},
+                {"matchPath", request.hasMatchPath
+                    ? request.matchPath
+                    : cfg.get<bool>("/search/matchPath", false)},
+                {"caseSensitive", request.hasCaseSensitive
+                    ? request.caseSensitive
+                    : cfg.get<bool>("/search/caseSensitive", false)},
+            };
+
+            const auto customExts = request.hasContentCustomExts
+                ? request.contentCustomExts
+                : getCustomContentExtsFromConfig();
+            if (!customExts.empty()) {
+                serviceRequest["contentCustomExts"] = customExts;
+            }
+            std::vector<std::string> disabledExts = getDisabledContentExtsFromConfig();
+            if (request.hasContentDisabledExts) {
+                nlohmann::json requested = {{"contentDisabledExts", request.contentDisabledExts}};
+                disabledExts = mergeDisabledContentExtensions(
+                    requested, disabledExts, tools3000::service::search_limits::MaxFormatItems);
+            }
+            if (!disabledExts.empty() || request.hasContentDisabledExts) {
+                serviceRequest["contentDisabledExts"] = disabledExts;
+            }
+
+            {
+                std::vector<std::string> mergedExcludes;
+                std::unordered_set<std::string> seenLower;
+                const auto appendExclude = [&](const std::string& rawItem) {
+                    const std::string expanded = expandClientUserEnvUtf8(
+                        rawItem, tools3000::service::search_limits::MaxExcludeUtf8Bytes);
+                    if (expanded.empty() ||
+                        expanded.size() > tools3000::service::search_limits::MaxExcludeUtf8Bytes) {
+                        return;
+                    }
+                    std::string key = expanded;
+                    std::replace(key.begin(), key.end(), '/', '\\');
+                    while (key.size() > 3 && key.back() == '\\') key.pop_back();
+                    std::transform(key.begin(), key.end(), key.begin(),
+                                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    if (seenLower.insert(key).second &&
+                        mergedExcludes.size() < tools3000::service::search_limits::MaxExcludeItems) {
+                        mergedExcludes.push_back(expanded);
+                    }
+                };
+                for (const auto& item : request.excludes) appendExclude(item);
+                for (const auto& item : getCustomExcludedPathsFromConfig()) appendExclude(item);
+                if (!mergedExcludes.empty()) serviceRequest["excludes"] = std::move(mergedExcludes);
+            }
+            if (!request.drives.empty()) {
+                serviceRequest["drives"] = request.drives;
+            }
+
+            if (g_searchPipe.empty()) {
+                return makeResponse("unavailable", false, "search service unavailable");
+            }
+            if (request.autoStart && !isAnySearchPipeReady(1)) {
+                if (!ensureSearchServiceRunning()) {
+                    const DWORD ensureError = GetLastError();
+                    if (ensureError == ERROR_NOT_SUPPORTED) {
+                        return makeResponse("unavailable", false,
+                                            "search service is attached to another Windows user or session");
+                    }
+                    const bool starting = ensureError == ERROR_TIMEOUT ||
+                                          g_serviceSpawnedByUs.load(std::memory_order_relaxed) ||
+                                          g_warmupInFlight.load(std::memory_order_acquire);
+                    return makeResponse(starting ? "starting" : "unavailable", false,
+                                        starting ? "search service starting" : "search service unavailable");
+                }
+            }
+
+            DWORD pipeError = ERROR_SUCCESS;
+            const DWORD queryTimeout = isContentSearch ? 120000u : 15000u;
+            auto response = querySearchService(serviceRequest.dump(), pipeError,
+                                               /*autoStart=*/false, queryTimeout);
+            if (response && !response->empty()) {
+                try {
+                    auto result = nlohmann::json::parse(*response);
+                    const bool isInit = jsonBool(result, "initializing", false);
+                    if (!isInit) {
+                        g_serviceConfirmedReady.store(true, std::memory_order_relaxed);
+                        if (!g_memoryPolicySynced.load(std::memory_order_acquire)) {
+                            (void)pushMemoryPolicyToRunningService(false);
+                        }
+                    }
+                    nlohmann::json results = nlohmann::json::array();
+                    if (const auto it = result.find("results"); it != result.end() && it->is_array()) {
+                        results = std::move(*it);
+                    }
+                    sortServiceResults(results, request.sort, request.sortDir);
+                    bool hasMore = false;
+                    auto page = paginateServiceResults(results, request.offset, request.limit, &hasMore);
+                    const std::string error = jsonString(result, "error");
+                    const bool failed = !isInit && !error.empty() && page.empty();
+                    nlohmann::json out = {
+                        {"available", !isInit && !failed},
+                        {"status", isInit ? "starting" : (failed ? "error" : "ready")},
+                        {"error", error},
+                        {"elapsedMs", jsonU64(result, "elapsedMs", elapsedMs())},
+                        {"hasMore", hasMore},
+                        {"results", std::move(page)},
+                    };
+                    if (result.contains("totalIndexedFiles")) {
+                        out["totalIndexedFiles"] = result["totalIndexedFiles"];
+                    }
+                    if (jsonBool(result, "cancelled", false)) out["cancelled"] = true;
+                    return out;
+                } catch (...) {
+                    LOG_ERROR("SearchPlugin: search.queryFiles 无法解析 JSON 结果");
+                    return makeResponse("error", false, "invalid search service response");
+                }
+            }
+
+            if (tools3000::search::isPipeTransientBusyError(pipeError)) {
+                return makeResponse("busy", true, "search service busy");
+            }
+            const bool isConfirmedReady = g_serviceConfirmedReady.load(std::memory_order_relaxed);
+            if (pipeError == ERROR_TIMEOUT && isConfirmedReady) {
+                return makeResponse("timeout", true, "search query timed out");
+            }
+            const bool isStarting = pipeError == ERROR_FILE_NOT_FOUND ||
+                                    g_warmupInFlight.load(std::memory_order_acquire) ||
+                                    (!isConfirmedReady &&
+                                     (pipeError == ERROR_TIMEOUT || g_serviceSpawnedByUs.load()));
+            const char* statusError = pipeError == ERROR_NOT_SUPPORTED
+                ? "search service is attached to another Windows user or session"
+                : (isStarting ? "search service starting" : "search service unavailable");
+            return makeResponse(isStarting ? "starting" : "unavailable", false, statusError);
         });
 
         // 0ms 纯进程内瞬搜通道（绝不触碰搜索服务管道，严守 DEMAND_START）：
@@ -2648,6 +2852,7 @@ public:
         // COM 线程亲和性，必须留在调用窗口的同步路径上；其内部需要时会自行异步。
         for (const char* method : {
                  "search.query",
+                 "search.queryFiles",
                  "search.queryLocalInstant",
                  "search.getIndexGeneration",
                  "search.getSettings",

@@ -1426,7 +1426,7 @@ LRESULT CALLBACK ShortcutHintOverlay::wndProc(
     if (message == WM_GETOBJECT) {
         return tools3000::core::accessibility::respondToOverlayUiaGetObject(
             hwnd, wParam, lParam,
-            {L"Tools3000.ShortcutHints", L"Contextual Tools3000 keyboard shortcut guide",
+            {L"Tools3000.ShortcutHints", L"Contextual Qiankun keyboard shortcut guide",
              tools3000::core::accessibility::OverlayUiaRole::Text, true},
             overlay ? overlay->accessibilityActions()
                     : std::vector<tools3000::core::accessibility::OverlayUiaAction>{});

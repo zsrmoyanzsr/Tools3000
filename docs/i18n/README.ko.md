@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+<img src="../images/brand-mark-squircle-512.png" alt="Qiankun" width="96" height="96" />
 
-# Tools3000
+# Qiankun
+
+**Qiankun（袖里乾坤）** — Tools3000의 새 표시 이름
 
 **가볍고 빠른 네이티브 Windows 올인원 생산성 도구 모음**
 
@@ -21,14 +23,18 @@
 
 <br />
 
-Tools3000은 매일 자주 쓰는 **초고속 파일·앱·시스템 도구 및 원본 아이콘 북마크 검색(실시간 반영·3단계 메모리·CLI / MCP 포함), 문서 본문 검색, 재부팅 후에도 유지되는 클립보드 기록, 파일 대화상자 내장 검색, 파일 잠금 해제, 자동 스크롤 긴 캡처, 정밀 스크린샷 주석, 화면 고정(핀) 및 그룹 관리, 8개국어 자동 오프라인 OCR·깔끔한 원위치 번역, 화면 녹화(자동 줌 스튜디오 · MP4 / 메신저용 GIF / 애니메이션 WebP 내보내기), 전역 마우스 제스처, Rust 경량 뷰어**를 하나의 네이티브 Windows 앱으로 통합했습니다. 핵심 기능은 100% 로컬 오프라인으로 동작하며 한국어 등 비영어 설치 폴더와 사용자 이름을 완벽히 지원합니다. 대기 메모리는 약 십수 MB 수준(검색 서비스 대기 시 0 MB 절전 가능)이며 개인 PC(`x64` / `ARM64`)와 Windows Server 다중 사용자 동시 작업 환경 모두에 최적화되어 있습니다.
+Qiankun은 매일 자주 쓰는 **초고속 파일·앱·시스템 도구 및 원본 아이콘 북마크 검색(실시간 반영·3단계 메모리·CLI / MCP 포함), 문서 본문 검색, 재부팅 후에도 유지되는 클립보드 기록, 파일 대화상자 내장 검색, 파일 잠금 해제, 자동 스크롤 긴 캡처, 정밀 스크린샷 주석, 화면 고정(핀) 및 그룹 관리, 8개국어 자동 오프라인 OCR·깔끔한 원위치 번역, 화면 녹화(자동 줌 스튜디오 · MP4 / 메신저용 GIF / 애니메이션 WebP 내보내기), 전역 마우스 제스처, Rust 경량 뷰어**를 하나의 네이티브 Windows 앱으로 통합했습니다. 핵심 기능은 100% 로컬 오프라인으로 동작하며 한국어 등 비영어 설치 폴더와 사용자 이름을 완벽히 지원합니다. 대기 메모리는 약 십수 MB 수준(검색 서비스 대기 시 0 MB 절전 가능)이며 개인 PC(`x64` / `ARM64`)와 Windows Server 다중 사용자 동시 작업 환경 모두에 최적화되어 있습니다.
+
+> **이름과 호환성** — **Qiankun（袖里乾坤）** 은 **Tools3000** 의 새 표시 이름입니다. 내부 식별자와 호환 경로는 그대로 유지됩니다: `Tools3000.exe`, `Tools3000Core.dll`, `Tools3000_Service.exe`, `%LOCALAPPDATA%\Tools3000`, 설정 키, 명명된 파이프, 뮤텍스, AUMID, 예약 작업, 플러그인 DLL 이름, CLI 이름, 저장소 이름.
+>
+> **업그레이드 방향** — Everything을 대체하는 내장 NTFS 인덱스, 전문 검색, 미리보기, 작업 표시줄 검색 상자, `Ctrl` 두 번 누르기. 이는 이번 Qiankun 주기의 계획된 방향이며, 검증된 결과를 주장하지 않습니다.
 
 ---
 
 ## 핵심 기능 한눈에 보기
 
 <p align="center">
-  <img src="../images/ko-KR/feature_bento_overview.png" alt="Tools3000 15대 핵심 기능 한눈에 보기" width="100%" />
+  <img src="../images/ko-KR/feature_bento_overview.png" alt="Qiankun 15대 핵심 기능 한눈에 보기" width="100%" />
 </p>
 
 ---
@@ -38,7 +44,7 @@ Tools3000은 매일 자주 쓰는 **초고속 파일·앱·시스템 도구 및 
 네이티브 C++20 + Rust 마이크로커널 1개 vs 개별 유틸리티 8종 — Windows 11 실기·**308만 파일** 환경에서 **40회 독립 격리 실측**(Private WS / Private Commit / GPU VRAM 투명 공개):
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
+  <img src="../images/compare/memory-showdown-en.svg" alt="Qiankun vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
 </p>
 
 > **인터랙티브 비교 및 메모리 계산**: **[11개 도구 비교 허브 및 스택 메모리 계산기 (tools3000.org/compare.html)](https://tools3000.org/compare.html?lang=en)**, **[8개 워크로드 피크 비교 및 대체 목록](#하나로-대체하는-도구-목록)**, 또는 **[전체 40회 실측 보고서](../BENCHMARK_AND_COMPARISON.md)**를 확인하세요.
@@ -144,7 +150,7 @@ Tools3000은 매일 자주 쓰는 **초고속 파일·앱·시스템 도구 및 
 | **텍스트 확장기** | 모든 Windows 앱에서 `;date`, `;now`, `;sig` 같은 짧은 키워드를 상용구 및 15종 동적 매크로(`{{date+Nd}}` 날짜 오프셋, 요일 `{{weekday}}`, `{{uuid}}`, `{{timestamp}}`, `{{user}}`, 클립보드, `{{cursor}}` 위치 지정)로 즉시 확장합니다. 전각/반각 기호 자동 호환, 구분 키 유지 옵션, 실시간 미리보기, 비밀번호 관리자 자동 제외 및 개인정보 제외 플래그를 지원하며 비활성 시 훅과 메모리 점유가 0입니다. |
 | **창 관리 스위트 (선택형 · 기본 꺼짐)** | 독립 Rust + Slint Fluent 엔진(WebView2·GPU VRAM 0, 비활성 시 프로세스·메모리 0): 이중 레이어 **SnapZones 분할** 및 1:1 자석 캔버스, **워크스페이스** 4px 붉은 테두리 캡처 + 바탕화면 바로가기, 자유 크기 조절 **Fluent Alt+Tab (1–9 즉시 이동 & 검색) / 동일 앱 Alt+`**, 무지연 포커스·고정 테두리. |
 | **CapsLayer 리더 키 매핑 (선택형 · 기본 꺼짐)** | `CapsLock`을 홈로우 방향키(`I/J/K/L`)·편집·단축키 레이어로 확장하고 활성 앱별 프로필을 자동 전환합니다. 기본 꺼짐(훅 0)이며 한영/입력기 습관 안내를 함께 제공합니다. |
-| **파일 대화상자 도우미** | Windows 열기/다른 이름으로 저장/폴더 선택 창과 Tools3000 자체 대화상자 상단에 빠른 이동 바를 자동 표시합니다. Listary 스타일로 폴더를 즉시 검색해 이동하며 저장 파일명은 안전하게 보호합니다. |
+| **파일 대화상자 도우미** | Windows 열기/다른 이름으로 저장/폴더 선택 창과 Qiankun 자체 대화상자 상단에 빠른 이동 바를 자동 표시합니다. Listary 스타일로 폴더를 즉시 검색해 이동하며 저장 파일명은 안전하게 보호합니다. |
 | **파일 잠금 해제** | 삭제되지 않는 파일을 잡고 있는 앱을 즉시 찾아 안전하게 해제합니다. 탐색기 우클릭(선택적으로 `Shift + 우클릭` 시에만 표시), 검색 결과 우클릭 또는 설정 내 전용 페이지에서 바로 파일을 선택해 검사할 수 있으며 평소 상주 메모리는 0 MB이고 끄면 우클릭 메뉴도 자동 정리됩니다. |
 | **자동 스크롤 긴 캡처** | 긴 웹페이지, 문서, 메신저 대화를 자동 스크롤로 매끄럽게 이어 붙입니다. 우측 실시간 미리보기, 상하단 무손실 자르기(언제든 드래그로 복원), 긴 이미지 직접 주석을 지원합니다. |
 | **정밀 스크린샷 주석** | `F1`으로 창과 UI 컨트롤에 자동 스냅해 캡처합니다. 픽셀 컬러 피커, 기본 점선 광학 돋보기, 6종 화살표, 자동 재정렬 번호, 프라이버시 모자이크, 공유 프레임, 자동 복사/자동 저장 개별 설정 및 `Shift + F1` / `R` 고정·최근 캡처 영역 재사용을 제공합니다. |
@@ -153,7 +159,7 @@ Tools3000은 매일 자주 쓰는 **초고속 파일·앱·시스템 도구 및 
 | **화면 녹화 및 스튜디오** | 키/클릭 오버레이가 포함된 화면 녹화 후 자동으로 스튜디오로 이동합니다. 클릭 지점 스마트 자동 줌, 프리미엄 배경, 파형 타임라인 편집을 지원하며 **MP4**, **메신저용 GIF**, **고화질 애니메이션 WebP**로 원클릭 내보내기가 가능합니다. |
 | **전역 마우스 제스처** | 우클릭 드래그만으로 탭 전환, 뒤로 가기, 창 닫기를 수행합니다. 실수 방지를 위한 '멈춤 자동 취소' 기본 활성, 기존 창 스마트 전환(Chrome 다중 프로필 구분 포함), 즉시 실행, 화면 가장자리 휠 볼륨/밝기, 8초 이스터에그, 게임 자동 우회, Lua 확장을 지원합니다. |
 | **프레젠테이션 및 원격 도우미** | 깔끔한 키 입력 표시 및 `Ctrl` 두 번 누르기 스포트라이트, mstsc·RustDesk·ToDesk·AnyDesk 원격 단축키 패스스루 및 키 걸림 해제, 좌측 하단 '피드백'에서 사용자 이름·IP·이메일 등을 자동 마스킹하는 진단 리포트 내보내기를 제공합니다. |
-| **Picasa 이미지 뷰어 (Rust 재구현 · 선택)** | Rust + Direct2D로 재구현한 클래식 경량 Picasa 이미지 뷰어입니다(**뷰어 전용 · 원본 Google Picasa 전체 기능 제품군 아님**). **2 MB 미만의 단일 실행 파일이자 외부 런타임 의존성 제로로 Tools3000과 함께 쓰거나 단독 복사해 독립 실행할 수 있습니다.** 설치 시 기본 비활성화되며 활성화하면 41종 지원 이미지 형식을 자동 연결합니다(클래식 폴라로이드 아이콘 및 다크/라이트 대응 Direct2D 설정 UI 포함). 커서 기준 부드러운 줌, 필름스트립 파동, 크로스 디졸브 슬라이드쇼를 충실히 재현하면서도 **원본에 없던 최신 기능을 보완**했습니다: 4K High-DPI(100%–250%+) 선명도, 60–240Hz VSync, WebP / AVIF / HEIC / SVG / QOI / DDS / 카메라 RAW 디코딩, 애니메이션 프레임 제어, 무손실 좌우/상하 반전 및 8개 언어 UI 지원. |
+| **Picasa 이미지 뷰어 (Rust 재구현 · 선택)** | Rust + Direct2D로 재구현한 클래식 경량 Picasa 이미지 뷰어입니다(**뷰어 전용 · 원본 Google Picasa 전체 기능 제품군 아님**). **2 MB 미만의 단일 실행 파일이자 외부 런타임 의존성 제로로 Qiankun과 함께 쓰거나 단독 복사해 독립 실행할 수 있습니다.** 설치 시 기본 비활성화되며 활성화하면 41종 지원 이미지 형식을 자동 연결합니다(클래식 폴라로이드 아이콘 및 다크/라이트 대응 Direct2D 설정 UI 포함). 커서 기준 부드러운 줌, 필름스트립 파동, 크로스 디졸브 슬라이드쇼를 충실히 재현하면서도 **원본에 없던 최신 기능을 보완**했습니다: 4K High-DPI(100%–250%+) 선명도, 60–240Hz VSync, WebP / AVIF / HEIC / SVG / QOI / DDS / 카메라 RAW 디코딩, 애니메이션 프레임 제어, 무손실 좌우/상하 반전 및 8개 언어 UI 지원. |
 
 ---
 
@@ -203,9 +209,9 @@ scoop install tools3000/tools3000
 
 이미지 뷰어도 마찬가지였습니다. 무료 뷰어는 상용 라이선스 팝업이나 광고·번들 설치가 잦았고, Google이 **Picasa**를 종료한 뒤 **FastStone Image Viewer**나 Everything 제작사의 이미지 뷰어(**Void Image Viewer**)까지 써 봤지만 Picasa 특유의 경쾌한 조작감과 애니메이션에는 못 미쳐 결국 Windows 기본 사진 앱으로 버티고 있었습니다. 그래서 Rust + Direct3D 11로 그리웠던 클래식 경량 Picasa 이미지 뷰어를 직접 재구현하고(2 MB 미만·외부 의존성 제로로 단독 실행 가능), 원본에 없던 4K 고해상도 DPI와 WebP/AVIF/HEIC/SVG/RAW 등 최신 포맷까지 모두 채워 넣었습니다.
 
-어느 날 Windows 시스템 트레이에 줄지어 떠 있는 여러 아이콘을 보며 **“광고·번들과 Electron 메모리 낭비 없이 이걸 전부 하나의 가벼운 네이티브 앱으로 합칠 수 없을까?”**라는 생각이 들었습니다. C++20 + Rust로 직접 설계해 메인 프로세스 대기 메모리를 약 **2~6 MB** 수준으로 줄인 올인원 도구가 바로 **Tools3000**입니다.
+어느 날 Windows 시스템 트레이에 줄지어 떠 있는 여러 아이콘을 보며 **“광고·번들과 Electron 메모리 낭비 없이 이걸 전부 하나의 가벼운 네이티브 앱으로 합칠 수 없을까?”**라는 생각이 들었습니다. C++20 + Rust로 직접 설계해 메인 프로세스 대기 메모리를 약 **2~6 MB** 수준으로 줄인 올인원 도구가 바로 **Qiankun**입니다.
 
-새로운 사용자분들께 솔직히 말씀드리면, 공개 전 **4개월 동안 직접 실사용하며** 점진적으로 기능을 추가하고 부딪힌 버그들을 하나씩 고쳐 왔습니다. 초반에는 기존 도구들을 같이 켜 두고 문제가 생기면 잠시 돌아갔다가 수정하곤 했지만, **이제 제 시스템 트레이는 말끔히 비워지고 Tools3000 단 하나만 남아 있습니다.**
+새로운 사용자분들께 솔직히 말씀드리면, 공개 전 **4개월 동안 직접 실사용하며** 점진적으로 기능을 추가하고 부딪힌 버그들을 하나씩 고쳐 왔습니다. 초반에는 기존 도구들을 같이 켜 두고 문제가 생기면 잠시 돌아갔다가 수정하곤 했지만, **이제 제 시스템 트레이는 말끔히 비워지고 Qiankun 단 하나만 남아 있습니다.**
 
 물론 실제 데스크톱 환경은 워낙 다양해 앞으로도 새로운 문제가 생길 수 있습니다. AI 시대에는 함께 다듬어 가기가 훨씬 쉬워졌습니다. **[GitHub Issues](https://github.com/yuan278501381/Tools3000/issues)로 문제를 제보**해 주시거나 **Pull Request로 함께 기여**해 주시면 감사하겠습니다.
 
@@ -213,10 +219,10 @@ scoop install tools3000/tools3000
 
 ## 하나로 대체하는 도구 목록
 
-단일 전문 도구들은 각자의 깊은 강점이 있습니다. Tools3000은 일상의 90% 이상을 차지하는 고빈도 작업을 **광고 없는 GPL-3.0 오픈소스 네이티브 앱 하나로 통합**하되, 전문 도구가 유리한 영역도 솔직히 안내합니다:
+단일 전문 도구들은 각자의 깊은 강점이 있습니다. Qiankun은 일상의 90% 이상을 차지하는 고빈도 작업을 **광고 없는 GPL-3.0 오픈소스 네이티브 앱 하나로 통합**하되, 전문 도구가 유리한 영역도 솔직히 안내합니다:
 
 <p align="center">
-  <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
+  <img src="../images/compare/memory-workload-3state-en.svg" alt="Qiankun vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
 </p>
 
 > **인터랙티브 비교 및 전체 보고서**: **[메모리 계산기 및 11개 도구 비교 허브](https://tools3000.org/compare.html?lang=en)**(Private WS / Commit 이중 지표, 1:1 대결, 경쟁 도구 고유 강점 필터 지원)를 열거나 **[실측 벤치마크 및 전체 비교 보고서](../BENCHMARK_AND_COMPARISON.md)**를 확인하세요.
@@ -224,10 +230,10 @@ scoop install tools3000/tools3000
 > <details>
 > <summary><b>8개 영역 대체 범위 및 솔직한 한계 한눈에 보기</b></summary>
 > <br />
-> <img src="../images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
+> <img src="../images/compare/feature-landscape-en.svg" alt="Qiankun 8-Category Feature Landscape and Honest Boundaries" width="100%" />
 > </details>
 
-| 기존 단독 도구 | Tools3000이 대체하는 일상 워크플로 | 기존 전문 도구 병행을 권장하는 경우 |
+| 기존 단독 도구 | Qiankun이 대체하는 일상 워크플로 | 기존 전문 도구 병행을 권장하는 경우 |
 | :--- | :--- | :--- |
 | **Everything** | `Alt + Space` 밀리초 파일명, `bm:` 브라우저 북마크 및 `content:` 문서 본문 검색, 350 KB 순수 Rust CLI / MCP 서버 내장 (온디맨드 구동) | HTTP/ETP 네트워크 공유 검색, EXIF 전 속성 정렬 또는 기존 `es.exe` 문법에 종속된 스크립트가 필요한 경우 |
 | **Ditto / Windows `Win + V` 클립보드** | `Alt + V` 순수 Rust 영구 클립보드 기록(재부팅 후 유지), `Shift / Ctrl` 순차 병합 붙여넣기·일괄 삭제, HTML/RTF 서식, 그룹, 인라인 편집 및 `Alt + 1..9` 즉시 붙여넣기 | 여러 PC 간 LAN 실시간 클립보드 동기화 또는 클라우드 계정 기반 기록 로밍이 필요한 경우 |
@@ -247,7 +253,7 @@ scoop install tools3000/tools3000
 
 > 모든 28가지 기능은 개별 ON/OFF 가능(끄면 프로세스 0 / 후킹 0 / 메모리 0)하며, 광고·번들 끼워팔기가 전혀 없습니다. **[인터랙티브 28개 기능 비교 허브](https://tools3000.org/compare.html?lang=en#atomic)**에서도 검색할 수 있습니다.
 
-| 영역 | 세부 기능 | 한국 사용자 친숙 도구 | Tools3000 구현 및 대체 결론 (광고·번들 제로 / GPL-3.0) |
+| 영역 | 세부 기능 | 한국 사용자 친숙 도구 | Qiankun 구현 및 대체 결론 (광고·번들 제로 / GPL-3.0) |
 | :--- | :--- | :--- | :--- |
 | 검색·미리보기 | **1. 초고속 전체 파일 검색** | Everything / Listary | `Alt+Space` 308만 NTFS 밀리초 검색(유휴 0MB 절전); HTTP/ETP 서버·비-NTFS는 Everything 병행 |
 | 검색·미리보기 | **2. 문서 본문 전문 검색** | Everything 1.5 / AnyTXT | `content:` Rust SIMD로 PDF/Office/코드 본문 즉시 스캔, 클라우드 미다운로드 (직접 대체) |
@@ -340,7 +346,7 @@ scoop install tools3000/tools3000
  <picture>
    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date&theme=dark" />
    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
-   <img alt="Tools3000 Star History Chart" src="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
+   <img alt="Qiankun Star History Chart" src="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
  </picture>
 </a>
 
@@ -348,7 +354,7 @@ scoop install tools3000/tools3000
 
 ## 감사 인사 (Acknowledgments)
 
-Tools3000은 아래의 훌륭한 오픈소스 프로젝트와 모델 커뮤니티를 바탕으로 만들어졌습니다:
+Qiankun은 아래의 훌륭한 오픈소스 프로젝트와 모델 커뮤니티를 바탕으로 만들어졌습니다:
 
 - **코드 서명**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
 - **핵심 오픈소스 라이브러리**: **[FFmpeg](https://ffmpeg.org/)** (`x264`, `libvpx`, `Opus`, `OpenH264` 포함), **[OpenCV](https://opencv.org/)**, **[Slint](https://slint.dev/)**, **[Lua](https://www.lua.org/)** & **[sol2](https://github.com/ThePhD/sol2)**, **[spdlog](https://github.com/gabime/spdlog)** / **[fmt](https://github.com/fmtlib/fmt)** / **[nlohmann/json](https://github.com/nlohmann/json)**, **[React](https://react.dev/)** & **[Lucide Icons](https://lucide.dev/)**, **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)** (전체 의존성 라이선스 전문과 SBOM은 배포 패키지의 `THIRD_PARTY_NOTICES.txt` 및 `SBOM.spdx.json`에 포함).
@@ -362,4 +368,4 @@ Tools3000은 아래의 훌륭한 오픈소스 프로젝트와 모델 커뮤니�
 - **개발 및 보안**: 빌드 안내와 SDK는 **[개발자 가이드](../DEVELOPER.md)**, 보안 정책은 **[SECURITY.md](../../.github/SECURITY.md)**, 릴리스 기록은 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**에서 확인하세요.
 - **적정 사용 안내**: 내장 텍스트 편집 및 이미지 정리 기능은 문서화·번역·데모 개인정보 가림 등 합법적 용도 전용입니다. 금융 기록, 대화 내역, 공문서 위조 또는 타인의 저작권 워터마크 제거에 사용하지 마세요 (자세한 내용: **[SECURITY.md](../../.github/SECURITY.md)**).
 - **라이선스**: **[GNU GPL v3.0](../../LICENSE)** 하에 배포됩니다 ([Windows / WebView2 링크 예외](../../LICENSE-EXCEPTION.md) 포함).
-- **저작권**: `Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)
+- **저작권**: `Copyright (c) 2026 Yy1 (yuan278501381) & Qiankun contributors` · [@yuan278501381](https://github.com/yuan278501381)

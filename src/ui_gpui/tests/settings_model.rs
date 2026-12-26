@@ -73,21 +73,26 @@ fn defaults_match_the_host_contract() {
         HotkeySettings::default(),
         HotkeySettings {
             toggle_clipboard: "Win+V".into(),
-            toggle_search: "Alt+Space".into(),
+            toggle_search: "Double+Ctrl".into(),
             screenshot: "Shift+Win+S".into(),
             paste_queue_paste: "Alt+Q".into(),
             paste_queue_record: "Alt+Shift+Q".into(),
             paste_queue_auto_fill: "".into(),
             pin_paste: "F3".into(),
-            toggle_spotlight: "Double+Ctrl".into(),
+            toggle_spotlight: "Double+Alt".into(),
         }
     );
     assert_eq!(
         SpotlightSettings::default(),
         SpotlightSettings {
             enabled: true,
-            trigger_hotkey: "Double+Ctrl".into(),
+            trigger_hotkey: "Double+Alt".into(),
         }
+    );
+    assert_eq!(hotkey_spec("Toggle Search").unwrap().default, "Double+Ctrl");
+    assert_eq!(
+        hotkey_spec("Toggle Spotlight").unwrap().default,
+        "Double+Alt"
     );
     assert!(DialogEnhancerSettings::default().enabled);
     assert!(!DialogEnhancerSettings::default().direct_type_in_explorer);
@@ -399,7 +404,8 @@ fn v2_settings_sections_default_when_missing_from_legacy_payloads() {
         state.clipboard.window_position_mode,
         WindowPositionMode::FollowMouse
     );
-    assert_eq!(state.hotkeys.toggle_spotlight, "Double+Ctrl");
+    assert_eq!(state.hotkeys.toggle_spotlight, "Double+Alt");
+    assert_eq!(state.hotkeys.toggle_search, "Double+Ctrl");
     assert_eq!(state.spotlight, SpotlightSettings::default());
     assert_eq!(state.dialog_enhancer, DialogEnhancerSettings::default());
     assert_eq!(state.appearance, Appearance::default());
@@ -634,9 +640,9 @@ fn dialog_spotlight_and_clipboard_patches_use_contract_methods() {
 fn hotkey_list_filters_and_orders_supported_names() {
     let response = json!([
         {"name": "WindowKit: Open Workspace Hub", "shortcut": "Ctrl+W", "registered": true, "armed": true},
-        {"name": "Toggle Spotlight", "shortcut": "Double+Ctrl", "registered": true, "armed": true, "conflict": false, "conflictType": "none", "conflictWith": ""},
+        {"name": "Toggle Spotlight", "shortcut": "Double+Alt", "registered": true, "armed": true, "conflict": false, "conflictType": "none", "conflictWith": ""},
         {"name": "Screenshot", "shortcut": "Shift+Win+S", "registered": false, "armed": false, "conflict": true, "conflictType": "external", "conflictWith": "被占用"},
-        {"name": "Toggle Search", "shortcut": "Alt+Space", "registered": true, "armed": true},
+        {"name": "Toggle Search", "shortcut": "Double+Ctrl", "registered": true, "armed": true},
         {"name": "Pause Gestures", "shortcut": "", "registered": false, "armed": false},
         {"name": "Dialog Quick Jump", "shortcut": "Ctrl+G", "registered": true, "armed": true}
     ]);

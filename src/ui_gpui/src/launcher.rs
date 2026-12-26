@@ -13,18 +13,29 @@ use gpui::{
     div, fill, img, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb, rgba,
     size, AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, CursorStyle, Element,
     ElementId, ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, FontWeight,
-    GlobalElementId, Hsla, Img, InteractiveElement, IntoElement, LayoutId, ObjectFit,
-    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, ShapedLine, SharedString,
-    Styled, StyledImage, TextAlign, TextInputAction, TextInputConfiguration, TextRun,
-    UTF16Selection, UnderlineStyle, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    GlobalElementId, HighlightStyle, Hsla, Img, InteractiveElement, IntoElement, LayoutId,
+    ObjectFit, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, ShapedLine,
+    SharedString, Styled, StyledImage, StyledText, TextAlign, TextInputAction,
+    TextInputConfiguration, TextRun, UTF16Selection, UnderlineStyle, Window, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions,
 };
 use serde_json::{json, Value};
 
+#[path = "launcher_preview.rs"]
+mod preview;
+
 use crate::bridge::{Bridge, HostMessage, HostResponse};
 use crate::launcher_model::{
-    evaluate_local_query, parse_activation_result, should_hide_after_activation,
-    LauncherActivationResult, LauncherCategory, LauncherEmptyHint, LauncherQueryResult,
-    LauncherQueryState, LauncherRow, LOCAL_CALC_ACTION, LOCAL_WEB_ACTION,
+    current_unix_ms, effective_file_kind, evaluate_local_query, format_duration_ms,
+    format_file_size, format_modified_date, highlight_ranges, is_file_like_row, is_url_path,
+    launcher_row_identity, merge_search_rows, parse_activation_result, row_has_content_match,
+    search_files_params, should_hide_after_activation, should_search_files,
+    snippet_highlight_ranges, LauncherActivationResult, LauncherCategory, LauncherEmptyHint,
+    LauncherFileKind, LauncherFileSearchState, LauncherFileSearchStatus, LauncherQueryResult,
+    LauncherQueryState, LauncherRow, LauncherSearchFilesResponse, LauncherSearchFilters,
+    LauncherSizeFilter, LauncherSort, LauncherSortDir, LauncherTab, LauncherTimeFilter,
+    LauncherViewMode, FILE_SEARCH_DEBOUNCE_MS, LOCAL_CALC_ACTION, LOCAL_WEB_ACTION,
+    PREVIEW_DEFAULT_MAX_CHARS, SEARCH_FILES_DEFAULT_LIMIT,
 };
 use crate::theme::{
     density_row_height, density_space, effective_density, layout as geometry,
@@ -40,6 +51,26 @@ pub(crate) const CAPABILITY: u32 = 1 << 0;
 const WINDOW_ID: &str = "launcher";
 const SHOW_GRACE_PERIOD: Duration = Duration::from_millis(250);
 const EMPTY_ROWS: usize = 1;
+const LAUNCHER_WIDE_WIDTH: f32 = 920.0;
+const LAUNCHER_WIDE_PREVIEW_WIDTH: f32 = 960.0;
+const LAUNCHER_PREVIEW_WIDTH: f32 = 360.0;
+const LAUNCHER_TOOLBAR_HEIGHT: f32 = 38.0;
+const LAUNCHER_SORTBAR_HEIGHT: f32 = 30.0;
+const LAUNCHER_GRID_COLUMNS: usize = 4;
+const LAUNCHER_GRID_VISIBLE_ROWS: usize = 3;
+const LAUNCHER_GRID_CARD_HEIGHT: f32 = 146.0;
+const LAUNCHER_GRID_GAP: f32 = 8.0;
+const LAUNCHER_GRID_TOP_PADDING: f32 = 6.0;
+const LAUNCHER_PREVIEW_MIN_HEIGHT: f32 = 480.0;
+const LAUNCHER_PREVIEW_HEADER_HEIGHT: f32 = 38.0;
+const LAUNCHER_MENU_WIDTH: f32 = 224.0;
+const LAUNCHER_MENU_ITEM_HEIGHT: f32 = 30.0;
+const LAUNCHER_MENU_PADDING: f32 = 4.0;
+const LAUNCHER_MENU_MAX_HEIGHT: f32 = 240.0;
+const LAUNCHER_MENU_MARGIN: f32 = 8.0;
+const LAUNCHER_WINDOW_MARGIN: f32 = 8.0;
+const LAUNCHER_PREVIEW_PADDING: f32 = 12.0;
+const PREVIEW_MAX_FRAMES: usize = 6;
 
 thread_local! {
     static LAUNCHER_WINDOW: RefCell<Option<WindowHandle<Launcher>>> = const { RefCell::new(None) };
@@ -106,6 +137,123 @@ fn launcher_height_with_context_menu(normal_height: f32, item_count: usize, poin
     }
 }
 
+fn toolbar_height_for(density: Density) -> f32 {
+    density_space(density, LAUNCHER_TOOLBAR_HEIGHT)
+}
+
+fn sortbar_height_for(density: Density) -> f32 {
+    density_space(density, LAUNCHER_SORTBAR_HEIGHT)
+}
+
+fn grid_card_height_for(density: Density) -> f32 {
+    density_row_height(density, LAUNCHER_GRID_CARD_HEIGHT)
+}
+
+fn grid_gap_for(density: Density) -> f32 {
+    density_space(density, LAUNCHER_GRID_GAP)
+}
+
+fn visible_row_capacity(view: LauncherViewMode) -> usize {
+    match view {
+        LauncherViewMode::List => geometry::LAUNCHER_MAX_VISIBLE_ROWS,
+        LauncherViewMode::Grid => LAUNCHER_GRID_COLUMNS * LAUNCHER_GRID_VISIBLE_ROWS,
+    }
+}
+
+fn visible_rows_for(rows: usize, view: LauncherViewMode) -> usize {
+    rows.clamp(EMPTY_ROWS, visible_row_capacity(view))
+}
+
+fn grid_view_rows(rows: usize) -> usize {
+    let total_rows = rows.div_ceil(LAUNCHER_GRID_COLUMNS);
+    total_rows.clamp(1, LAUNCHER_GRID_VISIBLE_ROWS)
+}
+
+fn list_viewport_height_for(density: Density, rows: usize, view: LauncherViewMode) -> f32 {
+    match view {
+        LauncherViewMode::List => visible_rows_for(rows, view) as f32 * row_height_for(density),
+        LauncherViewMode::Grid => {
+            let grid_rows = grid_view_rows(rows);
+            grid_rows as f32 * grid_card_height_for(density)
+                + grid_rows.saturating_sub(1) as f32 * grid_gap_for(density)
+                + LAUNCHER_GRID_TOP_PADDING
+        }
+    }
+}
+
+/// Pure app/bookmark tabs without preview stay at the compact 640 DIP width.
+/// File, content, all-with-files and preview layouts use the wide panel.
+fn launcher_is_wide(
+    tab: LauncherTab,
+    file_results: usize,
+    file_search_active: bool,
+    preview_visible: bool,
+) -> bool {
+    preview_visible
+        || matches!(tab, LauncherTab::File | LauncherTab::Content)
+        || (tab == LauncherTab::All && (file_results > 0 || file_search_active))
+}
+
+fn launcher_width_for(
+    tab: LauncherTab,
+    file_results: usize,
+    file_search_active: bool,
+    preview_visible: bool,
+) -> f32 {
+    if preview_visible {
+        LAUNCHER_WIDE_PREVIEW_WIDTH
+    } else if launcher_is_wide(tab, file_results, file_search_active, preview_visible) {
+        LAUNCHER_WIDE_WIDTH
+    } else {
+        geometry::LAUNCHER_WIDTH
+    }
+}
+
+fn launcher_height_for_panel(
+    density: Density,
+    rows: usize,
+    tab: LauncherTab,
+    view: LauncherViewMode,
+    file_results: usize,
+    file_search_active: bool,
+    preview_visible: bool,
+) -> f32 {
+    if !launcher_is_wide(tab, file_results, file_search_active, preview_visible) {
+        return launcher_height_for(density, rows);
+    }
+    let rows_height = list_viewport_height_for(density, rows, view);
+    let list_column = sortbar_height_for(density) + rows_height;
+    let content = if preview_visible {
+        list_column.max(density_space(density, LAUNCHER_PREVIEW_MIN_HEIGHT))
+    } else {
+        list_column
+    };
+    query_height_for(density)
+        + toolbar_height_for(density)
+        + content
+        + footer_height_for(density)
+        + bottom_gap_for(density)
+}
+
+/// Physical window geometry with DIP width/height clamped inside the work area.
+fn launcher_window_geometry(
+    work_area: WorkArea,
+    dpi: u32,
+    width_dip: f32,
+    height_dip: f32,
+) -> (i32, i32, i32, i32) {
+    let scale = dpi.max(96) as f32 / 96.0;
+    let margin = (LAUNCHER_WINDOW_MARGIN * scale).round() as i32;
+    let max_width = (work_area.width() - margin * 2).max(1);
+    let max_height = (work_area.height() - margin * 2).max(1);
+    let width = ((width_dip.max(1.0) * scale).round() as i32).clamp(1, max_width);
+    // Density-scaled heights are fractional DIP; round the physical height
+    // up so the last row and footer are never clipped by a sub-pixel shortfall.
+    let height = ((height_dip.max(1.0) * scale).ceil() as i32).clamp(1, max_height);
+    let (x, y) = launcher_position(work_area, width, height);
+    (x, y, width, height)
+}
+
 fn query_height() -> f32 {
     query_height_for(effective_density())
 }
@@ -147,6 +295,38 @@ fn launcher_scrollbar(first_visible: usize, total_rows: usize) -> Option<Scrollb
     launcher_scrollbar_for(effective_density(), first_visible, total_rows)
 }
 
+fn grid_scrollbar_for(
+    density: Density,
+    first_visible_item: usize,
+    total_items: usize,
+) -> Option<ScrollbarGeometry> {
+    if total_items == 0 {
+        return None;
+    }
+    let total_rows = total_items.div_ceil(LAUNCHER_GRID_COLUMNS);
+    let viewport_rows = total_rows.clamp(EMPTY_ROWS, LAUNCHER_GRID_VISIBLE_ROWS);
+    let card_height = grid_card_height_for(density);
+    let gap = grid_gap_for(density);
+    let row_pitch = card_height + gap;
+    let track_height = viewport_rows as f32 * row_pitch - gap + LAUNCHER_GRID_TOP_PADDING;
+    let content_height = total_rows as f32 * row_pitch - gap + LAUNCHER_GRID_TOP_PADDING;
+    let first_row = first_visible_item / LAUNCHER_GRID_COLUMNS;
+    ui_kit::vertical_scrollbar(
+        track_height,
+        track_height,
+        content_height,
+        first_row as f32 * row_pitch,
+    )
+}
+
+fn grid_scrollbar(
+    density: Density,
+    first_visible_item: usize,
+    total_items: usize,
+) -> Option<ScrollbarGeometry> {
+    grid_scrollbar_for(density, first_visible_item, total_items)
+}
+
 fn scrollbar_hit_test(
     position: (f32, f32),
     window_width: f32,
@@ -173,13 +353,7 @@ fn launcher_position(work_area: WorkArea, window_width: i32, window_height: i32)
 }
 
 fn launcher_geometry(work_area: WorkArea, dpi: u32, height: f32) -> (i32, i32, i32, i32) {
-    let scale = dpi.max(96) as f32 / 96.0;
-    let width = (geometry::LAUNCHER_WIDTH * scale).round() as i32;
-    // Density-scaled heights are fractional DIP; round the physical height
-    // up so the last row and footer are never clipped by a sub-pixel shortfall.
-    let height = (height * scale).ceil() as i32;
-    let (x, y) = launcher_position(work_area, width, height);
-    (x, y, width, height)
+    launcher_window_geometry(work_area, dpi, geometry::LAUNCHER_WIDTH, height)
 }
 
 fn query_params(query: &str, category: LauncherCategory) -> Value {
@@ -325,14 +499,6 @@ fn launcher_context_menu_position(
     )
 }
 
-fn keyboard_context_menu_pointer(row_index: usize, scroll_offset: usize) -> (f32, f32) {
-    let visible = row_index.saturating_sub(scroll_offset);
-    (
-        geometry::LAUNCHER_WIDTH * 0.5,
-        query_height() + visible as f32 * row_height() + row_height() * 0.5,
-    )
-}
-
 fn context_menu_key_action(
     key: &str,
     selected: usize,
@@ -447,6 +613,13 @@ fn parse_action_response(response: &HostResponse) -> Result<Option<String>, Stri
 }
 
 fn launcher_row_type_label(row: &LauncherRow) -> String {
+    if row.is_directory || row.kind.eq_ignore_ascii_case("folder") {
+        return "文件夹".into();
+    }
+    let extension = row.extension.trim().trim_start_matches('.');
+    if !extension.is_empty() {
+        return extension.to_ascii_uppercase();
+    }
     let kind = format!("{} {}", row.result_type, row.action).to_ascii_lowercase();
     if kind.contains("calculator") || kind.contains("calc") {
         return "计算".into();
@@ -538,6 +711,25 @@ fn parse_query_response(
         return Err(LauncherQueryError::HostRejected(response.status));
     }
     serde_json::from_value(response.body.clone()).map_err(|_| LauncherQueryError::InvalidResponse)
+}
+
+fn parse_search_files_response(
+    response: &HostResponse,
+) -> Result<LauncherSearchFilesResponse, String> {
+    let detail = response
+        .body
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|detail| !detail.is_empty());
+    if response.status != 0 {
+        return Err(match detail {
+            Some(detail) => format!("文件搜索失败：{detail}（错误码 {}）", response.status),
+            None => format!("文件搜索失败（错误码 {}）", response.status),
+        });
+    }
+    serde_json::from_value(response.body.clone())
+        .map_err(|_| "文件搜索服务返回了无法识别的数据".to_owned())
 }
 
 fn ime_reserves_key(marked_range: &Option<Range<usize>>, key: &str, control: bool) -> bool {
@@ -745,7 +937,10 @@ fn launcher_footer_hints() -> AnyElement {
         .child("打开")
         .child("·")
         .child(footer_keycap("Ctrl+Enter"))
-        .child("Everything")
+        .child("打开位置")
+        .child("·")
+        .child(footer_keycap("Alt+P"))
+        .child("预览")
         .child("·")
         .child(footer_keycap("Esc"))
         .child("关闭")
@@ -880,17 +1075,23 @@ fn initial_launcher_bounds() -> Bounds<Pixels> {
 }
 
 #[cfg(windows)]
-fn resize_launcher_window(window: &mut Window, height: f32, cx: &mut App) {
-    resize_launcher_window_impl(window, height, false, cx);
+fn resize_launcher_window(window: &mut Window, width: f32, height: f32, cx: &mut App) {
+    resize_launcher_window_impl(window, width, height, false, cx);
 }
 
 #[cfg(windows)]
-fn resize_launcher_window_keep_origin(window: &mut Window, height: f32, cx: &mut App) {
-    resize_launcher_window_impl(window, height, true, cx);
+fn resize_launcher_window_keep_origin(window: &mut Window, width: f32, height: f32, cx: &mut App) {
+    resize_launcher_window_impl(window, width, height, true, cx);
 }
 
 #[cfg(windows)]
-fn resize_launcher_window_impl(window: &mut Window, height: f32, keep_origin: bool, cx: &mut App) {
+fn resize_launcher_window_impl(
+    window: &mut Window,
+    width: f32,
+    height: f32,
+    keep_origin: bool,
+    cx: &mut App,
+) {
     use windows_sys::Win32::{
         Foundation::{HWND, RECT},
         UI::{
@@ -905,7 +1106,7 @@ fn resize_launcher_window_impl(window: &mut Window, height: f32, keep_origin: bo
         return;
     };
     let dpi = unsafe { GetDpiForWindow(hwnd as HWND) }.max(96);
-    let (mut x, mut y, width, height) = launcher_geometry(work_area, dpi, height);
+    let (mut x, mut y, width, height) = launcher_window_geometry(work_area, dpi, width, height);
     if keep_origin {
         let mut rect = RECT::default();
         if unsafe { GetWindowRect(hwnd as HWND, &mut rect) } != 0 {
@@ -942,13 +1143,13 @@ fn resize_launcher_window_impl(window: &mut Window, height: f32, keep_origin: bo
 }
 
 #[cfg(not(windows))]
-fn resize_launcher_window(window: &mut Window, height: f32, _cx: &mut App) {
-    window.resize(size(px(geometry::LAUNCHER_WIDTH), px(height)));
+fn resize_launcher_window(window: &mut Window, width: f32, height: f32, _cx: &mut App) {
+    window.resize(size(px(width), px(height)));
 }
 
 #[cfg(not(windows))]
-fn resize_launcher_window_keep_origin(window: &mut Window, height: f32, _cx: &mut App) {
-    window.resize(size(px(geometry::LAUNCHER_WIDTH), px(height)));
+fn resize_launcher_window_keep_origin(window: &mut Window, width: f32, height: f32, _cx: &mut App) {
+    window.resize(size(px(width), px(height)));
 }
 
 #[cfg(not(windows))]
@@ -959,6 +1160,199 @@ fn hover_threshold() -> (i32, i32) {
 #[cfg(not(windows))]
 fn current_cursor_position() -> Option<(i32, i32)> {
     None
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LauncherMenu {
+    Time,
+    Size,
+    Location,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LauncherMenuOption {
+    value: String,
+    label: String,
+    selected: bool,
+}
+
+fn location_options() -> Vec<(String, String)> {
+    let mut options = vec![(String::new(), "不限位置".to_owned())];
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let profile = profile.trim().trim_end_matches(['\\', '/']).to_owned();
+        if !profile.is_empty() {
+            for (label, folder) in [
+                ("桌面", "Desktop"),
+                ("文档", "Documents"),
+                ("下载", "Downloads"),
+                ("图片", "Pictures"),
+                ("音乐", "Music"),
+                ("视频", "Videos"),
+            ] {
+                options.push((format!("{profile}\\{folder}"), label.to_owned()));
+            }
+        }
+    }
+    if let Ok(drive) = std::env::var("SystemDrive") {
+        let drive = drive.trim().trim_end_matches('\\').to_owned();
+        if !drive.is_empty() {
+            options.push((format!("{drive}\\"), format!("系统盘 ({drive})")));
+        }
+    }
+    options
+}
+
+fn location_label(filters: &LauncherSearchFilters) -> String {
+    let current = filters.location.trim();
+    if current.is_empty() {
+        return "不限位置".to_owned();
+    }
+    location_options()
+        .into_iter()
+        .find(|(value, _)| value.eq_ignore_ascii_case(current))
+        .map(|(_, label)| label)
+        .unwrap_or_else(|| current.to_owned())
+}
+
+fn menu_options(menu: LauncherMenu, filters: &LauncherSearchFilters) -> Vec<LauncherMenuOption> {
+    match menu {
+        LauncherMenu::Time => LauncherTimeFilter::ALL
+            .into_iter()
+            .map(|filter| LauncherMenuOption {
+                value: filter.as_str().to_owned(),
+                label: filter.label().to_owned(),
+                selected: filters.time == filter,
+            })
+            .collect(),
+        LauncherMenu::Size => LauncherSizeFilter::ALL
+            .into_iter()
+            .map(|filter| LauncherMenuOption {
+                value: filter.as_str().to_owned(),
+                label: filter.label().to_owned(),
+                selected: filters.size == filter,
+            })
+            .collect(),
+        LauncherMenu::Location => {
+            let current = filters.location.trim();
+            location_options()
+                .into_iter()
+                .map(|(value, label)| LauncherMenuOption {
+                    selected: value.eq_ignore_ascii_case(current),
+                    value,
+                    label,
+                })
+                .collect()
+        }
+    }
+}
+
+fn menu_height_for(density: Density, option_count: usize) -> f32 {
+    let content = option_count as f32 * density_row_height(density, LAUNCHER_MENU_ITEM_HEIGHT)
+        + density_space(density, LAUNCHER_MENU_PADDING) * 2.0;
+    content.min(density_space(density, LAUNCHER_MENU_MAX_HEIGHT))
+}
+
+fn menu_visible_range(option_count: usize, scroll: usize, visible: usize) -> Range<usize> {
+    if option_count == 0 {
+        return 0..0;
+    }
+    let visible = visible.max(1);
+    let start = scroll.min(option_count.saturating_sub(visible));
+    start..(start + visible).min(option_count)
+}
+
+fn menu_selected_index(options: &[LauncherMenuOption]) -> usize {
+    options
+        .iter()
+        .position(|option| option.selected)
+        .unwrap_or(0)
+}
+
+fn preview_highlight_style(pal: &crate::theme::Palette) -> HighlightStyle {
+    HighlightStyle {
+        color: Some(Hsla::from(rgb(pal.text.to_rgb_u32()))),
+        background_color: Some(Hsla::from(rgba(pal.accent.with_alpha(0x55)))),
+        ..Default::default()
+    }
+}
+
+fn highlighted_text(
+    text: impl Into<SharedString>,
+    ranges: Vec<Range<usize>>,
+    pal: &crate::theme::Palette,
+) -> StyledText {
+    let text: SharedString = text.into();
+    if ranges.is_empty() {
+        return StyledText::new(text);
+    }
+    let style = preview_highlight_style(pal);
+    StyledText::new(text).with_highlights(ranges.into_iter().map(|range| (range, style)))
+}
+
+fn launcher_file_glyph(row: &LauncherRow) -> &'static str {
+    match effective_file_kind(row) {
+        LauncherFileKind::Folder => icons::FOLDER,
+        LauncherFileKind::Image => icons::IMAGE,
+        LauncherFileKind::Video => icons::CAMERA,
+        LauncherFileKind::Audio => icons::APP,
+        LauncherFileKind::Content => icons::SEARCH,
+        LauncherFileKind::Doc | LauncherFileKind::Archive | LauncherFileKind::Code => {
+            icons::DOCUMENT
+        }
+        LauncherFileKind::All => {
+            if row_has_content_match(row) {
+                icons::SEARCH
+            } else {
+                icons::DOCUMENT
+            }
+        }
+    }
+}
+
+fn launcher_row_glyph(row: &LauncherRow) -> &'static str {
+    if is_file_like_row(row) {
+        launcher_file_glyph(row)
+    } else {
+        launcher_icon_glyph(row)
+    }
+}
+
+fn preview_image_path(path: &str) -> Option<PathBuf> {
+    launcher_icon_path(path)
+}
+
+fn preview_image_placeholder(glyph: &'static str) -> AnyElement {
+    let pal = crate::theme::palette();
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.0))
+        .bg(rgb(pal.tile.to_rgb_u32()))
+        .child(ui_kit::icon(
+            glyph,
+            36.0,
+            rgb(pal.muted.to_rgb_u32()).into(),
+        ))
+        .into_any_element()
+}
+
+fn preview_image_element(path: &str, height: f32, glyph: &'static str) -> AnyElement {
+    match preview_image_path(path) {
+        Some(path) => img(path)
+            .w_full()
+            .h(px(height))
+            .object_fit(ObjectFit::Contain)
+            .with_loading(move || preview_image_placeholder(glyph))
+            .with_fallback(move || preview_image_placeholder(glyph))
+            .into_any_element(),
+        None => div()
+            .w_full()
+            .h(px(height))
+            .child(preview_image_placeholder(glyph))
+            .into_any_element(),
+    }
 }
 
 struct Launcher {
@@ -990,6 +1384,19 @@ struct Launcher {
     notice: Option<LauncherNotice>,
     context_menu: Option<LauncherContextMenuState>,
     local_query: bool,
+    tab: LauncherTab,
+    filters: LauncherSearchFilters,
+    sort: LauncherSort,
+    sort_dir: LauncherSortDir,
+    view_mode: LauncherViewMode,
+    open_menu: Option<LauncherMenu>,
+    menu_scroll: usize,
+    local_result: Option<LauncherQueryResult>,
+    file_search: LauncherFileSearchState,
+    search_generation: u64,
+    preview_visible: bool,
+    preview: preview::PreviewState,
+    preview_anim_generation: u64,
     _activation_subscription: Option<gpui::Subscription>,
 }
 
@@ -1035,6 +1442,19 @@ impl Launcher {
             notice: None,
             context_menu: None,
             local_query: false,
+            tab: LauncherTab::default(),
+            filters: LauncherSearchFilters::default(),
+            sort: LauncherSort::default(),
+            sort_dir: LauncherSortDir::default(),
+            view_mode: LauncherViewMode::default(),
+            open_menu: None,
+            menu_scroll: 0,
+            local_result: None,
+            file_search: LauncherFileSearchState::default(),
+            search_generation: 0,
+            preview_visible: false,
+            preview: preview::PreviewState::default(),
+            preview_anim_generation: 0,
             _activation_subscription: Some(subscription),
         }
     }
@@ -1056,6 +1476,19 @@ impl Launcher {
         self.notice = None;
         self.context_menu = None;
         self.local_query = false;
+        self.tab = LauncherTab::from_host_category(self.query_state.category());
+        self.filters = LauncherSearchFilters::default();
+        self.sort = LauncherSort::default();
+        self.sort_dir = LauncherSortDir::default();
+        self.view_mode = LauncherViewMode::default();
+        self.open_menu = None;
+        self.menu_scroll = 0;
+        self.local_result = None;
+        self.file_search.reset_idle();
+        self.search_generation = self.search_generation.wrapping_add(1);
+        self.preview_visible = false;
+        self.preview.reset_view();
+        self.preview_anim_generation = self.preview_anim_generation.wrapping_add(1);
         self.last_input_bounds = None;
         self.last_input_layout = None;
         self.visible = true;
@@ -1065,11 +1498,11 @@ impl Launcher {
         self.sync_window_height(window, cx);
         show_window(window);
         window.focus(&self.focus_handle, cx);
-        window.defer(cx, |window, cx| {
+        let (width, height) = self.window_size_dip();
+        window.defer(cx, move |window, cx| {
             // Re-apply geometry before the next paint in case activation consumed
             // GPUI's stored initial placement.
-            let height = f32::from(window.window_bounds().get_bounds().size.height);
-            resize_launcher_window(window, height, cx);
+            resize_launcher_window(window, width, height, cx);
         });
         if let Some(window_handle) = LAUNCHER_WINDOW.with(|slot| *slot.borrow()) {
             cx.spawn(async move |_, cx| {
@@ -1080,11 +1513,8 @@ impl Launcher {
                     .await;
                 let _ = window_handle.update(cx, |view, window, cx| {
                     if view.visible && view.visibility_generation == visibility_generation {
-                        resize_launcher_window(
-                            window,
-                            launcher_height(view.query_state.list().rows().len()),
-                            cx,
-                        );
+                        let (width, height) = view.window_size_dip();
+                        resize_launcher_window(window, width, height, cx);
                         cx.notify();
                     }
                 });
@@ -1124,7 +1554,9 @@ impl Launcher {
         self.query_status = LauncherQueryStatus::Idle;
         self.notice = None;
         self.context_menu = None;
+        self.open_menu = None;
         self.local_query = false;
+        self.search_generation = self.search_generation.wrapping_add(1);
         hide_window(window);
         if was_visible {
             let _ = self.bridge.emit_event(
@@ -1173,25 +1605,75 @@ impl Launcher {
     }
 
     fn sync_window_height(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = if self.query_status.is_error() {
-            0
-        } else {
-            self.query_state.list().rows().len()
-        };
-        let visible_rows = rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
-        self.query_state.list_mut().set_visible_rows(visible_rows);
-        resize_launcher_window(window, launcher_height(rows), cx);
+        self.sync_window_size(window, cx, false);
     }
 
     fn sync_window_height_keep_origin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_window_size(window, cx, true);
+    }
+
+    fn file_result_count(&self) -> usize {
+        self.query_state
+            .list()
+            .rows()
+            .iter()
+            .filter(|row| is_file_like_row(row))
+            .count()
+    }
+
+    fn file_search_active(&self) -> bool {
+        self.file_search.status != LauncherFileSearchStatus::Idle
+            || !self.file_search.rows.is_empty()
+    }
+
+    fn is_wide_layout(&self) -> bool {
+        launcher_is_wide(
+            self.tab,
+            self.file_result_count(),
+            self.file_search_active(),
+            self.preview_visible,
+        )
+    }
+
+    fn window_size_dip(&self) -> (f32, f32) {
         let rows = if self.query_status.is_error() {
             0
         } else {
             self.query_state.list().rows().len()
         };
-        let visible_rows = rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
+        let width = launcher_width_for(
+            self.tab,
+            self.file_result_count(),
+            self.file_search_active(),
+            self.preview_visible,
+        );
+        let height = launcher_height_for_panel(
+            effective_density(),
+            rows,
+            self.tab,
+            self.view_mode,
+            self.file_result_count(),
+            self.file_search_active(),
+            self.preview_visible,
+        );
+        (width, height)
+    }
+
+    fn sync_window_size(&mut self, window: &mut Window, cx: &mut Context<Self>, keep_origin: bool) {
+        let rows = if self.query_status.is_error() {
+            0
+        } else {
+            self.query_state.list().rows().len()
+        };
+        let visible_rows = visible_rows_for(rows, self.view_mode);
         self.query_state.list_mut().set_visible_rows(visible_rows);
-        resize_launcher_window_keep_origin(window, launcher_height(rows), cx);
+        self.align_grid_scroll();
+        let (width, height) = self.window_size_dip();
+        if keep_origin {
+            resize_launcher_window_keep_origin(window, width, height, cx);
+        } else {
+            resize_launcher_window(window, width, height, cx);
+        }
     }
 
     fn load_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1216,6 +1698,7 @@ impl Launcher {
                         {
                             if let Some(category) = LauncherCategory::parse(category) {
                                 view.query_state.set_category(category);
+                                view.tab = LauncherTab::from_host_category(category);
                             }
                         }
                         if let Some(hide_on_blur) = body.get("hideOnBlur").and_then(Value::as_bool)
@@ -1255,8 +1738,13 @@ impl Launcher {
         self.query_status = LauncherQueryStatus::Loading;
         self.notice = None;
         self.context_menu = None;
+        self.open_menu = None;
         self.local_query = false;
         self.reset_hover_gate();
+        // Invalidate any in-flight file search for the previous query.
+        self.search_generation = self.search_generation.wrapping_add(1);
+        self.file_search.reset_idle();
+        self.local_result = None;
         if let Some(local) = evaluate_local_query(query) {
             self.local_query = true;
             let result = LauncherQueryResult {
@@ -1272,10 +1760,15 @@ impl Launcher {
             .request("launcher.query", query_params(query, category))
         else {
             self.query_status = LauncherQueryStatus::Error(LauncherQueryError::RequestUnavailable);
+            self.sync_window_height(window, cx);
             cx.notify();
             return;
         };
         self.latest_request_id = Some(request_id);
+        if should_search_files(query, self.tab) {
+            self.file_search.reset_loading();
+            self.schedule_file_search(query.to_owned(), false, cx);
+        }
         let window_handle = LAUNCHER_WINDOW.with(|slot| *slot.borrow());
         cx.spawn(async move |_, cx| {
             let result = match receiver.recv().await {
@@ -1297,7 +1790,156 @@ impl Launcher {
             });
         })
         .detach();
+        self.sync_window_height(window, cx);
         cx.notify();
+    }
+
+    fn schedule_file_search(&mut self, query: String, immediate: bool, cx: &mut Context<Self>) {
+        if !self.visible {
+            return;
+        }
+        let tab = self.tab;
+        if !should_search_files(&query, tab) {
+            return;
+        }
+        self.search_generation = self.search_generation.wrapping_add(1);
+        let generation = self.search_generation;
+        let filters = self.filters.clone();
+        let params = search_files_params(
+            &query,
+            tab,
+            &filters,
+            self.sort,
+            self.sort_dir,
+            SEARCH_FILES_DEFAULT_LIMIT,
+            0,
+        );
+        let bridge = self.bridge.clone();
+        let window_handle = LAUNCHER_WINDOW.with(|slot| *slot.borrow());
+        cx.spawn(async move |_, cx| {
+            if !immediate {
+                cx.background_executor()
+                    .timer(Duration::from_millis(FILE_SEARCH_DEBOUNCE_MS))
+                    .await;
+            }
+            let Some(window_handle) = window_handle else {
+                return;
+            };
+            let current = window_handle
+                .update(cx, |view, _, _| {
+                    view.visible && view.search_generation == generation
+                })
+                .unwrap_or(false);
+            if !current {
+                return;
+            }
+            let result = match bridge.request("launcher.searchFiles", params) {
+                Ok((_, receiver)) => match receiver.recv().await {
+                    Ok(response) => parse_search_files_response(&response),
+                    Err(_) => Err("与文件搜索服务的连接已断开，请重试".to_owned()),
+                },
+                Err(_) => Err("无法连接文件搜索服务，请重试".to_owned()),
+            };
+            let _ = window_handle.update(cx, |view, window, cx| {
+                if !view.visible || view.search_generation != generation {
+                    return;
+                }
+                view.apply_file_search_result(result, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn restart_file_search(
+        &mut self,
+        immediate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.visible {
+            return;
+        }
+        let query = self.query_state.query().to_owned();
+        self.search_generation = self.search_generation.wrapping_add(1);
+        if should_search_files(&query, self.tab) {
+            self.file_search.reset_loading();
+            self.schedule_file_search(query, immediate, cx);
+        } else {
+            self.file_search.reset_idle();
+        }
+        self.rebuild_display_rows(true);
+        self.results_generation = self.results_generation.wrapping_add(1);
+        self.sync_window_height(window, cx);
+        self.sync_preview_selection(cx);
+        cx.notify();
+    }
+
+    fn apply_file_search_result(
+        &mut self,
+        result: Result<LauncherSearchFilesResponse, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(response) => self.file_search.apply(response),
+            Err(message) => self.file_search.fail(message),
+        }
+        self.rebuild_display_rows(true);
+        self.results_generation = self.results_generation.wrapping_add(1);
+        self.sync_window_height(window, cx);
+        self.sync_preview_selection(cx);
+        cx.notify();
+    }
+
+    fn rebuild_display_rows(&mut self, preserve_selection: bool) {
+        let selected_identity = if preserve_selection {
+            self.query_state
+                .list()
+                .selected_row()
+                .map(launcher_row_identity)
+        } else {
+            None
+        };
+        let local_rows = self
+            .local_result
+            .as_ref()
+            .map(|result| result.rows.as_slice())
+            .unwrap_or(&[]);
+        let rows = if self.local_query {
+            local_rows.to_vec()
+        } else {
+            merge_search_rows(
+                self.tab,
+                local_rows,
+                &self.file_search.rows,
+                &self.filters,
+                self.sort,
+                self.sort_dir,
+                current_unix_ms(),
+            )
+        };
+        let category = self
+            .local_result
+            .as_ref()
+            .map(|result| result.category.clone())
+            .unwrap_or_else(|| self.query_state.category().as_str().to_owned());
+        self.query_state.apply_result(LauncherQueryResult {
+            rows,
+            category,
+            everything_available: false,
+            routes_to_everything: false,
+        });
+        if let Some(identity) = selected_identity {
+            if let Some(index) = self
+                .query_state
+                .list()
+                .rows()
+                .iter()
+                .position(|row| launcher_row_identity(row) == identity)
+            {
+                self.query_state.list_mut().select(index);
+            }
+        }
     }
 
     fn apply_host_results(&mut self, params: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -1327,6 +1969,10 @@ impl Launcher {
     ) {
         self.query_status = LauncherQueryStatus::Error(error);
         self.context_menu = None;
+        self.open_menu = None;
+        self.local_result = None;
+        self.search_generation = self.search_generation.wrapping_add(1);
+        self.file_search.reset_idle();
         self.sync_window_height(window, cx);
         self.reset_hover_gate();
         cx.notify();
@@ -1338,12 +1984,14 @@ impl Launcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.query_state.apply_result(result);
+        self.local_result = Some(result);
         self.results_generation = self.results_generation.wrapping_add(1);
         self.query_status = LauncherQueryStatus::Ready;
         self.context_menu = None;
+        self.rebuild_display_rows(false);
         self.sync_window_height(window, cx);
         self.reset_hover_gate();
+        self.sync_preview_selection(cx);
         cx.notify();
     }
 
@@ -1447,7 +2095,30 @@ impl Launcher {
             SelectionAction::Home => self.query_state.list_mut().home(),
             SelectionAction::End => self.query_state.list_mut().end(),
         }
+        self.align_grid_scroll();
+        self.sync_preview_selection(cx);
         cx.notify();
+    }
+
+    fn align_grid_scroll(&mut self) {
+        if self.view_mode != LauncherViewMode::Grid {
+            return;
+        }
+        let Some(selected) = self.query_state.list().selected() else {
+            return;
+        };
+        let selected_row = selected / LAUNCHER_GRID_COLUMNS;
+        let scroll_row = self.query_state.list().scroll_offset() / LAUNCHER_GRID_COLUMNS;
+        let first_row = if selected_row < scroll_row {
+            selected_row
+        } else if selected_row >= scroll_row + LAUNCHER_GRID_VISIBLE_ROWS {
+            selected_row + 1 - LAUNCHER_GRID_VISIBLE_ROWS
+        } else {
+            scroll_row
+        };
+        self.query_state
+            .list_mut()
+            .set_scroll_offset(first_row * LAUNCHER_GRID_COLUMNS);
     }
 
     fn set_notice(&mut self, message: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
@@ -1464,25 +2135,372 @@ impl Launcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.query_state.category() == category {
+        self.set_tab(LauncherTab::from_host_category(category), window, cx);
+    }
+
+    fn set_tab(&mut self, tab: LauncherTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == tab {
             window.focus(&self.focus_handle, cx);
             return;
         }
-        self.query_state.set_category(category);
+        self.tab = tab;
+        self.query_state.set_category(tab.host_category());
         self.context_menu = None;
+        self.open_menu = None;
+        self.menu_scroll = 0;
         window.focus(&self.focus_handle, cx);
         self.start_query(window, cx);
         cx.notify();
     }
 
     fn cycle_category(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.query_state.category();
+        let current = self.tab;
         let next = if forward {
             current.next()
         } else {
             current.previous()
         };
-        self.set_category(next, window, cx);
+        self.set_tab(next, window, cx);
+    }
+
+    fn set_kind_filter(
+        &mut self,
+        kind: LauncherFileKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.filters.kind == kind {
+            window.focus(&self.focus_handle, cx);
+            return;
+        }
+        self.filters.kind = kind;
+        self.open_menu = None;
+        window.focus(&self.focus_handle, cx);
+        self.restart_file_search(true, window, cx);
+    }
+
+    fn set_sort(&mut self, sort: LauncherSort, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sort == sort {
+            self.sort_dir = self.sort_dir.toggle();
+        } else {
+            self.sort = sort;
+            self.sort_dir = sort.default_dir();
+        }
+        self.restart_file_search(true, window, cx);
+    }
+
+    fn toggle_view_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.view_mode = self.view_mode.toggle();
+        self.hovered_row = None;
+        self.scrollbar_drag = None;
+        self.align_grid_scroll();
+        self.sync_window_height(window, cx);
+        cx.notify();
+    }
+
+    fn open_launcher_menu(
+        &mut self,
+        menu: LauncherMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu = if self.open_menu == Some(menu) {
+            None
+        } else {
+            Some(menu)
+        };
+        self.menu_scroll = 0;
+        self.context_menu = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_menu.take().is_some() {
+            self.menu_scroll = 0;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn apply_menu_option(
+        &mut self,
+        menu: LauncherMenu,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match menu {
+            LauncherMenu::Time => {
+                if let Some(filter) = LauncherTimeFilter::parse(value) {
+                    self.filters.time = filter;
+                }
+            }
+            LauncherMenu::Size => {
+                if let Some(filter) = LauncherSizeFilter::parse(value) {
+                    self.filters.size = filter;
+                }
+            }
+            LauncherMenu::Location => {
+                self.filters.location = value.to_owned();
+            }
+        }
+        self.open_menu = None;
+        self.menu_scroll = 0;
+        window.focus(&self.focus_handle, cx);
+        self.restart_file_search(true, window, cx);
+    }
+
+    fn handle_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.open_menu else {
+            return false;
+        };
+        if key == "escape" {
+            self.close_menu(window, cx);
+            return true;
+        }
+        let options = menu_options(menu, &self.filters);
+        let count = options.len();
+        if count == 0 {
+            return false;
+        }
+        let current = menu_selected_index(&options);
+        let index = match key {
+            "up" => {
+                if current == 0 {
+                    count - 1
+                } else {
+                    current - 1
+                }
+            }
+            "down" => (current + 1) % count,
+            "home" => 0,
+            "end" => count - 1,
+            "enter" | "space" => current,
+            _ => return false,
+        };
+        let value = options[index].value.clone();
+        self.apply_menu_option(menu, &value, window, cx);
+        true
+    }
+
+    fn activate_selected_location_or_everything(&mut self, cx: &mut Context<Self>) {
+        if let Some(row) = self.query_state.list().selected_row().cloned() {
+            let path = row.path.trim();
+            if !path.is_empty()
+                && !is_url_path(path)
+                && !matches!(row.action.as_str(), LOCAL_CALC_ACTION | LOCAL_WEB_ACTION)
+            {
+                self.request_launcher_action(
+                    row_action_params("openLocation", &row),
+                    Some("已打开所在位置"),
+                    cx,
+                );
+                return;
+            }
+        }
+        self.activate_everything(cx);
+    }
+
+    fn sync_preview_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.preview_visible {
+            return;
+        }
+        let Some(row) = self.query_state.list().selected_row().cloned() else {
+            self.preview.set_idle();
+            return;
+        };
+        let path = row.path.trim();
+        if !is_file_like_row(&row) || path.is_empty() || is_url_path(path) {
+            self.preview.set_idle();
+            return;
+        }
+        if self.preview.path() == path {
+            return;
+        }
+        self.start_preview_request(path.to_owned(), 1, cx);
+    }
+
+    fn start_preview_request(&mut self, path: String, page: u32, cx: &mut Context<Self>) {
+        let Some(request) = self.preview.begin(&path, page) else {
+            cx.notify();
+            return;
+        };
+        self.send_preview_request(request, cx);
+        cx.notify();
+    }
+
+    fn send_preview_request(&mut self, request: preview::PreviewRequest, cx: &mut Context<Self>) {
+        let bridge = self.bridge.clone();
+        let window_handle = LAUNCHER_WINDOW.with(|slot| *slot.borrow());
+        cx.spawn(async move |_, cx| {
+            let params =
+                preview::preview_params(&request.path, request.page, PREVIEW_DEFAULT_MAX_CHARS);
+            let result = match bridge.request("preview.get", params) {
+                Ok((_, receiver)) => match receiver.recv().await {
+                    Ok(response) => preview::parse_preview_response(&response),
+                    Err(_) => Err("与预览服务的连接已断开，请重试".to_owned()),
+                },
+                Err(_) => Err("无法连接预览服务，请重试".to_owned()),
+            };
+            let Some(window_handle) = window_handle else {
+                return;
+            };
+            let _ = window_handle.update(cx, |view, _window, cx| {
+                if !view.visible || !view.preview_visible {
+                    return;
+                }
+                if view
+                    .preview
+                    .apply(request.generation, &request.path, request.page, result)
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn retry_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.preview.retry() {
+            self.send_preview_request(request, cx);
+            cx.notify();
+        }
+    }
+
+    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview_visible = !self.preview_visible;
+        self.preview_anim_generation = self.preview_anim_generation.wrapping_add(1);
+        self.open_menu = None;
+        self.context_menu = None;
+        if self.preview_visible {
+            self.sync_preview_selection(cx);
+        } else {
+            self.preview.reset_view();
+        }
+        self.sync_window_height(window, cx);
+        cx.notify();
+    }
+
+    fn change_preview_page(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if let Some(request) = self.preview.change_page(delta) {
+            self.send_preview_request(request, cx);
+        }
+        cx.notify();
+    }
+
+    fn select_preview_toc(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(line) = self.preview.select_toc(index) {
+            let target = preview::toc_scroll_offset(line, 20.0);
+            let max = self.preview_scroll_limit();
+            self.preview.set_scroll(target, max);
+            cx.notify();
+        }
+    }
+
+    fn preview_viewport_height(&self) -> f32 {
+        let rows = if self.query_status.is_error() {
+            0
+        } else {
+            self.query_state.list().rows().len()
+        };
+        let density = effective_density();
+        let rows_height = list_viewport_height_for(density, rows, self.view_mode);
+        let content = (sortbar_height_for(density) + rows_height)
+            .max(density_space(density, LAUNCHER_PREVIEW_MIN_HEIGHT));
+        (content - LAUNCHER_PREVIEW_HEADER_HEIGHT).max(80.0)
+    }
+
+    fn preview_body_height(&self) -> f32 {
+        (self.preview_viewport_height() - 16.0).max(60.0)
+    }
+
+    fn preview_scroll_limit(&self) -> f32 {
+        let viewport = self.preview_body_height();
+        let Some(response) = self.preview.response() else {
+            return 0.0;
+        };
+        match preview::PreviewKind::parse(&response.kind) {
+            preview::PreviewKind::Text => {
+                let lines =
+                    preview::split_text_lines(&response.text, preview::PREVIEW_MAX_TEXT_LINES);
+                (lines.len() as f32 * preview::PREVIEW_LINE_HEIGHT - viewport).max(0.0)
+            }
+            preview::PreviewKind::Markdown => {
+                let blocks = preview::parse_markdown_blocks(&response.markdown);
+                (preview::markdown_blocks_height(&blocks) - viewport).max(0.0)
+            }
+            preview::PreviewKind::Archive => {
+                let entries = response
+                    .archive
+                    .as_ref()
+                    .map(|archive| archive.entries.len())
+                    .unwrap_or(0);
+                (90.0 + entries as f32 * 24.0 - viewport).max(0.0)
+            }
+            preview::PreviewKind::Office => {
+                if let Some(table) = response.table.as_ref() {
+                    (64.0 + table.rows.len() as f32 * 24.0 - viewport).max(0.0)
+                } else if !response.text.is_empty() {
+                    let lines =
+                        preview::split_text_lines(&response.text, preview::PREVIEW_MAX_TEXT_LINES);
+                    (lines.len() as f32 * preview::PREVIEW_LINE_HEIGHT - viewport).max(0.0)
+                } else {
+                    0.0
+                }
+            }
+            preview::PreviewKind::Audio | preview::PreviewKind::Video => {
+                let frames = response
+                    .media
+                    .as_ref()
+                    .map(|media| media.frame_paths.len().min(PREVIEW_MAX_FRAMES))
+                    .unwrap_or(0);
+                (120.0 + frames as f32 * 170.0 - viewport).max(0.0)
+            }
+            _ => 0.0,
+        }
+    }
+
+    fn scroll_preview(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let lines = -match event.delta {
+            ScrollDelta::Lines(lines) => lines.y,
+            ScrollDelta::Pixels(pixels) => pixels.y / px(preview::PREVIEW_LINE_HEIGHT),
+        };
+        let delta = lines * 48.0;
+        let max = self.preview_scroll_limit();
+        self.preview.scroll_by(delta, max);
+        cx.notify();
+    }
+
+    fn handle_preview_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        match key {
+            "up" | "down" => {
+                let delta = if key == "down" { 1 } else { -1 };
+                let has_toc = self.preview.kind() == preview::PreviewKind::Markdown
+                    && !self.preview.toc().is_empty();
+                if has_toc {
+                    if let Some(line) = self.preview.move_toc(delta) {
+                        let target = preview::toc_scroll_offset(line, 20.0);
+                        let max = self.preview_scroll_limit();
+                        self.preview.set_scroll(target, max);
+                    }
+                } else {
+                    let max = self.preview_scroll_limit();
+                    self.preview.scroll_by(delta as f32 * 60.0, max);
+                }
+                cx.notify();
+                true
+            }
+            "pageup" | "pagedown" => {
+                let page = self.preview_body_height() * 0.8;
+                let max = self.preview_scroll_limit();
+                let delta = if key == "pagedown" { page } else { -page };
+                self.preview.scroll_by(delta, max);
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
     }
 
     fn toggle_pin_index(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1619,9 +2637,9 @@ impl Launcher {
             pointer,
             selected: 0,
         });
-        let normal_height = launcher_height(self.query_state.list().rows().len());
+        let (normal_width, normal_height) = self.window_size_dip();
         let height = launcher_height_with_context_menu(normal_height, item_count, pointer.1);
-        resize_launcher_window_keep_origin(window, height, cx);
+        resize_launcher_window_keep_origin(window, normal_width, height, cx);
         cx.notify();
     }
 
@@ -1728,6 +2746,27 @@ impl Launcher {
 
     fn scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.notice = None;
+        if let Some(menu) = self.open_menu {
+            let options = menu_options(menu, &self.filters);
+            let density = effective_density();
+            let item_height = density_row_height(density, LAUNCHER_MENU_ITEM_HEIGHT);
+            let padding = density_space(density, LAUNCHER_MENU_PADDING);
+            let visible =
+                (((menu_height_for(density, options.len()) - padding * 2.0) / item_height).floor()
+                    as usize)
+                    .max(1);
+            let max_scroll = options.len().saturating_sub(visible);
+            let steps = match event.delta {
+                ScrollDelta::Lines(lines) => lines.y.round() as isize,
+                ScrollDelta::Pixels(pixels) => (f32::from(pixels.y) / item_height).round() as isize,
+            };
+            let next = (self.menu_scroll as isize - steps).clamp(0, max_scroll as isize) as usize;
+            if next != self.menu_scroll {
+                self.menu_scroll = next;
+                cx.notify();
+            }
+            return;
+        }
         // GPUI reports positive deltas when the wheel is rolled up. This list
         // uses positive step counts for moving toward later rows, so flip it.
         let lines = -match event.delta {
@@ -1752,24 +2791,45 @@ impl Launcher {
                 self.query_state.list_mut().move_up();
             }
         }
+        self.align_grid_scroll();
+        self.sync_preview_selection(cx);
         cx.notify();
     }
 
     fn list_geometry(&self) -> (f32, f32) {
         let rows = if self.query_status.is_error() {
-            EMPTY_ROWS
+            0
         } else {
             self.query_state.list().rows().len()
         };
-        let visible_rows = rows.clamp(EMPTY_ROWS, geometry::LAUNCHER_MAX_VISIBLE_ROWS);
-        (query_height(), visible_rows as f32 * row_height())
+        let density = effective_density();
+        let list_top = query_height()
+            + if self.is_wide_layout() {
+                toolbar_height_for(density) + sortbar_height_for(density)
+            } else {
+                0.0
+            };
+        let list_height = match self.view_mode {
+            LauncherViewMode::List => {
+                visible_rows_for(rows.max(1), LauncherViewMode::List) as f32 * row_height()
+            }
+            LauncherViewMode::Grid => {
+                let grid_rows = grid_view_rows(rows.max(1));
+                grid_rows as f32 * grid_card_height_for(density)
+                    + grid_rows.saturating_sub(1) as f32 * grid_gap_for(density)
+                    + LAUNCHER_GRID_TOP_PADDING
+            }
+        };
+        (list_top, list_height)
     }
 
     fn scrollbar_geometry(&self) -> Option<ScrollbarGeometry> {
-        launcher_scrollbar(
-            self.query_state.list().scroll_offset(),
-            self.query_state.list().rows().len(),
-        )
+        let total = self.query_state.list().rows().len();
+        let offset = self.query_state.list().scroll_offset();
+        match self.view_mode {
+            LauncherViewMode::List => launcher_scrollbar_for(effective_density(), offset, total),
+            LauncherViewMode::Grid => grid_scrollbar(effective_density(), offset, total),
+        }
     }
 
     fn begin_scrollbar_drag(
@@ -1790,12 +2850,12 @@ impl Launcher {
             Some((local_y - geometry.thumb_top).clamp(0.0, geometry.thumb_height));
         self.hovered_row = None;
         self.scrollbar_hovered = true;
-        self.update_scrollbar_drag(position.1, list_top);
+        self.update_scrollbar_drag(position.1, list_top, cx);
         cx.notify();
         true
     }
 
-    fn update_scrollbar_drag(&mut self, pointer_y: f32, list_top: f32) {
+    fn update_scrollbar_drag(&mut self, pointer_y: f32, list_top: f32, cx: &mut Context<Self>) {
         let (_, list_height) = self.list_geometry();
         let Some(geometry) = self.scrollbar_geometry() else {
             self.scrollbar_drag = None;
@@ -1811,9 +2871,18 @@ impl Launcher {
             geometry.thumb_height,
             geometry.max_scroll,
         );
-        let selection =
-            scrollbar_selection(offset).min(self.query_state.list().rows().len().saturating_sub(1));
+        let total = self.query_state.list().rows().len();
+        let selection = match self.view_mode {
+            LauncherViewMode::List => scrollbar_selection(offset).min(total.saturating_sub(1)),
+            LauncherViewMode::Grid => {
+                let density = effective_density();
+                let pitch = grid_card_height_for(density) + grid_gap_for(density);
+                let row = (offset / pitch).round().max(0.0) as usize;
+                (row * LAUNCHER_GRID_COLUMNS).min(total.saturating_sub(1))
+            }
+        };
         self.query_state.list_mut().select(selection);
+        self.sync_preview_selection(cx);
     }
 
     fn replace_utf8_range(&mut self, range: Range<usize>, text: &str) {
@@ -2494,11 +3563,2354 @@ impl EntityInputHandler for Launcher {
     }
 }
 
+impl Launcher {
+    fn list_pane_width(&self, window_width: f32) -> f32 {
+        if self.preview_visible {
+            (window_width - LAUNCHER_PREVIEW_WIDTH).max(240.0)
+        } else {
+            window_width
+        }
+    }
+
+    fn file_search_status_line(
+        &self,
+        pal: &crate::theme::Palette,
+    ) -> (String, crate::theme::ColorToken) {
+        match &self.file_search.status {
+            LauncherFileSearchStatus::Idle => (
+                format!("{} 项", self.query_state.list().rows().len()),
+                pal.muted,
+            ),
+            LauncherFileSearchStatus::Loading => ("正在搜索文件…".to_owned(), pal.muted),
+            LauncherFileSearchStatus::Starting => ("文件搜索服务启动中…".to_owned(), pal.warning),
+            LauncherFileSearchStatus::Error(message) => {
+                (format!("文件搜索失败：{message}"), pal.danger_text)
+            }
+            LauncherFileSearchStatus::Ready => {
+                let mut text = format!("{} 个文件", self.file_result_count());
+                if self.file_search.elapsed_ms > 0 {
+                    text.push_str(&format!(" · {} ms", self.file_search.elapsed_ms));
+                }
+                if self.file_search.has_more {
+                    text.push_str(" · 还有更多");
+                }
+                (text, pal.muted)
+            }
+        }
+    }
+
+    fn render_search_bar(&self, pal: &crate::theme::Palette, cx: &mut Context<Self>) -> AnyElement {
+        let selected_tab = self.tab;
+        div()
+            .h(px(query_height()))
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .px(px(sp(20.0)))
+            .gap(px(sp(geometry::SPACE_MD)))
+            .border_b_1()
+            .border_color(rgb(pal.hairline.to_rgb_u32()))
+            .bg(rgb(pal.field.to_rgb_u32()))
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
+                    window.focus(&view.focus_handle, cx);
+                    if let Some(index_utf16) =
+                        view.character_index_for_point(event.position, window, cx)
+                    {
+                        let index = utf16_to_utf8_offset(view.query_state.query(), index_utf16);
+                        if event.click_count >= 2 {
+                            if let Some(range) = word_range_at(view.query_state.query(), index) {
+                                view.selection = range;
+                                view.selection_reversed = false;
+                            }
+                            view.input_drag_anchor = None;
+                        } else {
+                            view.selection = index..index;
+                            view.selection_reversed = false;
+                            view.input_drag_anchor = Some(index);
+                        }
+                        view.marked_range = None;
+                        window.notify_text_selection_changed(&view.focus_handle);
+                    }
+                    cx.notify();
+                }),
+            )
+            .child(ui_kit::icon(
+                icons::SEARCH,
+                18.0,
+                rgb(pal.muted.to_rgb_u32()).into(),
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(LauncherInputElement {
+                        entity: cx.weak_entity(),
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(sp(4.0)))
+                    .children(
+                        LauncherTab::CHIPS
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, tab)| {
+                                let selected = selected_tab == tab;
+                                let chip = div()
+                                    .id(ElementId::named_usize("launcher-chip", index))
+                                    .h(px(sp(24.0)))
+                                    .px(px(sp(8.0)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(if selected {
+                                        rgba(pal.accent.with_alpha(0x66))
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .bg(if selected {
+                                        rgb(pal.chip_on.to_rgb_u32())
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .text_size(px(12.0))
+                                    .line_height(px(16.0))
+                                    .text_color(rgb(if selected {
+                                        pal.chip_on_text
+                                    } else {
+                                        pal.muted
+                                    }
+                                    .to_rgb_u32()))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        cx.stop_propagation();
+                                        view.set_tab(tab, window, cx);
+                                    }));
+                                let chip = if selected {
+                                    chip
+                                } else {
+                                    chip.hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
+                                };
+                                chip.child(tab.label())
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_toolbar(&self, pal: &crate::theme::Palette, cx: &mut Context<Self>) -> AnyElement {
+        let kind = self.filters.kind;
+        let density = effective_density();
+        let mut bar = div()
+            .h(px(toolbar_height_for(density)))
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .px(px(sp(16.0)))
+            .gap(px(sp(4.0)))
+            .border_b_1()
+            .border_color(rgb(pal.hairline.to_rgb_u32()))
+            .bg(rgb(pal.bg.to_rgb_u32()));
+
+        bar = bar.child(
+            div().flex().items_center().gap(px(sp(3.0))).children(
+                LauncherFileKind::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, option)| {
+                        let selected = kind == option;
+                        let chip = div()
+                            .id(ElementId::named_usize("launcher-kind-chip", index))
+                            .h(px(sp(24.0)))
+                            .px(px(sp(7.0)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(if selected {
+                                rgba(pal.accent.with_alpha(0x55))
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .bg(if selected {
+                                rgb(pal.accent_soft.to_rgb_u32())
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .text_size(px(11.5))
+                            .line_height(px(16.0))
+                            .text_color(rgb(
+                                if selected { pal.accent_text } else { pal.muted }.to_rgb_u32()
+                            ))
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                cx.stop_propagation();
+                                view.set_kind_filter(option, window, cx);
+                            }));
+                        let chip = if selected {
+                            chip
+                        } else {
+                            chip.hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
+                        };
+                        chip.child(option.label())
+                    }),
+            ),
+        );
+        bar = bar.child(div().flex_1());
+
+        for (index, menu, title, value, active) in [
+            (
+                0usize,
+                LauncherMenu::Time,
+                "时间",
+                self.filters.time.label().to_owned(),
+                self.filters.time != LauncherTimeFilter::Any,
+            ),
+            (
+                1,
+                LauncherMenu::Size,
+                "大小",
+                self.filters.size.label().to_owned(),
+                self.filters.size != LauncherSizeFilter::Any,
+            ),
+            (
+                2,
+                LauncherMenu::Location,
+                "位置",
+                location_label(&self.filters),
+                !self.filters.location.trim().is_empty(),
+            ),
+        ] {
+            let open = self.open_menu == Some(menu);
+            let button = div()
+                .id(ElementId::named_usize("launcher-filter-menu", index))
+                .h(px(sp(24.0)))
+                .px(px(sp(7.0)))
+                .flex()
+                .items_center()
+                .gap(px(sp(3.0)))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(if open || active {
+                    rgba(pal.accent.with_alpha(0x55))
+                } else {
+                    rgb(pal.hairline.to_rgb_u32())
+                })
+                .bg(if open {
+                    rgb(pal.selected.to_rgb_u32())
+                } else if active {
+                    rgb(pal.accent_soft.to_rgb_u32())
+                } else {
+                    rgb(pal.field.to_rgb_u32())
+                })
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .text_color(rgb(
+                    if active { pal.accent_text } else { pal.muted }.to_rgb_u32()
+                ))
+                .cursor(CursorStyle::PointingHand)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.open_launcher_menu(menu, window, cx);
+                }))
+                .child(format!("{title}：{value}"))
+                .child(ui_kit::icon(
+                    if open {
+                        icons::CHEVRON_UP
+                    } else {
+                        icons::CHEVRON_DOWN
+                    },
+                    9.0,
+                    rgb(pal.muted.to_rgb_u32()).into(),
+                ));
+            bar = bar.child(button.hover(|style| style.bg(rgb(pal.hover.to_rgb_u32()))));
+        }
+
+        let view_label = self.view_mode.label();
+        let view_button = div()
+            .id("launcher-view-toggle")
+            .h(px(sp(24.0)))
+            .px(px(sp(8.0)))
+            .flex()
+            .items_center()
+            .gap(px(sp(3.0)))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(rgb(pal.hairline.to_rgb_u32()))
+            .bg(rgb(pal.field.to_rgb_u32()))
+            .text_size(px(11.5))
+            .line_height(px(16.0))
+            .text_color(rgb(pal.muted.to_rgb_u32()))
+            .cursor(CursorStyle::PointingHand)
+            .on_click(cx.listener(|view, _, window, cx| {
+                cx.stop_propagation();
+                view.toggle_view_mode(window, cx);
+            }))
+            .child(format!("视图：{view_label}"))
+            .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())));
+        bar = bar.child(view_button);
+
+        let preview_button = div()
+            .id("launcher-preview-toggle")
+            .h(px(sp(24.0)))
+            .px(px(sp(8.0)))
+            .flex()
+            .items_center()
+            .gap(px(sp(3.0)))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(if self.preview_visible {
+                rgba(pal.accent.with_alpha(0x66))
+            } else {
+                rgb(pal.hairline.to_rgb_u32())
+            })
+            .bg(if self.preview_visible {
+                rgb(pal.accent_soft.to_rgb_u32())
+            } else {
+                rgb(pal.field.to_rgb_u32())
+            })
+            .text_size(px(11.5))
+            .line_height(px(16.0))
+            .text_color(rgb(if self.preview_visible {
+                pal.accent_text
+            } else {
+                pal.muted
+            }
+            .to_rgb_u32()))
+            .cursor(CursorStyle::PointingHand)
+            .on_click(cx.listener(|view, _, window, cx| {
+                cx.stop_propagation();
+                view.toggle_preview(window, cx);
+            }))
+            .child("预览 Alt+P")
+            .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())));
+        bar.child(preview_button).into_any_element()
+    }
+
+    fn render_sortbar(&self, pal: &crate::theme::Palette, cx: &mut Context<Self>) -> AnyElement {
+        let density = effective_density();
+        let (status_text, status_color) = self.file_search_status_line(pal);
+        let mut bar = div()
+            .h(px(sortbar_height_for(density)))
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .px(px(sp(16.0)))
+            .gap(px(sp(3.0)))
+            .border_b_1()
+            .border_color(rgb(pal.hairline.to_rgb_u32()))
+            .bg(rgb(pal.bg.to_rgb_u32()));
+        for (index, sort) in LauncherSort::ALL.into_iter().enumerate() {
+            let active = self.sort == sort;
+            let arrow = if active {
+                if self.sort_dir == LauncherSortDir::Asc {
+                    " ↑"
+                } else {
+                    " ↓"
+                }
+            } else {
+                ""
+            };
+            let button = div()
+                .id(ElementId::named_usize("launcher-sort", index))
+                .h(px(sp(22.0)))
+                .px(px(sp(7.0)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.0))
+                .bg(if active {
+                    rgb(pal.selected.to_rgb_u32())
+                } else {
+                    rgba(0x00000000)
+                })
+                .text_size(px(11.0))
+                .line_height(px(14.0))
+                .text_color(rgb(if active { pal.text } else { pal.muted }.to_rgb_u32()))
+                .cursor(CursorStyle::PointingHand)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.set_sort(sort, window, cx);
+                }));
+            let button = if active {
+                button
+            } else {
+                button.hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
+            };
+            bar = bar.child(button.child(format!("{}{}", sort.label(), arrow)));
+        }
+        bar = bar.child(div().flex_1());
+        bar = bar.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(sp(5.0)))
+                .when(self.file_search.status.is_loading(), |row| {
+                    row.child(ui_kit::spinner(12.0))
+                })
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .line_height(px(14.0))
+                        .text_color(rgb(status_color.to_rgb_u32()))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(status_text),
+                ),
+        );
+        bar.into_any_element()
+    }
+
+    fn render_loading_state(&self, message: &str, pal: &crate::theme::Palette) -> AnyElement {
+        div()
+            .flex_1()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(sp(geometry::SPACE_MD)))
+            .text_size(px(typography::LAUNCHER_EMPTY_SIZE))
+            .line_height(px(typography::LAUNCHER_EMPTY_LINE))
+            .text_color(rgb(pal.muted.to_rgb_u32()))
+            .child(ui_kit::spinner(22.0))
+            .child(message.to_owned())
+            .into_any_element()
+    }
+
+    fn render_error_state(
+        &self,
+        message: &str,
+        pal: &crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .flex_1()
+            .px(px(sp(geometry::SPACE_LG)))
+            .py(px(sp(geometry::SPACE_XS)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(480.0))
+                    .px(px(sp(geometry::SPACE_LG)))
+                    .py(px(sp(geometry::SPACE_SM)))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(sp(geometry::SPACE_MD)))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(rgb(pal.hairline.to_rgb_u32()))
+                    .bg(rgb(pal.card.to_rgb_u32()))
+                    .child(ui_kit::icon(
+                        icons::WARNING,
+                        22.0,
+                        rgb(pal.warning.to_rgb_u32()).into(),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
+                            .line_height(px(typography::LAUNCHER_SUBTITLE_LINE))
+                            .text_color(rgb(pal.text.to_rgb_u32()))
+                            .child(message.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .id("launcher-query-retry")
+                            .h(px(sp(32.0)))
+                            .px(px(sp(geometry::SPACE_LG)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.0))
+                            .bg(rgb(pal.accent_soft.to_rgb_u32()))
+                            .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
+                            .line_height(px(typography::LAUNCHER_SUBTITLE_LINE))
+                            .text_color(rgb(pal.accent_text.to_rgb_u32()))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.bg(rgba(pal.accent.with_alpha(0x33))))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                window.focus(&view.focus_handle, cx);
+                                view.start_query(window, cx);
+                                view.sync_window_height(window, cx);
+                            }))
+                            .child("重试"),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_empty_state(&self, pal: &crate::theme::Palette) -> AnyElement {
+        let hint = self
+            .query_state
+            .empty_hint()
+            .unwrap_or(LauncherEmptyHint::RecentApps);
+        let message = match hint {
+            LauncherEmptyHint::RecentApps => "暂无最近打开，输入以搜索",
+            LauncherEmptyHint::TypeFileOrPath => "输入文件名、路径或关键词搜索文件",
+            LauncherEmptyHint::SearchEverything => "输入关键词以搜索文件",
+            LauncherEmptyHint::EverythingUnavailable => "文件搜索服务不可用",
+            LauncherEmptyHint::NoMatches => "没有匹配的结果",
+        };
+        div()
+            .flex_1()
+            .px(px(sp(geometry::SPACE_XL)))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(sp(geometry::SPACE_MD)))
+            .text_size(px(typography::LAUNCHER_EMPTY_SIZE))
+            .line_height(px(typography::LAUNCHER_EMPTY_LINE))
+            .text_center()
+            .text_color(rgb(pal.muted.to_rgb_u32()))
+            .child(ui_kit::icon(
+                empty_state_glyph(hint),
+                30.0,
+                rgb(pal.muted.to_rgb_u32()).into(),
+            ))
+            .child(message)
+            .into_any_element()
+    }
+
+    fn render_results(
+        &self,
+        pal: &crate::theme::Palette,
+        cx: &mut Context<Self>,
+        window_width: f32,
+    ) -> AnyElement {
+        if let LauncherQueryStatus::Error(error) = self.query_status {
+            return self.render_error_state(error.message(), pal, cx);
+        }
+        let rows = self.query_state.list().rows();
+        if rows.is_empty() {
+            match &self.file_search.status {
+                LauncherFileSearchStatus::Loading => {
+                    return self.render_loading_state("正在搜索…", pal);
+                }
+                LauncherFileSearchStatus::Starting => {
+                    let status = self.file_search.status_text.trim();
+                    let message = if status.is_empty() {
+                        "文件搜索服务启动中…".to_owned()
+                    } else {
+                        format!("文件搜索服务启动中…（{status}）")
+                    };
+                    return self.render_loading_state(&message, pal);
+                }
+                LauncherFileSearchStatus::Error(message) => {
+                    return self.render_error_state(message, pal, cx);
+                }
+                _ => {}
+            }
+            if self.query_status == LauncherQueryStatus::Loading {
+                return self.render_loading_state("正在搜索…", pal);
+            }
+            return self.render_empty_state(pal);
+        }
+
+        let total = rows.len();
+        let scroll_offset = self.query_state.list().scroll_offset();
+        let selected = self.query_state.list().selected();
+        let results_generation = self.results_generation;
+        let density = effective_density();
+        let list_height = self.list_geometry().1;
+        let view_mode = self.view_mode;
+
+        let (start, end) = match view_mode {
+            LauncherViewMode::List => {
+                let visible = self.query_state.list().visible_rows();
+                (scroll_offset, (scroll_offset + visible).min(total))
+            }
+            LauncherViewMode::Grid => {
+                let first_row = scroll_offset / LAUNCHER_GRID_COLUMNS;
+                let start = first_row * LAUNCHER_GRID_COLUMNS;
+                (start, (start + visible_row_capacity(view_mode)).min(total))
+            }
+        };
+        let visible_rows = rows.get(start..end).unwrap_or(&[]);
+
+        let mut container = div()
+            .id("launcher-results")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
+                    let pane_width = view.list_pane_width(f32::from(window.bounds().size.width));
+                    if view.hover_allowed()
+                        && view.begin_scrollbar_drag(
+                            (f32::from(event.position.x), f32::from(event.position.y)),
+                            pane_width,
+                            cx,
+                        )
+                    {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|view, event: &gpui::MouseMoveEvent, _, cx| {
+                if view.scrollbar_drag.is_some() {
+                    let (list_top, _) = view.list_geometry();
+                    view.update_scrollbar_drag(f32::from(event.position.y), list_top, cx);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|view, _, _, cx| {
+                    if view.scrollbar_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            );
+
+        match view_mode {
+            LauncherViewMode::List => {
+                for (visible_index, row) in visible_rows.iter().enumerate() {
+                    let absolute_index = start + visible_index;
+                    let is_selected = selected == Some(absolute_index);
+                    let row_element = self.render_list_row(
+                        row,
+                        absolute_index,
+                        visible_index,
+                        is_selected,
+                        results_generation,
+                        pal,
+                        cx,
+                    );
+                    container = container.child(row_element);
+                }
+            }
+            LauncherViewMode::Grid => {
+                let pane_width = self.list_pane_width(window_width);
+                let gap = grid_gap_for(density);
+                let card_width =
+                    ((pane_width - 24.0 - 3.0 * gap) / LAUNCHER_GRID_COLUMNS as f32).max(84.0);
+                let grid = div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(gap))
+                    .px(px(12.0))
+                    .pt(px(LAUNCHER_GRID_TOP_PADDING))
+                    .children(visible_rows.iter().enumerate().map(|(visible_index, row)| {
+                        let absolute_index = start + visible_index;
+                        let is_selected = selected == Some(absolute_index);
+                        self.render_grid_card(
+                            row,
+                            absolute_index,
+                            visible_index,
+                            is_selected,
+                            card_width,
+                            results_generation,
+                            pal,
+                            cx,
+                        )
+                    }));
+                container = container.child(grid);
+            }
+        }
+
+        if let Some(geometry) = self.scrollbar_geometry() {
+            container = container.child(ui_kit::render_scrollbar(
+                "launcher-scrollbar",
+                geometry,
+                list_height,
+                self.scrollbar_hovered || self.scrollbar_drag.is_some(),
+            ));
+        }
+        container.into_any_element()
+    }
+
+    fn render_list_row(
+        &self,
+        row: &LauncherRow,
+        absolute_index: usize,
+        visible_index: usize,
+        is_selected: bool,
+        results_generation: u64,
+        pal: &crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let query = self.query_state.query().trim().to_owned();
+        let file_like = is_file_like_row(row);
+        let glyph = launcher_row_glyph(row);
+        let subtitle = if file_like && !row.path.is_empty() {
+            row.path.as_str()
+        } else if row.subtitle.is_empty() {
+            row.path.as_str()
+        } else {
+            row.subtitle.as_str()
+        };
+        let badge = if visible_index < 9 {
+            (visible_index + 1).to_string()
+        } else {
+            String::new()
+        };
+
+        let mut row_element = div()
+            .id(ElementId::named_usize("launcher-row", absolute_index))
+            .h(px(row_height()))
+            .mx(px(sp(geometry::SPACE_SM)))
+            .flex()
+            .items_center()
+            .pl(px(sp(geometry::SPACE_MD)))
+            .pr(px(sp(geometry::SPACE_MD)))
+            .gap(px(sp(geometry::SPACE_MD)))
+            .relative()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(rgba(0x00000000))
+            .when(is_selected, |row| {
+                row.bg(rgb(pal.launcher_selection_fill.to_rgb_u32()))
+                    .border_color(rgba(pal.accent.with_alpha(0x66)))
+            })
+            .when(
+                !is_selected && self.hovered_row == Some(absolute_index),
+                |row| row.bg(rgb(pal.hover.to_rgb_u32())),
+            )
+            .cursor(CursorStyle::PointingHand)
+            .on_mouse_move(cx.listener(move |view, _, _, cx| {
+                if view.scrollbar_drag.is_none() && view.hover_allowed() {
+                    let changed = view.query_state.list().selected() != Some(absolute_index);
+                    if changed {
+                        view.query_state.list_mut().select(absolute_index);
+                        view.sync_preview_selection(cx);
+                    }
+                    if view.hovered_row != Some(absolute_index) {
+                        view.hovered_row = Some(absolute_index);
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.query_state.list_mut().select(absolute_index);
+                view.sync_preview_selection(cx);
+                view.activate_index(absolute_index, cx);
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&view.focus_handle, cx);
+                    view.open_context_menu(
+                        absolute_index,
+                        (f32::from(event.position.x), f32::from(event.position.y)),
+                        window,
+                        cx,
+                    );
+                }),
+            );
+        if is_selected {
+            row_element = row_element.child(ui_kit::animate_selection_bar(
+                ui_kit::generated_id("launcher-selection-bar", results_generation, absolute_index),
+                8.0,
+                10.0,
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(sp(8.0)))
+                    .bottom(px(sp(8.0)))
+                    .w(px(3.0))
+                    .rounded_full()
+                    .bg(rgb(pal.accent.to_rgb_u32())),
+            ));
+        }
+        row_element = row_element.child(
+            div()
+                .size(px(sp(36.0)))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.0))
+                .bg(rgb(pal.tile.to_rgb_u32()))
+                .border_1()
+                .border_color(rgb(pal.hairline.to_rgb_u32()))
+                .child(launcher_icon(&row.icon_path, glyph)),
+        );
+
+        let title_color = pal.text;
+        let secondary_color = if is_selected { pal.text } else { pal.muted };
+        let mut column = div().flex_1().min_w_0().flex().flex_col().gap(px(sp(2.0)));
+
+        let title_ranges = highlight_ranges(&row.title, &query);
+        let mut title_row = div().w_full().flex().items_center().gap(px(sp(6.0))).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(if file_like {
+                    14.0
+                } else {
+                    typography::LAUNCHER_TITLE_SIZE
+                }))
+                .line_height(px(if file_like {
+                    18.0
+                } else {
+                    typography::LAUNCHER_TITLE_LINE
+                }))
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_color(rgb(title_color.to_rgb_u32()))
+                .child(highlighted_text(row.title.clone(), title_ranges, pal)),
+        );
+        if row.pinned {
+            title_row = title_row.child(
+                div()
+                    .flex_shrink_0()
+                    .h(px(sp(18.0)))
+                    .px(px(sp(6.0)))
+                    .flex()
+                    .items_center()
+                    .gap(px(sp(3.0)))
+                    .rounded(px(5.0))
+                    .bg(rgb(pal.accent_soft.to_rgb_u32()))
+                    .border_1()
+                    .border_color(rgba(pal.accent.with_alpha(0x55)))
+                    .child(ui_kit::icon(
+                        icons::PIN,
+                        10.0,
+                        rgb(pal.accent_text.to_rgb_u32()).into(),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .line_height(px(14.0))
+                            .text_color(rgb(pal.accent_text.to_rgb_u32()))
+                            .child("已固定"),
+                    ),
+            );
+        }
+        column = column.child(title_row);
+
+        let path_ranges = highlight_ranges(subtitle, &query);
+        column = column.child(
+            div()
+                .w_full()
+                .text_size(px(if file_like {
+                    11.5
+                } else {
+                    typography::LAUNCHER_SUBTITLE_SIZE
+                }))
+                .line_height(px(if file_like {
+                    15.0
+                } else {
+                    typography::LAUNCHER_SUBTITLE_LINE
+                }))
+                .text_color(rgb(secondary_color.to_rgb_u32()))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(highlighted_text(subtitle.to_owned(), path_ranges, pal)),
+        );
+
+        if let Some(snippet) = row.snippets.first() {
+            let mut ranges = snippet_highlight_ranges(snippet);
+            if ranges.is_empty() {
+                ranges = highlight_ranges(&snippet.line_content, &query);
+            }
+            column = column.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(sp(4.0)))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(10.0))
+                            .line_height(px(14.0))
+                            .text_color(rgb(pal.subtle.to_rgb_u32()))
+                            .child(format!("L{}", snippet.line_number)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_size(px(11.0))
+                            .line_height(px(14.0))
+                            .text_color(rgb(secondary_color.to_rgb_u32()))
+                            .child(highlighted_text(snippet.line_content.clone(), ranges, pal)),
+                    )
+                    .when(row.snippets.len() > 1, |line| {
+                        line.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(10.0))
+                                .line_height(px(14.0))
+                                .text_color(rgb(pal.subtle.to_rgb_u32()))
+                                .child(format!("+{}", row.snippets.len() - 1)),
+                        )
+                    }),
+            );
+        } else if file_like && row.content_match {
+            column = column.child(
+                div()
+                    .w_full()
+                    .text_size(px(10.5))
+                    .line_height(px(14.0))
+                    .text_color(rgb(pal.accent_text.to_rgb_u32()))
+                    .child("全文命中"),
+            );
+        }
+        row_element = row_element.child(column);
+
+        if file_like {
+            let size_label = if row.is_directory {
+                "文件夹".to_owned()
+            } else if row.size > 0 {
+                format_file_size(row.size)
+            } else {
+                String::new()
+            };
+            let date_label = format_modified_date(row.modified_unix_ms);
+            if !size_label.is_empty() || !date_label.is_empty() {
+                row_element = row_element.child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .gap(px(sp(1.0)))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .line_height(px(14.0))
+                                .text_color(rgb(secondary_color.to_rgb_u32()))
+                                .child(size_label),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .line_height(px(14.0))
+                                .text_color(rgb(secondary_color.to_rgb_u32()))
+                                .child(date_label),
+                        ),
+                );
+            }
+        }
+        if !badge.is_empty() {
+            row_element = row_element.child(keycap(format!("Alt+{badge}"), is_selected));
+        }
+        let id = ui_kit::generated_id("launcher-row-enter", results_generation, absolute_index);
+        ui_kit::animate_row_enter(id, visible_index, row_element)
+    }
+
+    fn render_grid_card(
+        &self,
+        row: &LauncherRow,
+        absolute_index: usize,
+        visible_index: usize,
+        is_selected: bool,
+        card_width: f32,
+        results_generation: u64,
+        pal: &crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let query = self.query_state.query().trim().to_owned();
+        let glyph = launcher_row_glyph(row);
+        let visual: AnyElement = if let Some(icon) = launcher_icon_path(&row.icon_path) {
+            img(icon)
+                .size(px(64.0))
+                .object_fit(ObjectFit::Contain)
+                .with_loading(move || launcher_icon_placeholder(glyph))
+                .with_fallback(move || launcher_icon_placeholder(glyph))
+                .into_any_element()
+        } else if effective_file_kind(row) == LauncherFileKind::Image
+            && preview_image_path(&row.path).is_some()
+        {
+            let path = preview_image_path(&row.path).unwrap();
+            img(path)
+                .size(px(64.0))
+                .object_fit(ObjectFit::Contain)
+                .with_loading(move || launcher_icon_placeholder(glyph))
+                .with_fallback(move || launcher_icon_placeholder(glyph))
+                .into_any_element()
+        } else {
+            ui_kit::icon(glyph, 40.0, rgb(pal.muted.to_rgb_u32()).into())
+        };
+        let meta = if row.is_directory {
+            "文件夹".to_owned()
+        } else if row.size > 0 {
+            format_file_size(row.size)
+        } else {
+            format_modified_date(row.modified_unix_ms)
+        };
+        let title_ranges = highlight_ranges(&row.title, &query);
+        let secondary = if is_selected { pal.text } else { pal.muted };
+        let card = div()
+            .id(ElementId::named_usize("launcher-grid-card", absolute_index))
+            .w(px(card_width))
+            .h(px(grid_card_height_for(effective_density())))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(sp(3.0)))
+            .p(px(sp(8.0)))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(if is_selected {
+                rgba(pal.accent.with_alpha(0x66))
+            } else {
+                rgba(0x00000000)
+            })
+            .when(is_selected, |card| {
+                card.bg(rgb(pal.launcher_selection_fill.to_rgb_u32()))
+            })
+            .when(
+                !is_selected && self.hovered_row == Some(absolute_index),
+                |card| card.bg(rgb(pal.hover.to_rgb_u32())),
+            )
+            .cursor(CursorStyle::PointingHand)
+            .on_mouse_move(cx.listener(move |view, _, _, cx| {
+                if view.scrollbar_drag.is_none() && view.hover_allowed() {
+                    let changed = view.query_state.list().selected() != Some(absolute_index);
+                    if changed {
+                        view.query_state.list_mut().select(absolute_index);
+                        view.sync_preview_selection(cx);
+                    }
+                    if view.hovered_row != Some(absolute_index) {
+                        view.hovered_row = Some(absolute_index);
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.query_state.list_mut().select(absolute_index);
+                view.sync_preview_selection(cx);
+                view.activate_index(absolute_index, cx);
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&view.focus_handle, cx);
+                    view.open_context_menu(
+                        absolute_index,
+                        (f32::from(event.position.x), f32::from(event.position.y)),
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.0))
+                    .bg(rgb(pal.tile.to_rgb_u32()))
+                    .child(visual),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(12.0))
+                    .line_height(px(16.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(pal.text.to_rgb_u32()))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(highlighted_text(row.title.clone(), title_ranges, pal)),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(10.5))
+                    .line_height(px(14.0))
+                    .text_color(rgb(secondary.to_rgb_u32()))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(meta),
+            );
+        let id = ui_kit::generated_id("launcher-card-enter", results_generation, absolute_index);
+        ui_kit::animate_row_enter(id, visible_index, card)
+    }
+
+    fn render_launcher_menu(
+        &self,
+        menu: LauncherMenu,
+        window_width: f32,
+        window_height: f32,
+        pal: &crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let options = menu_options(menu, &self.filters);
+        let density = effective_density();
+        let item_height = density_row_height(density, LAUNCHER_MENU_ITEM_HEIGHT);
+        let padding = density_space(density, LAUNCHER_MENU_PADDING);
+        let height = menu_height_for(density, options.len());
+        let x = sp(16.0).min(
+            (window_width - LAUNCHER_MENU_WIDTH - LAUNCHER_MENU_MARGIN).max(LAUNCHER_MENU_MARGIN),
+        );
+        let mut y = query_height() + toolbar_height_for(density) + 4.0;
+        if y + height > window_height - LAUNCHER_MENU_MARGIN {
+            y = (window_height - height - LAUNCHER_MENU_MARGIN).max(LAUNCHER_MENU_MARGIN);
+        }
+        let visible = (((height - padding * 2.0) / item_height).floor() as usize).max(1);
+        let range = menu_visible_range(options.len(), self.menu_scroll, visible);
+        div()
+            .id("launcher-filter-dropdown")
+            .occlude()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(LAUNCHER_MENU_WIDTH))
+            .h(px(height))
+            .p(px(padding))
+            .rounded(px(geometry::RADIUS_MEDIUM))
+            .bg(rgb(pal.sidebar.to_rgb_u32()))
+            .border_1()
+            .border_color(rgb(pal.hairline_strong.to_rgb_u32()))
+            .shadow(vec![gpui::BoxShadow {
+                color: rgba(0x00000066).into(),
+                offset: point(px(0.0), px(8.0)),
+                blur_radius: px(24.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(
+                options[range.clone()]
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, option)| {
+                        let index = range.start + offset;
+                        let selected = option.selected;
+                        let value = option.value.clone();
+                        div()
+                            .id(ElementId::named_usize("launcher-menu-option", index))
+                            .h(px(item_height))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(sp(6.0)))
+                            .px(px(sp(8.0)))
+                            .rounded(px(5.0))
+                            .when(selected, |item| item.bg(rgb(pal.selected.to_rgb_u32())))
+                            .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
+                            .cursor(CursorStyle::PointingHand)
+                            .text_size(px(12.0))
+                            .line_height(px(16.0))
+                            .text_color(rgb(pal.text.to_rgb_u32()))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                cx.stop_propagation();
+                                view.apply_menu_option(menu, &value, window, cx);
+                            }))
+                            .child(div().w(px(14.0)).flex_shrink_0().child(if selected {
+                                ui_kit::icon(
+                                    icons::CHECK,
+                                    11.0,
+                                    rgb(pal.accent_text.to_rgb_u32()).into(),
+                                )
+                            } else {
+                                div().into_any_element()
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(option.label.clone()),
+                            )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn preview_title(&self) -> String {
+        if let Some(response) = self.preview.response() {
+            if !response.title.trim().is_empty() {
+                return response.title.clone();
+            }
+        }
+        if !self.preview.path().is_empty() {
+            return Path::new(self.preview.path())
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(self.preview.path())
+                .to_owned();
+        }
+        "预览".to_owned()
+    }
+
+    fn render_preview_pane(
+        &self,
+        pal: &crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = self.preview_title();
+        let kind_label = match self.preview.status() {
+            preview::PreviewStatus::Idle => "预览",
+            preview::PreviewStatus::Loading => "加载中",
+            preview::PreviewStatus::Ready | preview::PreviewStatus::Unsupported => {
+                self.preview.kind().label()
+            }
+            preview::PreviewStatus::Error(_) => "错误",
+        };
+        let close_listener = cx.listener(|view, _, window, cx| {
+            cx.stop_propagation();
+            view.toggle_preview(window, cx);
+        });
+        let pane = div()
+            .id("launcher-preview-pane")
+            .w(px(LAUNCHER_PREVIEW_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .border_l_1()
+            .border_color(rgb(pal.hairline.to_rgb_u32()))
+            .bg(rgb(pal.bg.to_rgb_u32()))
+            .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
+                view.scroll_preview(event, cx);
+            }))
+            .child(
+                div()
+                    .h(px(LAUNCHER_PREVIEW_HEADER_HEIGHT))
+                    .w_full()
+                    .flex_shrink_0()
+                    .px(px(LAUNCHER_PREVIEW_PADDING))
+                    .flex()
+                    .items_center()
+                    .gap(px(sp(6.0)))
+                    .border_b_1()
+                    .border_color(rgb(pal.hairline.to_rgb_u32()))
+                    .child(ui_kit::icon(
+                        icons::DOCUMENT,
+                        14.0,
+                        rgb(pal.muted.to_rgb_u32()).into(),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.5))
+                            .line_height(px(16.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(pal.text.to_rgb_u32()))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .h(px(18.0))
+                            .px(px(6.0))
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.0))
+                            .bg(rgb(pal.chip_on.to_rgb_u32()))
+                            .text_size(px(10.0))
+                            .line_height(px(14.0))
+                            .text_color(rgb(pal.chip_on_text.to_rgb_u32()))
+                            .child(kind_label),
+                    )
+                    .child(
+                        div()
+                            .id("launcher-preview-close")
+                            .size(px(22.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.0))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
+                            .on_click(close_listener)
+                            .child(ui_kit::icon(
+                                icons::CLOSE,
+                                11.0,
+                                rgb(pal.muted.to_rgb_u32()).into(),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(self.render_preview_body(pal, cx)),
+            );
+        ui_kit::animate_show_slide_x(self.preview_anim_generation, pane)
+    }
+
+    fn render_preview_body(
+        &self,
+        pal: &crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match self.preview.status().clone() {
+            preview::PreviewStatus::Idle => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(sp(8.0)))
+                .px(px(20.0))
+                .text_center()
+                .text_size(px(12.0))
+                .line_height(px(18.0))
+                .text_color(rgb(pal.muted.to_rgb_u32()))
+                .child(ui_kit::icon(
+                    icons::DOCUMENT,
+                    30.0,
+                    rgb(pal.muted.to_rgb_u32()).into(),
+                ))
+                .child("选中文件以预览")
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(pal.subtle.to_rgb_u32()))
+                        .child("Alt+P 或点击预览按钮可关闭"),
+                )
+                .into_any_element(),
+            preview::PreviewStatus::Loading => div()
+                .size_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(sp(8.0)))
+                .text_size(px(12.0))
+                .text_color(rgb(pal.muted.to_rgb_u32()))
+                .child(ui_kit::spinner(18.0))
+                .child("正在加载预览…")
+                .into_any_element(),
+            preview::PreviewStatus::Unsupported => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(sp(8.0)))
+                .px(px(20.0))
+                .text_center()
+                .text_size(px(12.0))
+                .line_height(px(18.0))
+                .text_color(rgb(pal.muted.to_rgb_u32()))
+                .child(ui_kit::icon(
+                    icons::INFO,
+                    28.0,
+                    rgb(pal.muted.to_rgb_u32()).into(),
+                ))
+                .child("暂不支持预览此文件")
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(pal.subtle.to_rgb_u32()))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(self.preview.path().to_owned()),
+                )
+                .into_any_element(),
+            preview::PreviewStatus::Error(message) => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(sp(10.0)))
+                .px(px(20.0))
+                .text_center()
+                .child(ui_kit::icon(
+                    icons::WARNING,
+                    26.0,
+                    rgb(pal.warning.to_rgb_u32()).into(),
+                ))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .line_height(px(18.0))
+                        .text_color(rgb(pal.text.to_rgb_u32()))
+                        .child(message),
+                )
+                .child(
+                    div()
+                        .id("launcher-preview-retry")
+                        .h(px(28.0))
+                        .px(px(12.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.0))
+                        .bg(rgb(pal.accent_soft.to_rgb_u32()))
+                        .text_size(px(12.0))
+                        .text_color(rgb(pal.accent_text.to_rgb_u32()))
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|style| style.bg(rgba(pal.accent.with_alpha(0x33))))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            cx.stop_propagation();
+                            view.retry_preview(cx);
+                        }))
+                        .child("重试"),
+                )
+                .into_any_element(),
+            preview::PreviewStatus::Ready => {
+                let response = self.preview.response().cloned().unwrap_or_default();
+                match preview::PreviewKind::parse(&response.kind) {
+                    preview::PreviewKind::Image => self.render_preview_image(&response, pal),
+                    preview::PreviewKind::Pdf => self.render_preview_pdf(&response, pal, cx),
+                    preview::PreviewKind::Markdown => {
+                        self.render_preview_markdown(&response, pal, cx)
+                    }
+                    preview::PreviewKind::Text => self.render_preview_text(&response.text, pal),
+                    preview::PreviewKind::Archive => self.render_preview_archive(&response, pal),
+                    preview::PreviewKind::Audio | preview::PreviewKind::Video => {
+                        self.render_preview_media(&response, pal)
+                    }
+                    preview::PreviewKind::Office => self.render_preview_office(&response, pal, cx),
+                    preview::PreviewKind::Unsupported => div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.0))
+                        .text_color(rgb(pal.muted.to_rgb_u32()))
+                        .child("暂不支持预览此文件")
+                        .into_any_element(),
+                }
+            }
+        }
+    }
+
+    fn render_preview_caption(&self, text: String, pal: &crate::theme::Palette) -> AnyElement {
+        div()
+            .flex_shrink_0()
+            .px(px(LAUNCHER_PREVIEW_PADDING))
+            .pb(px(8.0))
+            .text_size(px(10.5))
+            .line_height(px(14.0))
+            .text_color(rgb(pal.muted.to_rgb_u32()))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(text)
+            .into_any_element()
+    }
+
+    fn render_preview_image(
+        &self,
+        response: &preview::PreviewResponse,
+        pal: &crate::theme::Palette,
+    ) -> AnyElement {
+        let info = response.image.clone().unwrap_or_default();
+        let path = self.preview.path().to_owned();
+        let image_height = (self.preview_body_height() - 70.0).clamp(120.0, 420.0);
+        let caption = if info.width > 0 && info.height > 0 {
+            format!(
+                "{} × {} · {}",
+                info.width,
+                info.height,
+                format_file_size(response.size)
+            )
+        } else {
+            format_file_size(response.size)
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .pt(px(LAUNCHER_PREVIEW_PADDING))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .mx(px(LAUNCHER_PREVIEW_PADDING))
+                    .rounded(px(8.0))
+                    .overflow_hidden()
+                    .bg(rgb(pal.tile.to_rgb_u32()))
+                    .child(preview_image_element(&path, image_height, icons::IMAGE)),
+            )
+            .child(self.render_preview_caption(caption, pal))
+            .into_any_element()
+    }
+
+    fn render_preview_pdf(
+        &self,
+        response: &preview::PreviewResponse,
+        pal: &crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pdf = response.pdf.clone().unwrap_or_default();
+        let count = pdf.page_count.max(1);
+        let page = if pdf.page > 0 {
+            pdf.page
+        } else {
+            self.preview.page()
+        }
+        .max(1)
+        .min(count);
+        let can_prev = self.preview.can_prev_page();
+        let can_next = self.preview.can_next_page();
+        let prev_listener = cx.listener(|view, _, _, cx| {
+            cx.stop_propagation();
+            view.change_preview_page(-1, cx);
+        });
+        let next_listener = cx.listener(|view, _, _, cx| {
+            cx.stop_propagation();
+            view.change_preview_page(1, cx);
+        });
+        let image_height = (self.preview_body_height() - 100.0).clamp(120.0, 420.0);
+        let image = if pdf.rendered && !pdf.image_path.trim().is_empty() {
+            preview_image_element(&pdf.image_path, image_height, icons::DOCUMENT)
+        } else if !response.text.trim().is_empty() {
+            self.render_preview_text(&response.text, pal)
+        } else {
+            div()
+                .w_full()
+                .h(px(image_height))
+                .child(preview_image_placeholder(icons::DOCUMENT))
+                .into_any_element()
+        };
+        let controls = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(LAUNCHER_PREVIEW_PADDING))
+            .pt(px(8.0))
+            .child(
+                div()
+                    .id("launcher-pdf-prev")
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(rgb(pal.hairline.to_rgb_u32()))
+                    .bg(rgb(pal.field.to_rgb_u32()))
+                    .text_size(px(11.0))
+                    .text_color(rgb(
+                        if can_prev { pal.text } else { pal.subtle }.to_rgb_u32()
+                    ))
+                    .when(can_prev, |button| {
+                        button
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
+                            .on_click(prev_listener)
+                    })
+                    .child("上一页"),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .line_height(px(14.0))
+                    .text_color(rgb(pal.muted.to_rgb_u32()))
+                    .child(format!("第 {page} / {count} 页")),
+            )
+            .child(
+                div()
+                    .id("launcher-pdf-next")
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(rgb(pal.hairline.to_rgb_u32()))
+                    .bg(rgb(pal.field.to_rgb_u32()))
+                    .text_size(px(11.0))
+                    .text_color(rgb(
+                        if can_next { pal.text } else { pal.subtle }.to_rgb_u32()
+                    ))
+                    .when(can_next, |button| {
+                        button
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
+                            .on_click(next_listener)
+                    })
+                    .child("下一页"),
+            );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(controls)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .mx(px(LAUNCHER_PREVIEW_PADDING))
+                    .mt(px(8.0))
+                    .rounded(px(8.0))
+                    .overflow_hidden()
+                    .bg(rgb(pal.tile.to_rgb_u32()))
+                    .child(image),
+            )
+            .child(self.render_preview_caption(
+                format!(
+                    "{} × {} · {}",
+                    pdf.width,
+                    pdf.height,
+                    format_file_size(response.size)
+                ),
+                pal,
+            ))
+            .into_any_element()
+    }
+
+    fn render_preview_text(&self, text: &str, pal: &crate::theme::Palette) -> AnyElement {
+        let lines = preview::split_text_lines(text, preview::PREVIEW_MAX_TEXT_LINES);
+        let query = self.query_state.query().trim().to_owned();
+        let line_height = preview::PREVIEW_LINE_HEIGHT;
+        let viewport_lines = (self.preview_body_height() / line_height).floor().max(1.0) as usize;
+        let scroll = self.preview.scroll().max(0.0);
+        let scroll_lines = (scroll / line_height).round().max(0.0) as usize;
+        let remainder = (scroll - scroll_lines as f32 * line_height).clamp(0.0, line_height);
+        let range = preview::visible_line_range(lines.len(), scroll_lines, viewport_lines);
+        let mut column = div().flex().flex_col().w_full().px(px(10.0)).py(px(4.0));
+        if lines.is_empty() {
+            column = column.child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(pal.muted.to_rgb_u32()))
+                    .child("（空文件）"),
+            );
+        }
+        for index in range {
+            let line = &lines[index];
+            let ranges = highlight_ranges(line, &query);
+            column = column.child(
+                div()
+                    .h(px(line_height))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .w(px(36.0))
+                            .flex_shrink_0()
+                            .text_size(px(10.0))
+                            .line_height(px(14.0))
+                            .text_color(rgb(pal.subtle.to_rgb_u32()))
+                            .child(format!("{}", index + 1)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_size(px(12.0))
+                            .line_height(px(line_height))
+                            .text_color(rgb(pal.text.to_rgb_u32()))
+                            .child(highlighted_text(line.clone(), ranges, pal)),
+                    ),
+            );
+        }
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .child(div().relative().top(px(-remainder)).w_full().child(column))
+            .into_any_element()
+    }
+
+    fn render_preview_markdown(
+        &self,
+        response: &preview::PreviewResponse,
+        pal: &crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let blocks = preview::parse_markdown_blocks(&response.markdown);
+        let toc = response.toc.clone();
+        let query = self.query_state.query().trim().to_owned();
+        let toc_index = self.preview.toc_index();
+        let scroll = self.preview.scroll().max(0.0);
+        let mut column = div().size_full().flex().flex_col().overflow_hidden();
+        if !toc.is_empty() {
+            let toc_start = if toc.len() > 5 {
+                toc_index.saturating_sub(2).min(toc.len() - 5)
+            } else {
+                0
+            };
+            let toc_end = (toc_start + 5).min(toc.len());
+            column =
+                column.child(
+                    div()
+                        .flex_shrink_0()
+                        .max_h(px(118.0))
+                        .overflow_hidden()
+                        .border_b_1()
+                        .border_color(rgb(pal.hairline.to_rgb_u32()))
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .children(toc[toc_start..toc_end].iter().enumerate().map(
+                            |(offset, item)| {
+                                let index = toc_start + offset;
+                                let selected = index == toc_index;
+                                let indent = item.level.saturating_sub(1).min(4) as f32 * 8.0;
+                                div()
+                                    .id(ElementId::named_usize("launcher-toc-item", index))
+                                    .h(px(21.0))
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .px(px(5.0))
+                                    .rounded(px(4.0))
+                                    .when(selected, |el| el.bg(rgb(pal.selected.to_rgb_u32())))
+                                    .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        cx.stop_propagation();
+                                        view.select_preview_toc(index, cx);
+                                    }))
+                                    .child(div().w(px(indent)).flex_shrink_0())
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(11.0))
+                                            .line_height(px(14.0))
+                                            .text_color(rgb(if selected {
+                                                pal.accent_text
+                                            } else {
+                                                pal.muted
+                                            }
+                                            .to_rgb_u32()))
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(item.title.clone()),
+                                    )
+                            },
+                        )),
+                );
+        }
+        let body = div()
+            .w_full()
+            .px(px(LAUNCHER_PREVIEW_PADDING))
+            .py(px(8.0))
+            .flex()
+            .flex_col()
+            .children(
+                blocks
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, block)| render_markdown_block(index, block, &query, pal)),
+            );
+        column
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .relative()
+                    .overflow_hidden()
+                    .child(div().relative().top(px(-scroll)).w_full().child(body)),
+            )
+            .into_any_element()
+    }
+
+    fn render_preview_archive(
+        &self,
+        response: &preview::PreviewResponse,
+        pal: &crate::theme::Palette,
+    ) -> AnyElement {
+        let archive = response.archive.clone().unwrap_or_default();
+        let line_height = 24.0_f32;
+        let viewport_lines = (self.preview_body_height() / line_height).floor().max(1.0) as usize;
+        let scroll = self.preview.scroll().max(0.0);
+        let scroll_lines = (scroll / line_height).round().max(0.0) as usize;
+        let remainder = (scroll - scroll_lines as f32 * line_height).clamp(0.0, line_height);
+        let range =
+            preview::visible_line_range(archive.entries.len(), scroll_lines, viewport_lines);
+        let mut summary = format!(
+            "{} · {} 个条目（{} 文件 / {} 文件夹） · 解压后 {}",
+            if archive.format.is_empty() {
+                "压缩包"
+            } else {
+                archive.format.as_str()
+            },
+            archive.total_entries,
+            archive.total_files,
+            archive.total_folders,
+            format_file_size(archive.total_uncompressed_bytes)
+        );
+        if archive.truncated {
+            summary.push_str(" · 仅显示部分");
+        }
+        let mut rows = div().flex().flex_col().w_full();
+        for entry in &archive.entries[range] {
+            let modified = entry
+                .modified
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| entry.modified.as_i64().map(format_modified_date))
+                .unwrap_or_default();
+            rows = rows.child(
+                div()
+                    .h(px(line_height))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(10.0))
+                    .child(ui_kit::icon(
+                        if entry.is_directory {
+                            icons::FOLDER
+                        } else {
+                            icons::DOCUMENT
+                        },
+                        12.0,
+                        rgb(pal.muted.to_rgb_u32()).into(),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(11.5))
+                            .line_height(px(15.0))
+                            .text_color(rgb(pal.text.to_rgb_u32()))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(entry.path.clone()),
+                    )
+                    .when(entry.encrypted, |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(10.0))
+                                .text_color(rgb(pal.warning.to_rgb_u32()))
+                                .child("加密"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(10.5))
+                            .line_height(px(14.0))
+                            .text_color(rgb(pal.muted.to_rgb_u32()))
+                            .child(format_file_size(entry.uncompressed_size)),
+                    )
+                    .when(!modified.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(10.0))
+                                .line_height(px(14.0))
+                                .text_color(rgb(pal.subtle.to_rgb_u32()))
+                                .child(modified.clone()),
+                        )
+                    }),
+            );
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(LAUNCHER_PREVIEW_PADDING))
+                    .py(px(6.0))
+                    .text_size(px(10.5))
+                    .line_height(px(15.0))
+                    .text_color(rgb(pal.muted.to_rgb_u32()))
+                    .child(summary),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .overflow_hidden()
+                    .child(div().relative().top(px(-remainder)).w_full().child(rows)),
+            )
+            .into_any_element()
+    }
+
+    fn render_preview_media(
+        &self,
+        response: &preview::PreviewResponse,
+        pal: &crate::theme::Palette,
+    ) -> AnyElement {
+        let media = response.media.clone().unwrap_or_default();
+        let scroll = self.preview.scroll().max(0.0);
+        let mut meta_parts = Vec::new();
+        if media.duration_ms > 0 {
+            meta_parts.push(format!("时长 {}", format_duration_ms(media.duration_ms)));
+        }
+        if media.width > 0 && media.height > 0 {
+            meta_parts.push(format!("{} × {}", media.width, media.height));
+        }
+        if !media.video_codec.is_empty() {
+            meta_parts.push(format!("视频 {}", media.video_codec));
+        }
+        if !media.audio_codec.is_empty() {
+            meta_parts.push(format!("音频 {}", media.audio_codec));
+        }
+        if media.bitrate > 0 {
+            meta_parts.push(format!("{} kbps", media.bitrate / 1000));
+        }
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .p(px(LAUNCHER_PREVIEW_PADDING));
+        if !meta_parts.is_empty() {
+            content = content.child(div().flex().flex_wrap().gap(px(5.0)).children(
+                meta_parts.into_iter().map(|part| {
+                    div()
+                        .h(px(20.0))
+                        .px(px(6.0))
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.0))
+                        .bg(rgb(pal.tile.to_rgb_u32()))
+                        .text_size(px(10.5))
+                        .line_height(px(14.0))
+                        .text_color(rgb(pal.muted.to_rgb_u32()))
+                        .child(part)
+                }),
+            ));
+        }
+        let frames: Vec<String> = media
+            .frame_paths
+            .iter()
+            .filter(|path| !path.trim().is_empty())
+            .take(PREVIEW_MAX_FRAMES)
+            .cloned()
+            .collect();
+        if frames.is_empty() {
+            let glyph = if media.has_video || self.preview.kind() == preview::PreviewKind::Video {
+                icons::CAMERA
+            } else {
+                icons::APP
+            };
+            content = content.child(
+                div()
+                    .w_full()
+                    .h(px(180.0))
+                    .rounded(px(8.0))
+                    .overflow_hidden()
+                    .bg(rgb(pal.tile.to_rgb_u32()))
+                    .child(preview_image_placeholder(glyph)),
+            );
+        } else {
+            for (index, frame) in frames.into_iter().enumerate() {
+                content = content.child(
+                    div()
+                        .w_full()
+                        .h(px(160.0))
+                        .rounded(px(8.0))
+                        .overflow_hidden()
+                        .bg(rgb(pal.tile.to_rgb_u32()))
+                        .child(preview_image_element(
+                            &frame,
+                            160.0,
+                            if index == 0 {
+                                icons::CAMERA
+                            } else {
+                                icons::IMAGE
+                            },
+                        )),
+                );
+            }
+        }
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .child(div().relative().top(px(-scroll)).w_full().child(content))
+            .into_any_element()
+    }
+
+    fn render_preview_office(
+        &self,
+        response: &preview::PreviewResponse,
+        pal: &crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some(table) = response.table.clone() {
+            let line_height = 24.0_f32;
+            let viewport_lines =
+                (self.preview_body_height() / line_height).floor().max(1.0) as usize;
+            let scroll = self.preview.scroll().max(0.0);
+            let scroll_lines = (scroll / line_height).round().max(0.0) as usize;
+            let remainder = (scroll - scroll_lines as f32 * line_height).clamp(0.0, line_height);
+            let range = preview::visible_line_range(table.rows.len(), scroll_lines, viewport_lines);
+            let columns = table
+                .headers
+                .len()
+                .max(table.rows.iter().map(Vec::len).max().unwrap_or(0))
+                .max(1);
+            let mut summary = if table.sheet_name.trim().is_empty() {
+                "表格".to_owned()
+            } else {
+                format!("工作表：{}", table.sheet_name)
+            };
+            summary.push_str(&format!(" · {} 行", table.total_rows));
+            if table.truncated {
+                summary.push_str(" · 仅显示部分");
+            }
+            let header = div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(LAUNCHER_PREVIEW_PADDING))
+                .py(px(4.0))
+                .border_b_1()
+                .border_color(rgb(pal.hairline.to_rgb_u32()))
+                .children((0..columns).map(|column| {
+                    let label = table.headers.get(column).cloned().unwrap_or_default();
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(22.0))
+                        .flex()
+                        .items_center()
+                        .text_size(px(10.5))
+                        .line_height(px(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal.muted.to_rgb_u32()))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(label)
+                }));
+            let mut rows = div().flex().flex_col().w_full();
+            for row in &table.rows[range] {
+                rows = rows.child(
+                    div()
+                        .h(px(line_height))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .px(px(LAUNCHER_PREVIEW_PADDING))
+                        .border_b_1()
+                        .border_color(rgba(pal.hairline.with_alpha(0x66)))
+                        .children((0..columns).map(|column| {
+                            let value = row.get(column).cloned().unwrap_or_default();
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(11.0))
+                                .line_height(px(14.0))
+                                .text_color(rgb(pal.text.to_rgb_u32()))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(value)
+                        })),
+                );
+            }
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(LAUNCHER_PREVIEW_PADDING))
+                        .py(px(5.0))
+                        .text_size(px(10.5))
+                        .line_height(px(14.0))
+                        .text_color(rgb(pal.muted.to_rgb_u32()))
+                        .child(summary),
+                )
+                .child(header)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .overflow_hidden()
+                        .child(div().relative().top(px(-remainder)).w_full().child(rows)),
+                )
+                .into_any_element();
+        }
+        if !response.markdown.trim().is_empty() {
+            return self.render_preview_markdown(response, pal, cx);
+        }
+        if !response.text.trim().is_empty() {
+            return self.render_preview_text(&response.text, pal);
+        }
+        let office = response.office.clone().unwrap_or_default();
+        let mut parts = Vec::new();
+        if !office.format.is_empty() {
+            parts.push(format!("格式 {}", office.format));
+        }
+        if office.paragraph_count > 0 {
+            parts.push(format!("段落 {}", office.paragraph_count));
+        }
+        if office.slide_count > 0 {
+            parts.push(format!("幻灯片 {}", office.slide_count));
+        }
+        if !office.sheet_names.is_empty() {
+            parts.push(format!("工作表 {}", office.sheet_names.join("、")));
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(6.0))
+            .px(px(20.0))
+            .text_center()
+            .text_size(px(12.0))
+            .line_height(px(18.0))
+            .text_color(rgb(pal.muted.to_rgb_u32()))
+            .child(ui_kit::icon(
+                icons::DOCUMENT,
+                28.0,
+                rgb(pal.muted.to_rgb_u32()).into(),
+            ))
+            .child(if parts.is_empty() {
+                "Office 文档".to_owned()
+            } else {
+                parts.join(" · ")
+            })
+            .into_any_element()
+    }
+}
+
+fn inline_style(
+    highlighted: bool,
+    bold: bool,
+    code: bool,
+    pal: &crate::theme::Palette,
+) -> HighlightStyle {
+    let mut style = HighlightStyle::default();
+    if bold {
+        style.font_weight = Some(FontWeight::SEMIBOLD);
+    }
+    if code {
+        style.background_color = Some(Hsla::from(rgb(pal.tile.to_rgb_u32())));
+        style.color = Some(Hsla::from(rgb(pal.accent_text.to_rgb_u32())));
+    }
+    if highlighted {
+        style.background_color = Some(Hsla::from(rgba(pal.accent.with_alpha(0x55))));
+        style.color = Some(Hsla::from(rgb(pal.text.to_rgb_u32())));
+        if bold {
+            style.font_weight = Some(FontWeight::SEMIBOLD);
+        }
+    }
+    style
+}
+
+fn inline_markdown_text(text: &str, query: &str, pal: &crate::theme::Palette) -> StyledText {
+    let spans = preview::parse_inline_spans(text);
+    if spans.is_empty() {
+        return StyledText::new("");
+    }
+    let mut plain = String::new();
+    let mut span_ranges: Vec<(Range<usize>, bool, bool)> = Vec::new();
+    for span in spans {
+        let start = plain.len();
+        plain.push_str(&span.text);
+        span_ranges.push((start..plain.len(), span.bold, span.code));
+    }
+    let query_ranges = highlight_ranges(&plain, query);
+    let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    for (range, bold, code) in span_ranges {
+        if range.is_empty() {
+            continue;
+        }
+        let mut cursor = range.start;
+        for query_range in &query_ranges {
+            if query_range.end <= range.start || query_range.start >= range.end {
+                continue;
+            }
+            let start = query_range.start.max(range.start);
+            let end = query_range.end.min(range.end);
+            if start > cursor {
+                highlights.push((cursor..start, inline_style(false, bold, code, pal)));
+            }
+            if end > start {
+                highlights.push((start..end, inline_style(true, bold, code, pal)));
+            }
+            cursor = cursor.max(end);
+        }
+        if cursor < range.end {
+            highlights.push((cursor..range.end, inline_style(false, bold, code, pal)));
+        }
+    }
+    highlights.sort_by_key(|(range, _)| range.start);
+    if highlights.is_empty() {
+        StyledText::new(plain)
+    } else {
+        StyledText::new(plain).with_highlights(highlights)
+    }
+}
+
+fn render_markdown_block(
+    index: usize,
+    block: preview::MarkdownBlock,
+    query: &str,
+    pal: &crate::theme::Palette,
+) -> AnyElement {
+    let _ = index;
+    match block {
+        preview::MarkdownBlock::Heading { level, text } => {
+            let (size, line) = match level {
+                1 => (17.0, 24.0),
+                2 => (15.0, 20.0),
+                3 => (13.5, 18.0),
+                _ => (12.5, 17.0),
+            };
+            let ranges = highlight_ranges(&text, query);
+            div()
+                .w_full()
+                .mt(px(6.0))
+                .mb(px(2.0))
+                .text_size(px(size))
+                .line_height(px(line))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(pal.text.to_rgb_u32()))
+                .child(highlighted_text(text, ranges, pal))
+                .into_any_element()
+        }
+        preview::MarkdownBlock::Paragraph { text } => div()
+            .w_full()
+            .mb(px(6.0))
+            .text_size(px(12.5))
+            .line_height(px(19.0))
+            .text_color(rgb(pal.text.to_rgb_u32()))
+            .child(inline_markdown_text(&text, query, pal))
+            .into_any_element(),
+        preview::MarkdownBlock::ListItem { indent, text } => div()
+            .w_full()
+            .mb(px(2.0))
+            .pl(px(indent as f32 * 12.0))
+            .flex()
+            .items_start()
+            .gap(px(5.0))
+            .text_size(px(12.5))
+            .line_height(px(18.0))
+            .text_color(rgb(pal.text.to_rgb_u32()))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(rgb(pal.accent_text.to_rgb_u32()))
+                    .child("•"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(inline_markdown_text(&text, query, pal)),
+            )
+            .into_any_element(),
+        preview::MarkdownBlock::Quote { text } => div()
+            .w_full()
+            .mb(px(6.0))
+            .pl(px(8.0))
+            .border_l_2()
+            .border_color(rgba(pal.accent.with_alpha(0x66)))
+            .text_size(px(12.0))
+            .line_height(px(18.0))
+            .text_color(rgb(pal.muted.to_rgb_u32()))
+            .child(inline_markdown_text(&text, query, pal))
+            .into_any_element(),
+        preview::MarkdownBlock::Code { language, lines } => {
+            let mut code = div()
+                .w_full()
+                .mb(px(6.0))
+                .p(px(8.0))
+                .rounded(px(6.0))
+                .bg(rgb(pal.tile.to_rgb_u32()))
+                .border_1()
+                .border_color(rgb(pal.hairline.to_rgb_u32()))
+                .flex()
+                .flex_col()
+                .gap(px(1.0));
+            if !language.is_empty() {
+                code = code.child(
+                    div()
+                        .text_size(px(10.0))
+                        .line_height(px(13.0))
+                        .text_color(rgb(pal.subtle.to_rgb_u32()))
+                        .child(language),
+                );
+            }
+            for line in lines {
+                let ranges = highlight_ranges(&line, query);
+                code = code.child(
+                    div()
+                        .w_full()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_size(px(11.5))
+                        .line_height(px(16.0))
+                        .text_color(rgb(pal.text.to_rgb_u32()))
+                        .child(highlighted_text(line, ranges, pal)),
+                );
+            }
+            code.into_any_element()
+        }
+        preview::MarkdownBlock::Rule => div()
+            .w_full()
+            .my(px(5.0))
+            .h(px(1.0))
+            .bg(rgb(pal.hairline.to_rgb_u32()))
+            .into_any_element(),
+    }
+}
+
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = crate::theme::palette();
         let (glass_top, glass_bottom) = (pal.bg_top, pal.bg_bottom);
-        let selected_category = self.query_state.category();
+        let window_width = f32::from(window.bounds().size.width);
+        let window_height = f32::from(window.bounds().size.height);
         let mut root = div()
             .size_full()
             .flex()
@@ -2531,6 +5943,14 @@ impl Render for Launcher {
                 if view.marked_range.is_some() && !modifiers.control {
                     return;
                 }
+                if view.open_menu.is_some() {
+                    if view.handle_menu_key(key, window, cx) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    view.close_menu(window, cx);
+                }
                 if view.context_menu.is_some() {
                     view.handle_context_menu_key(key, window, cx);
                     window.prevent_default();
@@ -2539,6 +5959,26 @@ impl Render for Launcher {
                 }
                 if key == "escape" {
                     view.hide(window, cx);
+                    return;
+                }
+                if modifiers.alt
+                    && !modifiers.control
+                    && view.marked_range.is_none()
+                    && key.eq_ignore_ascii_case("p")
+                {
+                    view.toggle_preview(window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                if modifiers.alt
+                    && !modifiers.control
+                    && view.preview_visible
+                    && view.marked_range.is_none()
+                    && view.handle_preview_key(key, cx)
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
                     return;
                 }
                 if modifiers.control && key == "tab" && view.marked_range.is_none() {
@@ -2568,9 +6008,12 @@ impl Render for Launcher {
                 {
                     if let Some(selected) = view.query_state.list().selected() {
                         if !view.query_status.is_error() {
-                            let pointer = keyboard_context_menu_pointer(
-                                selected,
-                                view.query_state.list().scroll_offset(),
+                            let (list_top, _) = view.list_geometry();
+                            let visible =
+                                selected.saturating_sub(view.query_state.list().scroll_offset());
+                            let pointer = (
+                                view.list_pane_width(f32::from(window.bounds().size.width)) * 0.5,
+                                list_top + visible as f32 * row_height() + row_height() * 0.5,
                             );
                             window.focus(&view.focus_handle, cx);
                             view.open_context_menu(selected, pointer, window, cx);
@@ -2581,7 +6024,7 @@ impl Render for Launcher {
                     return;
                 }
                 if modifiers.control && key == "enter" {
-                    view.activate_everything(cx);
+                    view.activate_selected_location_or_everything(cx);
                     return;
                 }
                 if modifiers.alt {
@@ -2625,16 +6068,12 @@ impl Render for Launcher {
                         return;
                     }
                     let (list_top, list_height) = view.list_geometry();
+                    let pane_width = view.list_pane_width(f32::from(window.bounds().size.width));
                     let position = (f32::from(event.position.x), f32::from(event.position.y));
                     let in_list = (list_top..=list_top + list_height).contains(&position.1);
                     let over_scrollbar = in_list
                         && view.scrollbar_geometry().is_some()
-                        && scrollbar_hit_test(
-                            position,
-                            geometry::LAUNCHER_WIDTH,
-                            list_top,
-                            list_height,
-                        );
+                        && scrollbar_hit_test(position, pane_width, list_top, list_height);
                     let scrollbar_hovered = over_scrollbar && view.hover_allowed();
                     if view.scrollbar_hovered != scrollbar_hovered {
                         view.scrollbar_hovered = scrollbar_hovered;
@@ -2654,451 +6093,36 @@ impl Render for Launcher {
                     }
                 }),
             )
-            .child(
-                div()
-                    .h(px(query_height()))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .px(px(sp(20.0)))
-                    .gap(px(sp(geometry::SPACE_MD)))
-                    .border_b_1()
-                    .border_color(rgb(pal.hairline.to_rgb_u32()))
-                    .bg(rgb(pal.field.to_rgb_u32()))
-                    .cursor(CursorStyle::IBeam)
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
-                            window.focus(&view.focus_handle, cx);
-                            if let Some(index_utf16) =
-                                view.character_index_for_point(event.position, window, cx)
-                            {
-                                let index =
-                                    utf16_to_utf8_offset(view.query_state.query(), index_utf16);
-                                if event.click_count >= 2 {
-                                    if let Some(range) =
-                                        word_range_at(view.query_state.query(), index)
-                                    {
-                                        view.selection = range;
-                                        view.selection_reversed = false;
-                                    }
-                                    view.input_drag_anchor = None;
-                                } else {
-                                    view.selection = index..index;
-                                    view.selection_reversed = false;
-                                    view.input_drag_anchor = Some(index);
-                                }
-                                view.marked_range = None;
-                                window.notify_text_selection_changed(&view.focus_handle);
-                            }
-                            cx.notify();
-                        }),
-                    )
-                    .child(ui_kit::icon(
-                        icons::SEARCH,
-                        18.0,
-                        rgb(pal.muted.to_rgb_u32()).into(),
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .child(LauncherInputElement {
-                                entity: cx.weak_entity(),
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap(px(sp(4.0)))
-                            .children(LauncherCategory::CHIPS.into_iter().enumerate().map(
-                                |(index, category)| {
-                                    let selected = selected_category == category;
-                                    let chip = div()
-                                        .id(ElementId::named_usize("launcher-chip", index))
-                                        .h(px(sp(24.0)))
-                                        .px(px(sp(8.0)))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(6.0))
-                                        .border_1()
-                                        .border_color(if selected {
-                                            rgba(pal.accent.with_alpha(0x66))
-                                        } else {
-                                            rgba(0x00000000)
-                                        })
-                                        .bg(if selected {
-                                            rgb(pal.chip_on.to_rgb_u32())
-                                        } else {
-                                            rgba(0x00000000)
-                                        })
-                                        .text_size(px(12.0))
-                                        .line_height(px(16.0))
-                                        .text_color(rgb(if selected {
-                                            pal.chip_on_text
-                                        } else {
-                                            pal.muted
-                                        }
-                                        .to_rgb_u32()))
-                                        .cursor(CursorStyle::PointingHand)
-                                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(cx.listener(move |view, _, window, cx| {
-                                            cx.stop_propagation();
-                                            view.set_category(category, window, cx);
-                                        }));
-                                    let chip = if selected {
-                                        chip
-                                    } else {
-                                        chip.hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
-                                    };
-                                    chip.child(category.label())
-                                },
-                            )),
-                    ),
-            );
+            .child(self.render_search_bar(&pal, cx));
 
-        let rows = self.query_state.list().visible_slice();
-        if let LauncherQueryStatus::Error(error) = self.query_status {
-            root = root.child(
-                div()
-                    .flex_1()
-                    .px(px(sp(geometry::SPACE_LG)))
-                    .py(px(sp(geometry::SPACE_XS)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(440.0))
-                            .px(px(sp(geometry::SPACE_LG)))
-                            .py(px(sp(geometry::SPACE_SM)))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(sp(geometry::SPACE_MD)))
-                            .rounded(px(10.0))
-                            .border_1()
-                            .border_color(rgb(pal.hairline.to_rgb_u32()))
-                            .bg(rgb(pal.card.to_rgb_u32()))
-                            .child(ui_kit::icon(
-                                icons::WARNING,
-                                22.0,
-                                rgb(pal.warning.to_rgb_u32()).into(),
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
-                                    .line_height(px(typography::LAUNCHER_SUBTITLE_LINE))
-                                    .text_color(rgb(pal.text.to_rgb_u32()))
-                                    .child(error.message()),
-                            )
-                            .child(
-                                div()
-                                    .id("launcher-query-retry")
-                                    .h(px(sp(32.0)))
-                                    .px(px(sp(geometry::SPACE_LG)))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(6.0))
-                                    .bg(rgb(pal.accent_soft.to_rgb_u32()))
-                                    .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
-                                    .line_height(px(typography::LAUNCHER_SUBTITLE_LINE))
-                                    .text_color(rgb(pal.accent_text.to_rgb_u32()))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .hover(|style| style.bg(rgba(pal.accent.with_alpha(0x33))))
-                                    .on_click(cx.listener(|view, _, window, cx| {
-                                        window.focus(&view.focus_handle, cx);
-                                        view.start_query(window, cx);
-                                        view.sync_window_height(window, cx);
-                                    }))
-                                    .child("重试"),
-                            ),
-                    ),
-            );
-        } else if rows.is_empty() && self.query_status == LauncherQueryStatus::Loading {
-            root = root.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(sp(geometry::SPACE_MD)))
-                    .text_size(px(typography::LAUNCHER_EMPTY_SIZE))
-                    .line_height(px(typography::LAUNCHER_EMPTY_LINE))
-                    .text_color(rgb(pal.muted.to_rgb_u32()))
-                    .child(ui_kit::spinner(22.0))
-                    .child("正在搜索…"),
-            );
-        } else if rows.is_empty() {
-            let hint = self
-                .query_state
-                .empty_hint()
-                .unwrap_or(LauncherEmptyHint::RecentApps);
-            let message = match hint {
-                LauncherEmptyHint::RecentApps => "暂无最近打开，输入以搜索",
-                LauncherEmptyHint::TypeFileOrPath => {
-                    "输入文件或路径，按 Enter 在 Everything 中搜索"
-                }
-                LauncherEmptyHint::SearchEverything => "按 Enter 在 Everything 中搜索",
-                LauncherEmptyHint::EverythingUnavailable => "未找到 Everything",
-                LauncherEmptyHint::NoMatches => "没有匹配的结果",
-            };
-            root = root.child(
-                div()
-                    .flex_1()
-                    .px(px(sp(geometry::SPACE_XL)))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(sp(geometry::SPACE_MD)))
-                    .text_size(px(typography::LAUNCHER_EMPTY_SIZE))
-                    .line_height(px(typography::LAUNCHER_EMPTY_LINE))
-                    .text_center()
-                    .text_color(rgb(pal.muted.to_rgb_u32()))
-                    .child(ui_kit::icon(
-                        empty_state_glyph(hint),
-                        30.0,
-                        rgb(pal.muted.to_rgb_u32()).into(),
-                    ))
-                    .child(message),
-            );
-        } else {
-            let scroll_offset = self.query_state.list().scroll_offset();
-            let selected = self.query_state.list().selected();
-            let results_generation = self.results_generation;
-            let mut list = div()
-                .id("launcher-results")
-                .relative()
-                .flex_1()
-                .w_full()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
-                        if view.hover_allowed()
-                            && view.begin_scrollbar_drag(
-                                (f32::from(event.position.x), f32::from(event.position.y)),
-                                geometry::LAUNCHER_WIDTH,
-                                cx,
-                            )
-                        {
-                            cx.stop_propagation();
-                        }
-                    }),
-                )
-                .on_mouse_move(cx.listener(|view, event: &gpui::MouseMoveEvent, _, cx| {
-                    if view.scrollbar_drag.is_some() {
-                        let (list_top, _) = view.list_geometry();
-                        view.update_scrollbar_drag(f32::from(event.position.y), list_top);
-                        cx.notify();
-                    }
-                }))
-                .on_mouse_up(
-                    gpui::MouseButton::Left,
-                    cx.listener(|view, _, _, cx| {
-                        if view.scrollbar_drag.take().is_some() {
-                            cx.notify();
-                        }
-                    }),
-                );
-            for (visible_index, row) in rows.iter().enumerate() {
-                let absolute_index = scroll_offset + visible_index;
-                let is_selected = selected == Some(absolute_index);
-                let subtitle = if row.subtitle.is_empty() {
-                    row.path.as_str()
-                } else {
-                    row.subtitle.as_str()
-                };
-                let badge = if visible_index < 9 {
-                    (visible_index + 1).to_string()
-                } else {
-                    String::new()
-                };
-                let row_element = div()
-                    .id(ElementId::named_usize("launcher-row", absolute_index))
-                    .h(px(row_height()))
-                    .mx(px(sp(geometry::SPACE_SM)))
-                    .flex()
-                    .items_center()
-                    .pl(px(sp(geometry::SPACE_MD)))
-                    .pr(px(sp(geometry::SPACE_MD)))
-                    .gap(px(sp(geometry::SPACE_MD)))
-                    .relative()
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(rgba(0x00000000))
-                    .when(is_selected, |row| {
-                        row.bg(rgb(pal.launcher_selection_fill.to_rgb_u32()))
-                            .border_color(rgba(pal.accent.with_alpha(0x66)))
-                    })
-                    .when(
-                        !is_selected && self.hovered_row == Some(absolute_index),
-                        |row| row.bg(rgb(pal.hover.to_rgb_u32())),
-                    )
-                    .cursor(CursorStyle::PointingHand)
-                    .on_mouse_move(cx.listener(move |view, _, _, cx| {
-                        if view.scrollbar_drag.is_none() && view.hover_allowed() {
-                            if view.query_state.list().selected() != Some(absolute_index) {
-                                view.query_state.list_mut().select(absolute_index);
-                            }
-                            if view.hovered_row != Some(absolute_index) {
-                                view.hovered_row = Some(absolute_index);
-                                cx.notify();
-                            }
-                        }
-                    }))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.query_state.list_mut().select(absolute_index);
-                        view.activate_index(absolute_index, cx);
-                    }))
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
-                        cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            window.focus(&view.focus_handle, cx);
-                            view.open_context_menu(
-                                absolute_index,
-                                (f32::from(event.position.x), f32::from(event.position.y)),
-                                window,
-                                cx,
-                            );
-                        }),
-                    )
-                    .when(is_selected, |row| {
-                        row.child(ui_kit::animate_selection_bar(
-                            ui_kit::generated_id(
-                                "launcher-selection-bar",
-                                results_generation,
-                                absolute_index,
-                            ),
-                            8.0,
-                            10.0,
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top(px(sp(8.0)))
-                                .bottom(px(sp(8.0)))
-                                .w(px(3.0))
-                                .rounded_full()
-                                .bg(rgb(pal.accent.to_rgb_u32())),
-                        ))
-                    })
-                    .child(
-                        div()
-                            .size(px(sp(36.0)))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(8.0))
-                            .bg(rgb(pal.tile.to_rgb_u32()))
-                            .border_1()
-                            .border_color(rgb(pal.hairline.to_rgb_u32()))
-                            .child(launcher_icon(&row.icon_path, launcher_icon_glyph(row))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(sp(2.0)))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(sp(6.0)))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(px(typography::LAUNCHER_TITLE_SIZE))
-                                            .line_height(px(typography::LAUNCHER_TITLE_LINE))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child(row.title.clone()),
-                                    )
-                                    .when(row.pinned, |title_row| {
-                                        title_row.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .h(px(sp(18.0)))
-                                                .px(px(sp(6.0)))
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(sp(3.0)))
-                                                .rounded(px(5.0))
-                                                .bg(rgb(pal.accent_soft.to_rgb_u32()))
-                                                .border_1()
-                                                .border_color(rgba(pal.accent.with_alpha(0x55)))
-                                                .child(ui_kit::icon(
-                                                    icons::PIN,
-                                                    10.0,
-                                                    rgb(pal.accent_text.to_rgb_u32()).into(),
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(10.0))
-                                                        .line_height(px(14.0))
-                                                        .text_color(rgb(pal
-                                                            .accent_text
-                                                            .to_rgb_u32()))
-                                                        .child("已固定"),
-                                                ),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_size(px(typography::LAUNCHER_SUBTITLE_SIZE))
-                                    .line_height(px(typography::LAUNCHER_SUBTITLE_LINE))
-                                    .text_color(rgb(
-                                        if is_selected { pal.text } else { pal.muted }.to_rgb_u32()
-                                    ))
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(subtitle.to_owned()),
-                            ),
-                    )
-                    .child(keycap(format!("Alt+{badge}"), is_selected));
-                list = list.child(ui_kit::animate_row_enter(
-                    ui_kit::generated_id("launcher-row-enter", results_generation, absolute_index),
-                    visible_index,
-                    row_element,
-                ));
-            }
-            if let Some(geometry) = self.scrollbar_geometry() {
-                let (_, list_height) = self.list_geometry();
-                list = list.child(ui_kit::render_scrollbar(
-                    "launcher-scrollbar",
-                    geometry,
-                    list_height,
-                    self.scrollbar_hovered || self.scrollbar_drag.is_some(),
-                ));
-            }
-            root = root.child(list);
+        if self.is_wide_layout() {
+            root = root.child(self.render_toolbar(&pal, cx));
         }
+
+        let mut split = div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden();
+        let mut list_column = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden();
+        if self.is_wide_layout() {
+            list_column = list_column.child(self.render_sortbar(&pal, cx));
+        }
+        list_column = list_column.child(self.render_results(&pal, cx, window_width));
+        split = split.child(list_column);
+        if self.preview_visible {
+            split = split.child(self.render_preview_pane(&pal, cx));
+        }
+        root = root.child(split);
+
         let footer: AnyElement = if let Some(notice) = self.notice.clone() {
             let color = if notice.is_error {
                 pal.danger_text
@@ -3188,6 +6212,29 @@ impl Render for Launcher {
             launcher_footer_hints()
         };
         root = root.child(footer).child(div().h(px(bottom_gap())).w_full());
+
+        if let Some(menu) = self.open_menu {
+            root = root.child(
+                div()
+                    .id("launcher-menu-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.close_menu(window, cx);
+                        window.focus(&view.focus_handle, cx);
+                    }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(|view, _, window, cx| {
+                            view.close_menu(window, cx);
+                            window.focus(&view.focus_handle, cx);
+                        }),
+                    ),
+            );
+            root =
+                root.child(self.render_launcher_menu(menu, window_width, window_height, &pal, cx));
+        }
 
         if let Some(menu) = self.context_menu.clone() {
             let (menu_x, menu_y) = launcher_context_menu_position(
@@ -4375,5 +7422,323 @@ mod tests {
         assert_eq!(launcher_row_detail_path(&file), r"C:\Apps\Editor.exe");
         assert!(launcher_row_type_label(&file).contains("文件"));
         assert!(launcher_row_action_hint(&file).contains("取消固定"));
+    }
+
+    #[test]
+    fn window_size_formulas_cover_compact_wide_preview_and_grid() {
+        let comfortable = Density::Comfortable;
+        assert_eq!(
+            launcher_width_for(LauncherTab::App, 0, false, false),
+            geometry::LAUNCHER_WIDTH
+        );
+        assert_eq!(
+            launcher_width_for(LauncherTab::Bookmark, 0, false, false),
+            geometry::LAUNCHER_WIDTH
+        );
+        assert_eq!(
+            launcher_width_for(LauncherTab::All, 0, false, false),
+            geometry::LAUNCHER_WIDTH
+        );
+        assert_eq!(
+            launcher_width_for(LauncherTab::File, 0, false, false),
+            LAUNCHER_WIDE_WIDTH
+        );
+        assert_eq!(
+            launcher_width_for(LauncherTab::Content, 0, false, false),
+            LAUNCHER_WIDE_WIDTH
+        );
+        assert_eq!(
+            launcher_width_for(LauncherTab::All, 3, false, false),
+            LAUNCHER_WIDE_WIDTH
+        );
+        assert!((900.0..=980.0).contains(&LAUNCHER_WIDE_WIDTH));
+        assert!((340.0..=380.0).contains(&LAUNCHER_PREVIEW_WIDTH));
+        assert_eq!(
+            launcher_width_for(LauncherTab::App, 0, false, true),
+            LAUNCHER_WIDE_PREVIEW_WIDTH
+        );
+        assert!((900.0..=980.0).contains(&LAUNCHER_WIDE_PREVIEW_WIDTH));
+        assert!(LAUNCHER_WIDE_PREVIEW_WIDTH - LAUNCHER_PREVIEW_WIDTH >= 560.0);
+
+        assert_eq!(
+            launcher_height_for_panel(
+                comfortable,
+                0,
+                LauncherTab::App,
+                LauncherViewMode::List,
+                0,
+                false,
+                false,
+            ),
+            launcher_height_for(comfortable, 0)
+        );
+        assert_eq!(
+            launcher_height_for_panel(
+                comfortable,
+                8,
+                LauncherTab::App,
+                LauncherViewMode::List,
+                0,
+                false,
+                false,
+            ),
+            launcher_height_for(comfortable, 8)
+        );
+
+        let wide_list = launcher_height_for_panel(
+            comfortable,
+            8,
+            LauncherTab::File,
+            LauncherViewMode::List,
+            8,
+            false,
+            false,
+        );
+        assert_eq!(
+            wide_list,
+            geometry::LAUNCHER_QUERY_HEIGHT
+                + LAUNCHER_TOOLBAR_HEIGHT
+                + LAUNCHER_SORTBAR_HEIGHT
+                + 8.0 * geometry::LAUNCHER_ROW_HEIGHT
+                + geometry::LAUNCHER_FOOTER_HEIGHT
+                + geometry::LAUNCHER_BOTTOM_GAP
+        );
+        assert!(wide_list > launcher_height_for(comfortable, 8));
+
+        let grid_height = launcher_height_for_panel(
+            comfortable,
+            12,
+            LauncherTab::File,
+            LauncherViewMode::Grid,
+            12,
+            false,
+            false,
+        );
+        let grid_rows =
+            3.0 * LAUNCHER_GRID_CARD_HEIGHT + 2.0 * LAUNCHER_GRID_GAP + LAUNCHER_GRID_TOP_PADDING;
+        assert_eq!(
+            grid_height,
+            geometry::LAUNCHER_QUERY_HEIGHT
+                + LAUNCHER_TOOLBAR_HEIGHT
+                + LAUNCHER_SORTBAR_HEIGHT
+                + grid_rows
+                + geometry::LAUNCHER_FOOTER_HEIGHT
+                + geometry::LAUNCHER_BOTTOM_GAP
+        );
+
+        let preview_height = launcher_height_for_panel(
+            comfortable,
+            1,
+            LauncherTab::File,
+            LauncherViewMode::List,
+            1,
+            false,
+            true,
+        );
+        assert_eq!(
+            preview_height,
+            geometry::LAUNCHER_QUERY_HEIGHT
+                + LAUNCHER_TOOLBAR_HEIGHT
+                + LAUNCHER_PREVIEW_MIN_HEIGHT
+                + geometry::LAUNCHER_FOOTER_HEIGHT
+                + geometry::LAUNCHER_BOTTOM_GAP
+        );
+    }
+
+    #[test]
+    fn window_geometry_clamps_wide_and_preview_windows_inside_the_work_area() {
+        let small = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1366,
+            bottom: 768,
+        };
+        let (x, y, w, h) = launcher_window_geometry(small, 96, LAUNCHER_WIDE_PREVIEW_WIDTH, 800.0);
+        assert!(w <= 1366 - 16);
+        assert!(h <= 768 - 16);
+        assert!(x >= 0 && y >= 0);
+        assert!(x + w <= 1366 - 8 && y + h <= 768 - 8);
+
+        let big = WorkArea {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        let (_, _, w, h) = launcher_window_geometry(big, 96, LAUNCHER_WIDE_PREVIEW_WIDTH, 600.0);
+        assert_eq!((w, h), (960, 600));
+
+        let left_monitor = WorkArea {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let (x, y, w, h) = launcher_window_geometry(left_monitor, 144, LAUNCHER_WIDE_WIDTH, 600.0);
+        assert!(x >= -1920 && x + w <= 0);
+        assert!(y >= 0 && y + h <= 1080);
+    }
+
+    #[test]
+    fn list_and_grid_view_modes_toggle_and_size_their_viewports() {
+        assert_eq!(LauncherViewMode::List.toggle(), LauncherViewMode::Grid);
+        assert_eq!(LauncherViewMode::Grid.toggle(), LauncherViewMode::List);
+        assert_eq!(LauncherViewMode::List.label(), "列表");
+        assert_eq!(LauncherViewMode::Grid.label(), "大图");
+        assert_eq!(visible_row_capacity(LauncherViewMode::List), 8);
+        assert_eq!(
+            visible_row_capacity(LauncherViewMode::Grid),
+            LAUNCHER_GRID_COLUMNS * LAUNCHER_GRID_VISIBLE_ROWS
+        );
+        assert_eq!(visible_rows_for(0, LauncherViewMode::List), 1);
+        assert_eq!(visible_rows_for(100, LauncherViewMode::List), 8);
+        assert_eq!(visible_rows_for(100, LauncherViewMode::Grid), 12);
+        assert_eq!(grid_view_rows(0), 1);
+        assert_eq!(grid_view_rows(4), 1);
+        assert_eq!(grid_view_rows(5), 2);
+        assert_eq!(grid_view_rows(40), 3);
+
+        let comfortable = Density::Comfortable;
+        assert_eq!(
+            list_viewport_height_for(comfortable, 8, LauncherViewMode::List),
+            480.0
+        );
+        assert_eq!(
+            list_viewport_height_for(comfortable, 12, LauncherViewMode::Grid),
+            3.0 * LAUNCHER_GRID_CARD_HEIGHT + 2.0 * LAUNCHER_GRID_GAP + LAUNCHER_GRID_TOP_PADDING
+        );
+
+        let geometry = grid_scrollbar_for(comfortable, 8, 40).unwrap();
+        assert_eq!(
+            geometry.max_scroll,
+            7.0 * (LAUNCHER_GRID_CARD_HEIGHT + LAUNCHER_GRID_GAP)
+        );
+        assert!(geometry.thumb_top > 0.0);
+        assert!(grid_scrollbar_for(comfortable, 0, 12).is_none());
+    }
+
+    #[test]
+    fn filter_menu_options_visibility_and_selection_helpers() {
+        let filters = LauncherSearchFilters {
+            kind: LauncherFileKind::Doc,
+            time: LauncherTimeFilter::Days7,
+            size: LauncherSizeFilter::Medium,
+            location: String::new(),
+            ext: String::new(),
+        };
+        let time_options = menu_options(LauncherMenu::Time, &filters);
+        assert_eq!(time_options.len(), 5);
+        assert_eq!(menu_selected_index(&time_options), 2);
+        assert_eq!(time_options[2].value, "7d");
+        let size_options = menu_options(LauncherMenu::Size, &filters);
+        assert_eq!(size_options.len(), 4);
+        assert_eq!(menu_selected_index(&size_options), 2);
+        assert_eq!(size_options[2].value, "medium");
+        let locations = menu_options(LauncherMenu::Location, &filters);
+        assert!(!locations.is_empty());
+        assert_eq!(locations[0].value, "");
+        assert_eq!(location_label(&filters), "不限位置");
+        assert_eq!(menu_visible_range(0, 0, 5), 0..0);
+        assert_eq!(menu_visible_range(3, 0, 5), 0..3);
+        assert_eq!(menu_visible_range(10, 2, 4), 2..6);
+        assert_eq!(menu_visible_range(10, 99, 4), 6..10);
+        let height = menu_height_for(Density::Comfortable, 5);
+        assert!(height > 0.0 && height <= LAUNCHER_MENU_MAX_HEIGHT);
+        assert!(menu_height_for(Density::Comfortable, 50) <= LAUNCHER_MENU_MAX_HEIGHT);
+    }
+
+    #[test]
+    fn search_files_response_parser_distinguishes_errors_and_starting() {
+        let ok = HostResponse {
+            request_id: 1,
+            status: 0,
+            body: json!({
+                "available": true,
+                "status": "ready",
+                "error": "",
+                "elapsedMs": 7,
+                "hasMore": true,
+                "rows": [{
+                    "id": "f1",
+                    "title": "a.txt",
+                    "path": "C:\\a.txt",
+                    "size": 10,
+                    "modifiedUnixMs": 1700000000000_i64,
+                    "extension": "txt",
+                    "kind": "doc"
+                }]
+            }),
+        };
+        let parsed = parse_search_files_response(&ok).unwrap();
+        assert!(parsed.available);
+        assert_eq!(parsed.elapsed_ms, 7);
+        assert!(parsed.has_more);
+        assert_eq!(parsed.rows[0].size, 10);
+        assert_eq!(parsed.rows[0].extension, "txt");
+
+        let starting = HostResponse {
+            request_id: 1,
+            status: 0,
+            body: json!({ "available": false, "status": "starting", "rows": [] }),
+        };
+        let parsed = parse_search_files_response(&starting).unwrap();
+        assert_eq!(
+            crate::launcher_model::classify_search_status(&parsed),
+            LauncherFileSearchStatus::Starting
+        );
+
+        let rejected = HostResponse {
+            request_id: 1,
+            status: -7,
+            body: json!({ "error": "bad request" }),
+        };
+        let message = parse_search_files_response(&rejected).unwrap_err();
+        assert!(message.contains("bad request") && message.contains("-7"));
+        let invalid = HostResponse {
+            request_id: 1,
+            status: 0,
+            body: json!({ "rows": "nope" }),
+        };
+        assert!(parse_search_files_response(&invalid).is_err());
+    }
+
+    #[test]
+    fn row_glyphs_and_preview_highlight_helpers_cover_file_types() {
+        let folder = LauncherRow {
+            is_directory: true,
+            kind: "folder".into(),
+            ..Default::default()
+        };
+        assert_eq!(launcher_row_glyph(&folder), icons::FOLDER);
+        let image = LauncherRow {
+            extension: "png".into(),
+            result_type: "file".into(),
+            ..Default::default()
+        };
+        assert_eq!(launcher_row_glyph(&image), icons::IMAGE);
+        let code = LauncherRow {
+            extension: "rs".into(),
+            result_type: "file".into(),
+            ..Default::default()
+        };
+        assert_eq!(launcher_row_glyph(&code), icons::DOCUMENT);
+        let content = LauncherRow {
+            content_match: true,
+            snippets: vec![crate::launcher_model::LauncherSnippet {
+                line_number: 2,
+                line_content: "needle".into(),
+                match_offset: 0,
+                match_length: 6,
+            }],
+            result_type: "file".into(),
+            ..Default::default()
+        };
+        assert_eq!(launcher_row_glyph(&content), icons::SEARCH);
+
+        let pal = crate::theme::palette();
+        let styled = inline_markdown_text("plain **bold** `code` needle", "needle", &pal);
+        let _ = styled;
+        let text = highlighted_text("Hello", highlight_ranges("Hello", "ell"), &pal);
+        let _ = text;
     }
 }

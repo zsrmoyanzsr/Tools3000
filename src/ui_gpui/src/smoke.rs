@@ -28,14 +28,14 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Tools3000 GPUI".into()),
+                    title: Some("Qiankun GPUI".into()),
                     ..Default::default()
                 }),
                 ..Default::default()
             },
             |_, cx| {
                 cx.new(|_| Smoke {
-                    text: "Tools3000 GPUI".into(),
+                    text: "Qiankun GPUI".into(),
                 })
             },
         )

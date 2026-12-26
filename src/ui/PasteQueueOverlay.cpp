@@ -991,7 +991,7 @@ LRESULT CALLBACK PasteQueueOverlay::windowProc(HWND hwnd, UINT msg, WPARAM wPara
             case WM_GETOBJECT:
                 return tools3000::core::accessibility::respondToOverlayUiaGetObject(
                     hwnd, wParam, lParam,
-                    {L"Tools3000.PasteQueue", L"Tools3000 paste queue status",
+                    {L"Tools3000.PasteQueue", L"Qiankun paste queue status",
                      tools3000::core::accessibility::OverlayUiaRole::Status, true});
 
             case WM_TIMER:

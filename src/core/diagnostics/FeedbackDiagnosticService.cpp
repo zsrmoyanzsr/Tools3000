@@ -1054,7 +1054,7 @@ FeedbackSubmitOutcome FeedbackDiagnosticService::submitFeedback(const FeedbackSu
                     std::error_code dirEc;
                     std::filesystem::create_directories(tempDir, dirEc);
                     const std::filesystem::path candidateImg =
-                        tempDir / (L"Tools3000_Screenshot_" + std::wstring(stamp) + extW);
+                        tempDir / (L"Qiankun_Screenshot_" + std::wstring(stamp) + extW);
                     if (WinUtils::atomicWriteFileWithFlush(candidateImg.wstring(), decoded)) {
                         standaloneImgPath = candidateImg;
                         outcome.exportedScreenshotPath = WinUtils::pathToUtf8(standaloneImgPath);

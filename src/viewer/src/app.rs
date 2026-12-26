@@ -197,7 +197,7 @@ fn compute_window_center_compensation_dip(old_rect: RECT, new_rect: RECT, dpi: f
     ((old_cx - new_cx) / scale, (old_cy - new_cy) / scale)
 }
 
-/// 生成标准窗口标题：`"{文件名} - Tools3000 Picasa Viewer"`
+/// 生成标准窗口标题：`"{文件名} - Qiankun Picasa Viewer"`
 fn format_window_title(path: Option<&Path>) -> String {
     if let Some(name) = path.and_then(|p| p.file_name()).map(|s| s.to_string_lossy()) {
         if !name.is_empty() {
@@ -4125,9 +4125,9 @@ mod tests {
     fn window_title_formats_filename_cleanly() {
         assert_eq!(
             format_window_title(Some(Path::new(r"C:\Photos\image3.png"))),
-            "image3.png - Tools3000 Picasa Viewer"
+            "image3.png - Qiankun Picasa Viewer"
         );
-        assert_eq!(format_window_title(None), "Tools3000 Picasa Viewer");
+        assert_eq!(format_window_title(None), "Qiankun Picasa Viewer");
     }
 
     #[test]

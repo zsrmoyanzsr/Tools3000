@@ -1,9 +1,11 @@
-# Tools3000 交接索引
+# Qiankun 交接索引
 
-写于 2026-12-21 21:40（UTC+8），2026-12-23 更新到 PR #65 与 GPUI v2 生产部署之后。下一任先读本文件，再按任务打开对应分册。旧的单文件 `HANDOFF.md` 只保留入口，内容以本套文档为准。
+> **Qiankun 是 Tools3000 的新显示名**（中文语境可用「Qiankun（袖里乾坤）」/「袖里乾坤」作副标题）。内部文件名、兼容路径、配置键、命名管道、互斥体、AUMID、计划任务、插件 DLL 名、CLI 名与仓库名保持不变；见 [32-qiankun-brand.md](32-qiankun-brand.md)。
+
+写于 2026-12-21 21:40（UTC+8），2026-12-27 更新到 Qiankun 功能批次 PR #80 之后。下一任先读本文件，再按任务打开对应分册。旧的单文件 `HANDOFF.md` 只保留入口，内容以本套文档为准。
 
 项目目录：`D:\project\grok\tools3000`  
-本地基线：上游 **v1.6.27**，提交 `baa2704`。GPUI 集成分支当前为 `04be897196437f7ee675097ad98f85af068c9d12`（PR #77 合并后的 GitHub 集成头），本地对象库/构建基线为 `5066393748a325cd70bf54cc7fee009801656576`（`fix/gpui-clipboard-mixed-dpi`，与集成头 tree 一致）。按 [PR_WORKFLOW.md](PR_WORKFLOW.md) 在 fork `zsrmoyanzsr/Tools3000` 走分支/PR/审查/合并；`vendor/`、`target/`、`.cargo/config.toml` 本地忽略不提交。
+本地基线：上游 **v1.6.27**，提交 `baa2704`。Qiankun 功能批次 PR #80 的基线为 `f07a7e23b20a16ff016f7ce92bdcc19f9f247507`；合并后集成分支头以 GitHub 与 [33-qiankun-feature-batch.md](33-qiankun-feature-batch.md) 为准。按 [PR_WORKFLOW.md](PR_WORKFLOW.md) 在 fork `zsrmoyanzsr/Tools3000` 走分支/PR/审查/合并；`vendor/`、`target/`、`.cargo/config.toml` 本地忽略不提交。
 用户用中文沟通，直接改，不要反复问。产物放在本项目目录内。
 
 ## 先读什么
@@ -21,7 +23,7 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| [01-current-state.md](01-current-state.md) | 当前生产 PID 17288、GPUI v2 部署、`--silent`、热键、配置哈希与验证边界 |
+| [01-current-state.md](01-current-state.md) | 当前生产 PID 9876、GPUI v2 部署、`--silent`、热键、配置哈希与验证边界 |
 | [02-requirements.md](02-requirements.md) | 用户要求和硬约束 |
 | [03-architecture.md](03-architecture.md) | 原生窗口、搜索/启动器、剪贴板、设置、托盘、插件、Rust 内核、GPUI crate/runtime |
 | [04-ui.md](04-ui.md) | 剪贴板 v2、外侧预览、启动器 v2、设置七页、主题/密度、字体 |
@@ -53,16 +55,18 @@
 | [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md) | PR #59–#65 功能批次、验证、生产部署、回退与未验证项 |
 | [30-gpui-final-acceptance.md](30-gpui-final-acceptance.md) | 2026-12-25 最终门禁：剪贴板/设置 DPI 修复、真实可见走查、125%/150% DPI 实测、生产部署 PID 6824 与回退备份 |
 | [31-gpui-physical-acceptance.md](31-gpui-physical-acceptance.md) | 2026-12-25 物理验收收尾：混合 DPI 双屏实测（PR #77）、真实中文 IME、浅色标题栏、OCR/钉桌面、设置关于页、历史导出/导入、启动器动作与 Everything 路由、生产部署 PID 17288 与部署后冒烟 |
+| [32-qiankun-brand.md](32-qiankun-brand.md) | 2026-12-27 用户可见品牌改名 Qiankun 与文档同步；内部标识/兼容路径不变；后续批次实现见 33 |
+| [33-qiankun-feature-batch.md](33-qiankun-feature-batch.md) | 2026-12-27 Qiankun 功能批次：内置 NTFS 索引/拼音与同音字、全文搜索、搜索面板与预览、任务栏搜索框、双击 Ctrl、完整可见品牌清理、构建测试与隔离实机验收；生产未部署 |
 | [PR_WORKFLOW.md](PR_WORKFLOW.md) | 集成 fork/分支拓扑、API 推送脚本、PR 审查合并流程 |
 | [HANDOFF.md](HANDOFF.md) | 指向本索引的旧入口 |
 
 ## 当前正在跑什么
 
-核对时间：2026-12-25 17:50（Asia/Shanghai）。生产已切换到 GPUI v2（PR #59–#65、#77、#78 等均已合并），当前以 `--silent` 运行。
+核对时间：2026-12-27（Asia/Shanghai）。生产已切换到 GPUI v2（PR #59–#65、#77、#78 等均已合并），当前以 `--silent` 运行。本轮 Qiankun 改名与内置搜索/预览批次已在隔离 staging 完成构建、测试与实机验收，但**尚未重新部署到生产 `deploy_dist`**；重新部署需用户明确授权，详见 [33-qiankun-feature-batch.md](33-qiankun-feature-batch.md)。
 
-- 进程：PID **17288**
+- 进程：PID **9876**
 - 命令行：`D:\project\grok\tools3000\deploy_dist\Tools3000.exe --silent`
-- 启动时间：2026-12-25 **17:31:00**（UTC+8）
+- 启动时间：2026-12-26 **02:12:54**（UTC+8）
 - 启动方式：计划任务 `\Tools3000\Autorun for Admin`
 - GPUI 日志：`GPUI host runtime starting: mode=auto, generation=1`；`GPUI ready: capabilities=0x7`
 - 热键：`Toggle Search = Alt+Space`、`Toggle Clipboard = Win+V` 均注册成功
@@ -74,7 +78,7 @@
 - 本机验证：最终树 Rust 测试 195 passed / 1 ignored；GPUI ON CMake Release 构建成功；真实可见桌面物理走查（启动器 14、剪贴板 22、设置 18、截图 12 PASS）；单屏 DPI 125%/150%；双屏混合 DPI 各 29 PASS；真实中文 IME 9 PASS；浅色自绘标题栏 3 PASS；补充验收通过 OCR 真实识别、剪贴板图片钉桌面/双击解除/失焦销毁、设置关于页检查更新/备份/恢复、历史导出/导入/删除/回环导出、启动器 `openLocation`/`properties` 与 Everything 路由。
 - 仍未验证：长截图多帧拼接端到端与截图工具栏“贴图/另存为”按钮；`launcher.action` 的 UAC 提权与 `?query` 网页搜索；托盘右键“检查更新”项；生产实例逐项人工操作（当前 `--silent`）；ARM64/签名/安装包/干净 CI。详见 [31-gpui-physical-acceptance.md](31-gpui-physical-acceptance.md) 第 9 节。
 
-除非已获授权并要求重新部署，**不要关掉生产 PID 17288，也不要弹出生产设置**。交互式动态验证使用隔离数据根（如 `TOOLS3000_DATA_ROOT` staging），不要拿生产实例当验收环境。
+除非已获授权并要求重新部署，**不要关掉生产 PID 9876，也不要弹出生产设置**。交互式动态验证使用隔离数据根（如 `TOOLS3000_DATA_ROOT` staging），不要拿生产实例当验收环境。
 
 ## 构建 / 部署 / 启动（最短路径）
 
@@ -112,10 +116,10 @@ GPUI crate 在 `src\ui_gpui`，要用 `cargo +nightly` 并传两个 rustflags。
 ## 接手后第一件事
 
 1. 看有没有还在跑的 `cmake --build` 或 `cargo`。有就等它结束，不要再开第二个。
-2. 确认生产 `Tools3000.exe --silent`（PID **17288**）是否还在。在跑且任务不是重新部署，就让它继续跑。
+2. 确认生产 `Tools3000.exe --silent`（PID **9876**）是否还在。在跑且任务不是重新部署，就让它继续跑。
 3. 读 [02-requirements.md](02-requirements.md)、[11-do-not.md](11-do-not.md)、[13-gpui-migration.md](13-gpui-migration.md)。
 4. 不要为了“看看界面”去弹设置。用户要验证时再用托盘或热键。
 5. 按 [PR_WORKFLOW.md](PR_WORKFLOW.md) 走分支、提交、PR、审查、合并；用户已授权正常开发流程。
-6. 日常界面已经是 Rust + GPUI v2，生产 PID 17288 运行 GPUI。不要停止生产实例或把它当作动态验收环境；需要交互验证时使用隔离 staging。
+6. 日常界面已经是 Rust + GPUI v2，生产 PID 9876 运行 GPUI。不要停止生产实例或把它当作动态验收环境；需要交互验证时使用隔离 staging。
 
 

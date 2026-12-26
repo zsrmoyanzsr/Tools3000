@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+<img src="../images/brand-mark-squircle-512.png" alt="Qiankun" width="96" height="96" />
 
-# Tools3000
+# Qiankun
+
+**Qiankun（袖里乾坤）** — Tools3000 の新しい表示名
 
 **軽量・ネイティブな Windows オールインワン生産性ツールスイート**
 
@@ -21,14 +23,18 @@
 
 <br />
 
-Tools3000 は、日々の業務で頻繁に使う **高速ファイル・アプリ・システムコマンド＆実 Favicon ブックマーク検索（Live 自動更新・3段階メモリ・CLI / MCP 対応）、ドキュメント全文検索、再起動後も消えないクリップボード履歴、ダイアログ内フォルダー即検索、ファイルロック解除、スクロールキャプチャ、高精度スクリーンショット注釈、デスクトップピン留め＆グループ管理、8言語自動オフライン OCR＆その場翻訳、画面録画（自動ズームスタジオ・MP4 / Slack・Discord 向け軽量 GIF / アニメーション WebP 書き出し）、グローバルマウスジェスチャー、Rust 軽量画像ビューアー** を 1 つのネイティブ Windows アプリに統合しました。コア機能は 100% ローカルオフラインで動作し、日本語などの多言語フォルダー名・ユーザー名にも完全対応。待機メモリは約十数 MB（検索サービスは待機時 0 MB 休止可）で、個人 PC（`x64` / `ARM64`）から Windows Server のマルチユーザー同時利用まで幅広く対応します。
+Qiankun は、日々の業務で頻繁に使う **高速ファイル・アプリ・システムコマンド＆実 Favicon ブックマーク検索（Live 自動更新・3段階メモリ・CLI / MCP 対応）、ドキュメント全文検索、再起動後も消えないクリップボード履歴、ダイアログ内フォルダー即検索、ファイルロック解除、スクロールキャプチャ、高精度スクリーンショット注釈、デスクトップピン留め＆グループ管理、8言語自動オフライン OCR＆その場翻訳、画面録画（自動ズームスタジオ・MP4 / Slack・Discord 向け軽量 GIF / アニメーション WebP 書き出し）、グローバルマウスジェスチャー、Rust 軽量画像ビューアー** を 1 つのネイティブ Windows アプリに統合しました。コア機能は 100% ローカルオフラインで動作し、日本語などの多言語フォルダー名・ユーザー名にも完全対応。待機メモリは約十数 MB（検索サービスは待機時 0 MB 休止可）で、個人 PC（`x64` / `ARM64`）から Windows Server のマルチユーザー同時利用まで幅広く対応します。
+
+> **名称と互換性** — **Qiankun（袖里乾坤）** は **Tools3000** の新しい表示名です。内部識別子と互換パスは変更しません：`Tools3000.exe`、`Tools3000Core.dll`、`Tools3000_Service.exe`、`%LOCALAPPDATA%\Tools3000`、設定キー、名前付きパイプ、ミューテックス、AUMID、スケジュール タスク、プラグイン DLL 名、CLI 名、リポジトリ名。
+>
+> **アップグレードの方向性** — 内蔵 NTFS インデックスによる Everything の置き換え、全文検索、プレビュー、タスクバー検索ボックス、`Ctrl` の 2 回押し。これらは今回の Qiankun サイクルの計画方向であり、検証済みの結果を主張するものではありません。
 
 ---
 
 ## 機能一覧
 
 <p align="center">
-  <img src="../images/ja-JP/feature_bento_overview.png" alt="Tools3000 15 大コア機能一覧ポスター" width="100%" />
+  <img src="../images/ja-JP/feature_bento_overview.png" alt="Qiankun 15 大コア機能一覧ポスター" width="100%" />
 </p>
 
 ---
@@ -38,7 +44,7 @@ Tools3000 は、日々の業務で頻繁に使う **高速ファイル・アプ�
 ネイティブ C++20 + Rust マイクロカーネル 1 本 vs 定番単機能ツール 8 本 —— Windows 11 実機・**308 万ファイル**環境での **40 パターン完全分離実測**（Private WS / Private Commit / GPU VRAM を透明公開）：
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
+  <img src="../images/compare/memory-showdown-en.svg" alt="Qiankun vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
 </p>
 
 > **インタラクティブ比較・メモリ試算**：**[11 ツール詳細比較＆メモリ試算ハブ（tools3000.org/compare.html）](https://tools3000.org/compare.html?lang=en)**、**[8 シナリオ実負荷ピーク比較と置き換え一覧](#置き換え対象一覧)**、または **[全 40 件の実測レポート](../BENCHMARK_AND_COMPARISON.md)** をご覧ください。
@@ -144,7 +150,7 @@ Tools3000 は、日々の業務で頻繁に使う **高速ファイル・アプ�
 | **テキスト展開** | 任意の Windows アプリで `;date`・`;now`・`;sig` などの短縮語を定型文や 15 種類の動的マクロ（`{{date+Nd}}` 日数オフセット・曜日 `{{weekday}}`・`{{uuid}}`・`{{timestamp}}`・`{{user}}`・クリップボード・`{{cursor}}` 位置指定）へ即展開。全角記号トリガー自動互換、区切りキー保持、リアルタイム展開プレビュー、パスワード管理アプリ自動除外、プライバシー除外フラグに対応（オフ時はフック・メモリ消費ゼロ）。 |
 | **ウィンドウ管理スイート（任意・既定オフ）** | 独立 Rust + Slint Fluent エンジン（WebView2・GPU VRAM 不使用、オフ時はプロセス 0）：半透明 2 層 **SnapZones 分割**＆実比率吸着キャンバス、**ワークスペース** 4px 赤枠一括記録＋デスクトップショートカット、1–9 即切替 **Fluent Alt+Tab ＆ 同一アプリ Alt+`**、遅延ゼロの強調枠を搭載。 |
 | **CapsLayer リーダー改鍵（任意・既定オフ）** | `CapsLock` をホームポジション矢印（`I/J/K/L`）・編集・ショートカット層へ拡張し、前面アプリ別プロファイル切替に対応。既定オフ・待機フック 0、有効化時は IME 影響の注意を表示。 |
-| **ファイルダイアログ助手** | Windows の「開く / 名前を付けて保存 / フォルダー選択」や Tools3000 自身のダイアログ上部にクイック移動バーを自動表示。Listary 風にフォルダーを即検索してジャンプでき、「名前を付けて保存」のファイル名は決して上書きしません。 |
+| **ファイルダイアログ助手** | Windows の「開く / 名前を付けて保存 / フォルダー選択」や Qiankun 自身のダイアログ上部にクイック移動バーを自動表示。Listary 風にフォルダーを即検索してジャンプでき、「名前を付けて保存」のファイル名は決して上書きしません。 |
 | **ファイルロック解除** | 削除できないファイルを占有しているアプリを瞬時に特定して安全解除。エクスプローラー右クリック（任意で `Shift + 右クリック` のみ表示）、検索結果右クリック、または設定内の専用画面から直接ファイルを選んで実行可能。常駐メモリゼロでシステムも改変せず、オフにすると右クリック項目も自動削除されます。 |
 | **スクロールキャプチャ** | 長い Web ページやチャット履歴を自動スクロールでシームレスに結合。右側でリアルタイム確認でき、上下の非破壊トリミング（ドラッグでいつでも復元可能）や直接注釈に対応します。 |
 | **精密スクリーンショット注釈** | `F1` でウィンドウや UI 要素へ自動吸着。ピクセル単位カラーピッカー、破線光学ルーペ、6 種類の矢印、自動再採番スタンプ、モザイク、共有フレーム、自動コピー／自動保存の独立設定、`Shift + F1` / `R` による固定・履歴キャプチャ範囲の再利用を備えています。 |
@@ -153,7 +159,7 @@ Tools3000 は、日々の業務で頻繁に使う **高速ファイル・アプ�
 | **画面録画 ＆ 自動ズームスタジオ** | キー表示付きの画面録画後、そのままスタジオ画面へ移行。クリック箇所へのスマート自動ズーム、厳選背景、波形タイムライン編集に対応し、**MP4**・**チャット向け GIF**・**アニメーション WebP** をワンクリックで書き出せます。 |
 | **グローバルマウスジェスチャー** | 右ドラッグでタブ切替・戻る・ウィンドウ閉じを完結。誤操作を防ぐ「一時停止で自動キャンセル」が既定オン、「アプリ実行」の既存ウィンドウ優先切替（Chrome のプロファイル別ウィンドウも識別）、ホールド即時実行、画面端ホイール音量/輝度、8 秒イースターエッグ、ゲーム自動回避、Lua 拡張に対応します。 |
 | **プレゼン演出 ＆ リモート支援** | 画面共有向けキー表示と `Ctrl` 2 回押しスポットライト、mstsc・RustDesk・ToDesk・AnyDesk 向けショートカット透過と修飾キー固着解除、さらに左下の「フィードバック」からユーザー名・IP・メール等を自動マスクした診断レポート出力を備えます。 |
-| **Picasa フォトビューアー（Rust 再現・オプション）** | Rust + Direct2D で再現した軽量 Picasa 風画像ビューアー（**閲覧専用・オリジナル Google Picasa 全機能版ではありません**）。**2 MB 未満の単一バイナリかつ外部ランタイム依存ゼロで、Tools3000 連携はもちろん単体でもそのまま独立動作**します。インストーラー既定ではオフ、有効化すると対応 41 形式を一括自動関連付け（定番ポラロイドアイコン＆ダーク／ライト対応 Direct2D 設定画面付き）。カーソル基準の滑らかズームやフィルムストリップ波紋・クロスディゾルブ・スライドショーを忠実に再現しつつ、**オリジナルに無かった最新機能を補完**：4K High-DPI（100%–250%+）鮮明描画、60–240Hz VSync、WebP / AVIF / HEIC / SVG / QOI / DDS / カメラ RAW、アニメーション再生コントロール、可逆反転、8 言語 UI に対応。 |
+| **Picasa フォトビューアー（Rust 再現・オプション）** | Rust + Direct2D で再現した軽量 Picasa 風画像ビューアー（**閲覧専用・オリジナル Google Picasa 全機能版ではありません**）。**2 MB 未満の単一バイナリかつ外部ランタイム依存ゼロで、Qiankun 連携はもちろん単体でもそのまま独立動作**します。インストーラー既定ではオフ、有効化すると対応 41 形式を一括自動関連付け（定番ポラロイドアイコン＆ダーク／ライト対応 Direct2D 設定画面付き）。カーソル基準の滑らかズームやフィルムストリップ波紋・クロスディゾルブ・スライドショーを忠実に再現しつつ、**オリジナルに無かった最新機能を補完**：4K High-DPI（100%–250%+）鮮明描画、60–240Hz VSync、WebP / AVIF / HEIC / SVG / QOI / DDS / カメラ RAW、アニメーション再生コントロール、可逆反転、8 言語 UI に対応。 |
 
 ---
 
@@ -203,9 +209,9 @@ scoop install tools3000/tools3000
 
 画像ビューアーも同じ悩みでした。フリービューアーの多くは広告やバンドルが多く、Google が **Picasa** を終了してからは **FastStone Image Viewer** や Everything 作者公式の画像ビューアー（**Void Image Viewer**）などいくつも試したものの、Picasa 特有の軽快な手触りと心地よい演出には届かず、最終的には諦めて Windows 標準のフォトアプリで妥協していました。そこで Rust + Direct3D 11 で軽量な Picasa フォトビューアーを自分の手で再現し（2 MB 未満・外部依存ゼロで単体利用も可能）、当時なかった 4K 高 DPI 鮮明化や WebP/AVIF/HEIC/SVG/RAW などの最新形式まで一気に補完しました。
 
-ある日 Windows のタスクトレイに並ぶいくつもの常駐アイコンを眺めながら、**「これらが Electron 不使用・レジストリを汚さない 1 つの軽量ネイティブアプリにまとまればいいのに」**と思いました。さらに、標準の画面 OCR は日英混在の技術画面で精度が落ちやすく、常駐ツール同士のグローバルフック競合にも悩まされていました。そこで C++20 + Rust でゼロから設計し、主プロセス常駐約 **2〜6 MB** に凝縮したオールインワンツールが **Tools3000** です。
+ある日 Windows のタスクトレイに並ぶいくつもの常駐アイコンを眺めながら、**「これらが Electron 不使用・レジストリを汚さない 1 つの軽量ネイティブアプリにまとまればいいのに」**と思いました。さらに、標準の画面 OCR は日英混在の技術画面で精度が落ちやすく、常駐ツール同士のグローバルフック競合にも悩まされていました。そこで C++20 + Rust でゼロから設計し、主プロセス常駐約 **2〜6 MB** に凝縮したオールインワンツールが **Qiankun** です。
 
-利用を検討される方へ率直にお伝えすると、公開前に私自身が **4 か月間じっくり実用** しながら段階的に機能を追加し、気づいた不具合を少しずつ潰してきました。最初のうちは旧ツールも起動したまま併用し、うまく動かない時だけ戻して修正を重ねていましたが、**いまではタスクトレイがすっかり静かになり、常駐しているのは Tools3000 だけです。**
+利用を検討される方へ率直にお伝えすると、公開前に私自身が **4 か月間じっくり実用** しながら段階的に機能を追加し、気づいた不具合を少しずつ潰してきました。最初のうちは旧ツールも起動したまま併用し、うまく動かない時だけ戻して修正を重ねていましたが、**いまではタスクトレイがすっかり静かになり、常駐しているのは Qiankun だけです。**
 
 もちろん実際の利用環境は千差万別なので、今後も新たな課題は出てくるはずです。AI 時代だからこそ、**[GitHub Issues](https://github.com/yuan278501381/Tools3000/issues) での不具合報告** や **Pull Request による共創** を通じて、一緒に磨き上げていければ嬉しいです。
 
@@ -213,10 +219,10 @@ scoop install tools3000/tools3000
 
 ## 置き換え対象一覧
 
-単機能ツールにはそれぞれの深い強みがあります。Tools3000 は日常の 90% 以上を占める高頻度ワークフローを **広告なし・GPL-3.0 ライセンスの 1 つのネイティブアプリ** に集約しつつ、専門ツールが優位な領域も率直に明記しています：
+単機能ツールにはそれぞれの深い強みがあります。Qiankun は日常の 90% 以上を占める高頻度ワークフローを **広告なし・GPL-3.0 ライセンスの 1 つのネイティブアプリ** に集約しつつ、専門ツールが優位な領域も率直に明記しています：
 
 <p align="center">
-  <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
+  <img src="../images/compare/memory-workload-3state-en.svg" alt="Qiankun vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
 </p>
 
 > **インタラクティブ比較・実測レポート**：**[メモリ試算＆11アプリ詳細比較ハブ](https://tools3000.org/compare.html?lang=en)**（Private WS / Commit の両指標・1対1比較・競合固有の強みフィルター対応）または **[実機ベンチマーク＆比較マトリクス全文](../BENCHMARK_AND_COMPARISON.md)** をご覧ください。
@@ -224,10 +230,10 @@ scoop install tools3000/tools3000
 > <details>
 > <summary><b>8カテゴリの置き換え範囲と境界マップを表示</b></summary>
 > <br />
-> <img src="../images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
+> <img src="../images/compare/feature-landscape-en.svg" alt="Qiankun 8-Category Feature Landscape and Honest Boundaries" width="100%" />
 > </details>
 
-| 定番の単機能ツール | Tools3000 がカバーする日常ワークフロー | 専用ツールの併用をおすすめする場面 |
+| 定番の単機能ツール | Qiankun がカバーする日常ワークフロー | 専用ツールの併用をおすすめする場面 |
 | :--- | :--- | :--- |
 | **Everything** | `Alt + Space` によるミリ秒ファイル名・`bm:` ブックマーク・`content:` 全文検索、350 KB 純 Rust CLI / MCP サーバー内蔵（オンデマンド起動で常駐負荷ゼロ） | HTTP/ETP ネットワーク共有検索、EXIF 等全プロパティ列ソート、既存 `es.exe` 構文に依存するスクリプトが必要な場合 |
 | **Clibor / Ditto / Windows `Win + V`** | `Alt + V` 純 Rust 永続クリップボード履歴（再起動後も保持）、元アプリのカラーアイコン表示、ブラウザ・端末へのドラッグ貼付、`Shift / Ctrl` 一括連結貼付、グループ、`Alt + 1..9` 即貼付 | 複数 PC 間の LAN リアルタイム同期やクラウドアカウントによる履歴ローミングが必要な場合 |
@@ -247,7 +253,7 @@ scoop install tools3000/tools3000
 
 > 28 機能すべて個別オン/オフ対応（オフ時はプロセス 0 / フック 0 / メモリ 0）。インタラクティブ検索は **[28 機能比較ハブ](https://tools3000.org/compare.html?lang=en#atomic)** でも確認できます。
 
-| カテゴリ | 具体的な単体機能 | 日本で定番の代替対象 | Tools3000 実装と置き換え判断（完全無料・GPL-3.0） |
+| カテゴリ | 具体的な単体機能 | 日本で定番の代替対象 | Qiankun 実装と置き換え判断（完全無料・GPL-3.0） |
 | :--- | :--- | :--- | :--- |
 | 検索・起動 | **1. NTFS 爆速ファイル検索** | Everything / Listary | `Alt+Space` 308 万件ミリ秒検索・待機 0MB 休止可；HTTP/ETP 共有や非 NTFS 監視は Everything 併用推奨 |
 | 検索・起動 | **2. ドキュメント全文検索** | Everything 1.5 / Agent Ransack | `content:` Rust SIMD で PDF/Office/ソース内を高速検索・クラウド未展開保護（直接代替） |
@@ -340,7 +346,7 @@ scoop install tools3000/tools3000
  <picture>
    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date&theme=dark" />
    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
-   <img alt="Tools3000 Star History Chart" src="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
+   <img alt="Qiankun Star History Chart" src="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
  </picture>
 </a>
 
@@ -348,7 +354,7 @@ scoop install tools3000/tools3000
 
 ## 謝辞（Acknowledgments）
 
-Tools3000 は以下のオープンソースプロジェクト・モデルコミュニティに支えられています：
+Qiankun は以下のオープンソースプロジェクト・モデルコミュニティに支えられています：
 
 - **コード署名**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
 - **主要オープンソースライブラリ**：**[FFmpeg](https://ffmpeg.org/)**（`x264` / `libvpx` / `Opus` / `OpenH264` 含む）、**[OpenCV](https://opencv.org/)**、**[Slint](https://slint.dev/)**、**[Lua](https://www.lua.org/)**・**[sol2](https://github.com/ThePhD/sol2)**、**[spdlog](https://github.com/gabime/spdlog)**・**[fmt](https://github.com/fmtlib/fmt)**・**[nlohmann/json](https://github.com/nlohmann/json)**、**[React](https://react.dev/)**・**[Lucide Icons](https://lucide.dev/)**、**[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**（全依存関係のライセンス本文と SBOM は配布物内の `THIRD_PARTY_NOTICES.txt`・`SBOM.spdx.json` に同梱）。
@@ -362,4 +368,4 @@ Tools3000 は以下のオープンソースプロジェクト・モデルコミ�
 - **開発・セキュリティ**：ビルド手順と SDK は **[開発者ガイド](../DEVELOPER.md)**、セキュリティポリシーは **[SECURITY.md](../../.github/SECURITY.md)**、変更履歴は **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)** をご覧ください。
 - **適正利用について**：テキスト編集・画像修復機能はドキュメント作成、翻訳、デモ用プライバシーマスキング等の正当な用途限定です。領収書・チャット履歴・公文書の改ざんや著作権表示の除去には使用しないでください（詳細は **[SECURITY.md](../../.github/SECURITY.md)**）。
 - **ライセンス**：**[GNU GPL v3.0](../../LICENSE)** の下で公開されています（[Windows / WebView2 リンク例外](../../LICENSE-EXCEPTION.md) 付き）。
-- **著作権**：`Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)
+- **著作権**：`Copyright (c) 2026 Yy1 (yuan278501381) & Qiankun contributors` · [@yuan278501381](https://github.com/yuan278501381)

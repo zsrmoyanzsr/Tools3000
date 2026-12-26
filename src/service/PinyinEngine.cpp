@@ -103,6 +103,37 @@ std::wstring PinyinEngine::GetInitials(std::wstring_view text) {
     return result;
 }
 
+std::wstring PinyinEngine::BuildHomophoneKey(std::wstring_view text) {
+    std::wstring key;
+    key.reserve(text.size() * 3);
+    bool mappedCjk = false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const wchar_t ch = text[i];
+        if (ch <= 0x7F) {
+            if (ch == L'\'') continue;
+            key.push_back(asciiLowerWide(ch));
+            continue;
+        }
+        if (isHighSurrogate(ch) && i + 1 < text.size() && isLowSurrogate(text[i + 1])) {
+            const wchar_t lo = text[++i];
+            key.push_back(ch);
+            key.push_back(lo);
+            continue;
+        }
+        const char* py = LookupSyllableAscii(ch);
+        if (py != nullptr && py[0] != '\0') {
+            mappedCjk = true;
+            while (*py) {
+                key.push_back(static_cast<wchar_t>(static_cast<unsigned char>(*py++)));
+            }
+        } else {
+            key.push_back(foldNonAsciiBmpChar(ch));
+        }
+    }
+    if (!mappedCjk) return {};
+    return key;
+}
+
 std::wstring PinyinEngine::GetFullPinyin(std::wstring_view text) {
     std::wstring result;
     result.reserve(text.size() * 4);

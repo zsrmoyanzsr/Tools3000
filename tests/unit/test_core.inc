@@ -793,7 +793,7 @@ TEST(PluginManifestTest, SidecarParsingAndValidation) {
 
     const auto oldHost = loadPluginManifest(path, "capture", "0.9.0");
     EXPECT_FALSE(oldHost);
-    EXPECT_EQ(oldHost.error, "plugin requires a newer Tools3000 version");
+    EXPECT_EQ(oldHost.error, "plugin requires a newer Qiankun version");
 
     {
         std::ifstream input(path, std::ios::binary);
@@ -10835,3 +10835,133 @@ TEST(HotkeyManagerTest, ContextualPinPasteHandlerDispatchesAndFallsBackCleanly) 
 
     hotkeyMgr.setContextualPinPasteHandler(nullptr);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Qiankun 任务栏搜索框：纯几何/定位辅助与隐藏窗口生命周期测试
+// ─────────────────────────────────────────────────────────────────────────────
+TEST(TaskbarSearchBoxTest, PlacementCoversCenteredClassicTopAndVerticalTaskbars) {
+    using namespace tools3000::core::gpui;
+
+    const TaskbarBoxRect monitor{0, 0, 1920, 1080};
+    EXPECT_EQ(detectTaskbarBoxEdge(TaskbarBoxRect{0, 1032, 1920, 1080}, monitor), TaskbarBoxEdge::Bottom);
+    EXPECT_EQ(detectTaskbarBoxEdge(TaskbarBoxRect{0, 0, 1920, 48}, monitor), TaskbarBoxEdge::Top);
+    EXPECT_EQ(detectTaskbarBoxEdge(TaskbarBoxRect{0, 0, 60, 1080}, monitor), TaskbarBoxEdge::Left);
+    EXPECT_EQ(detectTaskbarBoxEdge(TaskbarBoxRect{1860, 0, 1920, 1080}, monitor), TaskbarBoxEdge::Right);
+
+    // Win11 居中任务栏：优先落在居中图标区左侧，且不覆盖 Start / 托盘。
+    TaskbarBoxLayoutInput centered{};
+    centered.taskbar = {0, 1032, 1920, 1080};
+    centered.monitor = monitor;
+    centered.centered = true;
+    centered.startButton = {744, 1032, 792, 1080};
+    centered.taskList = {840, 1032, 1176, 1080};
+    centered.tray = {1740, 1032, 1920, 1080};
+    const auto c = computeTaskbarBoxPlacement(centered);
+    ASSERT_TRUE(c.visible);
+    EXPECT_FALSE(c.compact);
+    EXPECT_LE(c.pillRect.right, centered.startButton.left - 8);
+    EXPECT_GE(c.pillRect.left, centered.taskbar.left + 6);
+    EXPECT_EQ(c.pillRect.height(), 32);
+    EXPECT_EQ(c.pillRect.top, 1032 + 8);
+    EXPECT_EQ(c.windowRect.width(), c.pillRect.width() + 8);
+    EXPECT_EQ(c.windowRect.height(), c.pillRect.height() + 8);
+
+    // Win10/经典全宽任务列表：回退到托盘左侧空闲区，避开 Start 与系统托盘。
+    TaskbarBoxLayoutInput classic{};
+    classic.taskbar = {0, 1040, 1920, 1080};
+    classic.monitor = monitor;
+    classic.startButton = {0, 1040, 48, 1080};
+    classic.taskList = {48, 1040, 1700, 1080};
+    classic.tray = {1700, 1040, 1920, 1080};
+    const auto k = computeTaskbarBoxPlacement(classic);
+    ASSERT_TRUE(k.visible);
+    EXPECT_LE(k.pillRect.right, classic.tray.left - 8);
+    EXPECT_GE(k.pillRect.left, classic.startButton.right + 8);
+    EXPECT_EQ(k.pillRect.height(), 32);
+
+    // 顶部任务栏。
+    auto top = classic;
+    top.taskbar = {0, 0, 1920, 40};
+    top.startButton = {0, 0, 48, 40};
+    top.taskList = {48, 0, 1700, 40};
+    top.tray = {1700, 0, 1920, 40};
+    const auto t = computeTaskbarBoxPlacement(top);
+    ASSERT_TRUE(t.visible);
+    EXPECT_EQ(t.pillRect.top, 4);
+
+    // 左侧竖向任务栏：紧凑图标 pill，位于 Start 下方、托盘上方。
+    TaskbarBoxLayoutInput vertical{};
+    vertical.taskbar = {0, 0, 60, 1080};
+    vertical.monitor = monitor;
+    vertical.startButton = {0, 0, 60, 48};
+    vertical.taskList = {0, 48, 60, 1020};
+    vertical.tray = {0, 1020, 60, 1080};
+    const auto v = computeTaskbarBoxPlacement(vertical);
+    ASSERT_TRUE(v.visible);
+    EXPECT_TRUE(v.compact);
+    EXPECT_GE(v.pillRect.top, vertical.startButton.bottom + 8);
+    EXPECT_LE(v.pillRect.bottom, vertical.tray.top - 8);
+    EXPECT_GE(v.pillRect.left, 0);
+    EXPECT_LE(v.pillRect.right, 60);
+
+    // 自动隐藏 / 无任务栏 / 副屏任务栏安全隐藏。
+    auto autoHide = centered;
+    autoHide.taskbarAutoHide = true;
+    EXPECT_FALSE(computeTaskbarBoxPlacement(autoHide).visible);
+    auto noTaskbar = centered;
+    noTaskbar.hasTaskbar = false;
+    EXPECT_FALSE(computeTaskbarBoxPlacement(noTaskbar).visible);
+    auto secondary = centered;
+    secondary.primaryMonitor = false;
+    EXPECT_FALSE(computeTaskbarBoxPlacement(secondary).visible);
+
+    // DPI 144 缩放。
+    auto hi = centered;
+    hi.dpi = 144;
+    hi.taskbar = {0, 1008, 2880, 1080};
+    hi.monitor = {0, 0, 2880, 1620};
+    hi.startButton = {1116, 1008, 1188, 1080};
+    hi.taskList = {1260, 1008, 1764, 1080};
+    hi.tray = {2610, 1008, 2880, 1080};
+    const auto h = computeTaskbarBoxPlacement(hi);
+    ASSERT_TRUE(h.visible);
+    EXPECT_EQ(h.pillRect.height(), 48);
+    EXPECT_EQ(h.pillRect.width(), 306);
+    EXPECT_LE(h.pillRect.right, hi.startButton.left - 12);
+}
+
+TEST(TaskbarSearchBoxTest, HiddenStartStopIsSafeAndIdempotent) {
+    using namespace tools3000::core::gpui;
+    auto& box = TaskbarSearchBox::instance();
+    box.setEnabled(false);
+    EXPECT_FALSE(box.isVisible());
+    EXPECT_TRUE(box.start(nullptr, nullptr));
+    EXPECT_FALSE(box.isVisible());
+    box.reposition();
+    EXPECT_FALSE(box.isVisible());
+    box.stop();
+    EXPECT_FALSE(box.isVisible());
+    EXPECT_TRUE(box.start(nullptr, []() {}));
+    EXPECT_FALSE(box.isVisible());
+    box.stop();
+    box.stop();
+    box.setEnabled(true);
+    box.stop();
+}
+
+TEST(TaskbarSearchBoxTest, ActivationCallbackFiresThroughGatedTestMessage) {
+    using namespace tools3000::core::gpui;
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", L"1");
+    auto& box = TaskbarSearchBox::instance();
+    box.setEnabled(false);
+    int calls = 0;
+    ASSERT_TRUE(box.start(nullptr, [&calls]() { ++calls; }));
+    HWND hwnd = FindWindowW(L"Tools3000_TaskbarSearchBox", nullptr);
+    ASSERT_NE(hwnd, nullptr);
+    SendMessageW(hwnd, WM_APP + 191, 0, 0);
+    EXPECT_EQ(calls, 1);
+    box.stop();
+    box.setEnabled(true);
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", nullptr);
+}
+#include "test_qiankun_preview.inc"

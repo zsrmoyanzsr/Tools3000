@@ -459,6 +459,19 @@ void appendPinyinAliasesInternal(InstalledAppEntry& entry) {
     }
 }
 
+// Homophone key for CJK/mixed queries (e.g. "薇信" / "wei信" -> "weixin").
+// Returns empty for pure ASCII queries so the existing fast path is untouched.
+std::string buildHomophoneQueryKey(std::string_view queryLower) {
+    if (queryLower.empty() || text_match::isPureAscii(queryLower)) return {};
+    const std::wstring wide = tools3000::core::WinUtils::utf8ToWstring(std::string(queryLower));
+    if (wide.empty()) return {};
+    const std::wstring keyWide = PinyinEngine::BuildHomophoneKey(wide);
+    if (keyWide.empty()) return {};
+    std::string key = toLowerAsciiAndUtf8(tools3000::core::WinUtils::wstringToUtf8(keyWide));
+    if (key.size() < 2 || key.size() > 128 || !text_match::isPureAscii(key)) return {};
+    return key;
+}
+
 void extractTargetPathAliases(std::string_view targetUtf8, std::vector<std::string>& outAliases) {
     if (targetUtf8.empty()) return;
     const std::filesystem::path targetPath = tools3000::core::WinUtils::utf8ToPath(std::string(targetUtf8));
@@ -1208,7 +1221,9 @@ ScoredApp evaluateAppEntry(
     const std::string& fullCompact,
     const std::vector<std::string>& tokens,
     const std::vector<std::string>& tokenCompacts,
-    bool pinyinEnabled) {
+    bool pinyinEnabled,
+    std::string_view homophoneKey,
+    const std::vector<std::string>& tokenHomophones) {
     ScoredApp best{};
     best.entry = &entry;
 
@@ -1304,6 +1319,25 @@ ScoredApp evaluateAppEntry(
         }
     }
 
+    // 2c. 同音字容错：中文/混合查询（如 "薇信"、"wei信"）转成全拼后匹配拼音别名
+    if (pinyinEnabled && !homophoneKey.empty()) {
+        // Curated aliases (e.g. 微信 -> weixin/wx) may already cover the full
+        // pinyin, in which case pinyinAliasesLower skips the duplicate; check both.
+        const auto checkHomophoneAliases = [&](const std::vector<std::string>& aliases) {
+            for (const auto& alias : aliases) {
+                if (alias == homophoneKey) {
+                    consider(950, true);
+                } else if (homophoneKey.size() >= 3 && alias.find(homophoneKey) != std::string::npos) {
+                    consider(700, false);
+                } else if (alias.size() >= 3 && homophoneKey.find(alias) != std::string::npos) {
+                    consider(680, false);
+                }
+            }
+        };
+        checkHomophoneAliases(entry.aliasesLower);
+        checkHomophoneAliases(entry.pinyinAliasesLower);
+    }
+
     // 3. 多词查询（如 "vs code"、"visual code"、"微信 电脑"）：每词均可命中主名或任一别名
     if (tokens.size() > 1) {
         const bool allowNamePinyin = pinyinEnabled || !utf8HasNonAscii(entry.nameLower);
@@ -1354,6 +1388,23 @@ ScoredApp evaluateAppEntry(
                             break;
                         }
                     }
+                }
+                if (tokBest == 0 && pinyinEnabled && tokIndex < tokenHomophones.size() &&
+                    !tokenHomophones[tokIndex].empty()) {
+                    const auto& tokenKey = tokenHomophones[tokIndex];
+                    const auto checkTokenHomophone = [&](const std::vector<std::string>& aliases) {
+                        for (const auto& alias : aliases) {
+                            if (alias == tokenKey || alias.find(tokenKey) != std::string::npos) {
+                                tokBest = 35;
+                                return;
+                            }
+                            if (alias.size() >= 3 && tokenKey.find(alias) != std::string::npos) {
+                                tokBest = 30;
+                            }
+                        }
+                    };
+                    checkTokenHomophone(entry.aliasesLower);
+                    if (tokBest == 0) checkTokenHomophone(entry.pinyinAliasesLower);
                 }
             }
             if (tokBest == 0) {
@@ -2063,6 +2114,14 @@ nlohmann::json InstalledAppIndex::searchEntriesToJson(
     std::vector<std::string> tokenCompacts;
     tokenCompacts.reserve(tokens.size());
     for (const auto& tok : tokens) tokenCompacts.push_back(compactAlphaNumLower(tok));
+    std::string homophoneKey;
+    std::vector<std::string> tokenHomophones(tokens.size());
+    if (pinyinEnabled) {
+        homophoneKey = buildHomophoneQueryKey(fullLower);
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            tokenHomophones[i] = buildHomophoneQueryKey(tokens[i]);
+        }
+    }
 
     std::vector<ScoredApp> matches;
     matches.reserve(32);
@@ -2071,7 +2130,9 @@ nlohmann::json InstalledAppIndex::searchEntriesToJson(
             shouldHideAppFromLauncher(entry.nameLower, fullLower)) {
             continue;
         }
-        ScoredApp evaluated = evaluateAppEntry(entry, fullLower, fullCompact, tokens, tokenCompacts, pinyinEnabled);
+        ScoredApp evaluated = evaluateAppEntry(
+            entry, fullLower, fullCompact, tokens, tokenCompacts, pinyinEnabled,
+            homophoneKey, tokenHomophones);
         if (evaluated.score > 0) {
             matches.push_back(evaluated);
         }
@@ -3430,7 +3491,8 @@ bool LauncherBackend::setPinned(const LauncherRow& row, bool pinned, std::string
     return true;
 }
 
-LauncherQueryResult LauncherBackend::query(std::string_view rawQuery, std::string_view category, std::size_t limit) {
+LauncherQueryResult LauncherBackend::query(std::string_view rawQuery, std::string_view category,
+                                           std::size_t limit, bool inlineFileResults) {
     using namespace launcher_backend_detail;
     LauncherQueryResult result;
     result.category = category.empty() ? launcherDefaultCategory() : std::string(category);
@@ -3450,16 +3512,20 @@ LauncherQueryResult LauncherBackend::query(std::string_view rawQuery, std::strin
 
     if (query.empty()) {
         if (result.category == "file") {
-            LauncherRow hint;
-            hint.id = "everything-help";
-            hint.iconPath = wideToUtf8(everythingExe());
-            hint.action = hint.iconPath.empty() ? "noop" : "everything";
-            hint.resultType = "everything";
-            hint.path.clear();
-            hint.title = chinese ? "输入 file: 或路径，回车交给 Everything"
-                                 : "Type file: or a path, then Enter for Everything";
-            hint.actionData = {{"query", ""}, {"everythingAvailable", result.everythingAvailable}};
-            result.rows.push_back(std::move(hint));
+            // GPUI serves file rows inline through launcher.searchFiles; do not
+            // surface an Everything placeholder on the main path.
+            if (!inlineFileResults) {
+                LauncherRow hint;
+                hint.id = "everything-help";
+                hint.iconPath = wideToUtf8(everythingExe());
+                hint.action = hint.iconPath.empty() ? "noop" : "everything";
+                hint.resultType = "everything";
+                hint.path.clear();
+                hint.title = chinese ? "输入 file: 或路径，回车交给 Everything"
+                                     : "Type file: or a path, then Enter for Everything";
+                hint.actionData = {{"query", ""}, {"everythingAvailable", result.everythingAvailable}};
+                result.rows.push_back(std::move(hint));
+            }
         } else if (result.category == "bookmark") {
             append(BrowserBookmarkIndex::instance().searchLocalBookmarks("", sourceLimit, 0),
                    "open", false);
@@ -3479,7 +3545,7 @@ LauncherQueryResult LauncherBackend::query(std::string_view rawQuery, std::strin
         const auto bookmarkParsed = BrowserBookmarkIndex::parseBookmarkQuery(query);
         const auto appParsed = InstalledAppIndex::parseAppQuery(query);
         if (fileQuery.matched) {
-            appendEverything(fileQuery.everythingQuery);
+            if (!inlineFileResults) appendEverything(fileQuery.everythingQuery);
             pinEligible = false;
         } else if (commandQuery) {
             append(SystemCommandCatalog::searchCommandsToJson(
@@ -3496,7 +3562,7 @@ LauncherQueryResult LauncherBackend::query(std::string_view rawQuery, std::strin
             if (hasShortcut) {
                 append(shortcut, "open", false);
             } else if (result.category == "file" && !appParsed.isExplicitAppQuery) {
-                appendEverything(query);
+                if (!inlineFileResults) appendEverything(query);
             } else if (result.category == "bookmark" && !appParsed.isExplicitAppQuery) {
                 append(BrowserBookmarkIndex::instance().searchLocalBookmarks(
                     query, sourceLimit, 1), "open", false);

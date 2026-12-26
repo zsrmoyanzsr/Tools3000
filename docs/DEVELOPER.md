@@ -1,4 +1,6 @@
-# Tools3000 开发者指南
+# Qiankun 开发者指南
+
+> **Qiankun（袖里乾坤）** 是 Tools3000 的新显示名；内部文件名、兼容路径、配置键、命名管道、互斥体、计划任务、插件 DLL 与仓库名保持不变。
 
 本文档面向参与源码编译、架构研究、插件扩展与发布维护的开发者。面向普通用户的产品介绍与下载方式请返回 [简体中文 README](i18n/README.zh-CN.md) 或 [English README](../README.md)。
 
@@ -6,7 +8,7 @@
 
 ## 技术栈与系统架构
 
-Tools3000 采用 **C++20 原生微内核 + Rust 原生高性能内核库（正文 SIMD / 剪贴板持久化 / 独立 CLI & MCP / Picasa 看图器）+ React 19 / TypeScript (WebView2)** 混合架构：
+Qiankun 采用 **C++20 原生微内核 + Rust 原生高性能内核库（正文 SIMD / 剪贴板持久化 / 独立 CLI & MCP / Picasa 看图器）+ React 19 / TypeScript (WebView2)** 混合架构：
 
 - **原生宿主与插件 (`Tools3000.exe` / `Tools3000Core.dll` / `plugins/Plugin_*.dll`)**：负责底层输入钩子、Direct2D/DirectComposition 硬件加速浮层、截图录屏与原位翻译管线、文件占用解锁、Windows Server 多会话隔离与进程间通信，全链路原生兼容 8 语种非 ASCII Unicode 安装路径与用户名。
 - **按需索引服务 (`Tools3000_Service.exe` + `src/service/rust_content/`)**：严格遵循 `DEMAND_START` 按需启动契约，负责 NTFS MFT/USN 元数据索引、Live Watch 增量刷新、3 档可配置内存策略与 Rust SIMD 多格式正文检索。

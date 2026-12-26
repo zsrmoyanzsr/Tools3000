@@ -74,6 +74,7 @@ struct SearchClause {
     std::wstring pattern;        // normalized (lowercased)
     std::wstring rawPattern;     // case preserved
     std::wstring pinyinPattern;   // normalized and stripped of apostrophes (e.g. tong'xi -> tongxi)
+    std::wstring homophonePinyin; // full-pinyin homophone key for CJK/mixed queries (e.g. 薇信 -> weixin)
     std::vector<std::wstring> extList; // for ext:jpg;png
     std::optional<std::wregex> regexObj;
     std::shared_ptr<T3kRegexHandle> linearRegex;

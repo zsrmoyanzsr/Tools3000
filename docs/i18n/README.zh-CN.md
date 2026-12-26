@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+<img src="../images/brand-mark-squircle-512.png" alt="Qiankun" width="96" height="96" />
 
-# Tools3000
+# Qiankun
+
+**Qiankun（袖里乾坤）** — Tools3000 的新显示名
 
 **轻量、原生的 Windows 多合一桌面效率工具集**
 
@@ -23,7 +25,11 @@
 
 <br />
 
-Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜索（含实时刷新、3 档内存省电模式及命令行/MCP）、文档内容搜索、重启不丢的剪贴板历史、全局文本扩展器、文件对话框内嵌即搜、文件占用解锁、滚动长截图、精准截图标注、桌面贴图与贴图组、8 国语言本地离线识字与可选 1:1 原位截图翻译（在线 / 自带 API / 本地 Ollama）、录屏（自动运镜演播室、支持导出微信 GIF 与动态 WebP）、全局鼠标手势、配置端到端加密云备份与 Rust 轻量看图器**整合为单一原生软件。核心功能 100% 本地离线运行、完整支持中文及多语言安装目录与用户名，主程序常驻约 **2–6 MB**（出厂默认整棵进程树待机仅 **~7.6 MB**，搜索后台支持闲置 0 MB 休眠），同时适配个人电脑（`x64` / `ARM64`）与 Windows Server 多用户并发办公。
+Qiankun 将日常高频的**文件/应用/系统命令与原站图标书签搜索（含实时刷新、3 档内存省电模式及命令行/MCP）、文档内容搜索、重启不丢的剪贴板历史、全局文本扩展器、文件对话框内嵌即搜、文件占用解锁、滚动长截图、精准截图标注、桌面贴图与贴图组、8 国语言本地离线识字与可选 1:1 原位截图翻译（在线 / 自带 API / 本地 Ollama）、录屏（自动运镜演播室、支持导出微信 GIF 与动态 WebP）、全局鼠标手势、配置端到端加密云备份与 Rust 轻量看图器**整合为单一原生软件。核心功能 100% 本地离线运行、完整支持中文及多语言安装目录与用户名，主程序常驻约 **2–6 MB**（出厂默认整棵进程树待机仅 **~7.6 MB**，搜索后台支持闲置 0 MB 休眠），同时适配个人电脑（`x64` / `ARM64`）与 Windows Server 多用户并发办公。
+
+> **名称与兼容性** — **Qiankun（袖里乾坤）** 是 **Tools3000** 的新显示名。内部标识与兼容路径保持不变：`Tools3000.exe`、`Tools3000Core.dll`、`Tools3000_Service.exe`、`%LOCALAPPDATA%\Tools3000`、配置键、命名管道、互斥体、AUMID、计划任务、插件 DLL 名、CLI 名与仓库名。
+>
+> **升级方向** — 自带 NTFS 索引替代 Everything、全文搜索、预览、任务栏搜索框、双击 `Ctrl`。这些是本轮 Qiankun 升级的方向，本文不宣称已经验证的结果。
 
 > **快速下载与一键安装** — 直接下载 **[标准安装包 `.exe` / 绿色便携包 `.zip`（最新版）](https://github.com/yuan278501381/Tools3000/releases/latest)**，或使用 **Scoop** 一键安装：
 > ```powershell
@@ -35,7 +41,7 @@ Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜
 ## 核心功能一览
 
 <p align="center">
-  <img src="../images/zh-CN/feature_bento_overview.png" alt="Tools3000 28 项高频效率能力全景速览" width="100%" />
+  <img src="../images/zh-CN/feature_bento_overview.png" alt="Qiankun 28 项高频效率能力全景速览" width="100%" />
 </p>
 
 ---
@@ -45,7 +51,7 @@ Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜
 1 款原生 C++20 + Rust 微内核 vs 8 款主流分立效率软件——基于 Windows 11 实机、**308.5 万真实文件**与 **40 组单软件物理隔离实测**，Private WS 物理内存、Private Commit 虚拟总账与 GPU 显存零隐藏全披露：
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-zh.svg" alt="Tools3000 vs 8 款分立效率软件：实机物理隔离内存基准与同轴实时时间线对比" width="100%" />
+  <img src="../images/compare/memory-showdown-zh.svg" alt="Qiankun vs 8 款分立效率软件：实机物理隔离内存基准与同轴实时时间线对比" width="100%" />
 </p>
 
 > **交互式探索与完整审计**：打开 **[11 款同类软件实机对比与自由内存测算（tools3000.org/compare.html）](https://tools3000.org/compare.html?lang=zh)**，下滑查看 **[8 赛道干活峰值对比与一软替代清单](#一软替代清单)**，或查阅 **[完整 40 组实机测试报告](../BENCHMARK_AND_COMPARISON.md)**。
@@ -151,7 +157,7 @@ Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜
 | **文本扩展器** | 在任意 Windows 应用输入短触发词（如 `;date`、`;now`、`;sig`）瞬间展开完整短语与 15 类动态宏（支持 `{{date+Nd}}` 天数偏移、8 语种星期 `{{weekday}}`、`{{uuid}}`、`{{timestamp}}`、`{{user}}`、剪贴板引用与 `{{cursor}}` 光标定位）；默认兼容中日韩全角符号触发（如 `；sig`）、支持保留触发边界键与实时展开预览，内置密码管理器自动避让与隐私排除标记（绝不污染剪贴板历史或 `Win + V`），关闭时零钩子零内存占用。 |
 | **窗口管理套件（按需 · 默认关闭）** | 纯 Rust + Slint Fluent 独立引擎（零 WebView2、零 GPU 显存，未开启时零进程零占用）：双层共视 **磁吸分屏**与 1:1 等比磁吸画布、**工作区（Workspaces）** 4px 正红细边摆拍与桌面快捷方式、自由拖缩 **窗口速切器（`Alt+Tab` 1–9 直达秒搜 & 独立同应用 `Alt+``）**，以及零滞后焦点/置顶边框。 |
 | **CapsLayer 引导改键（按需 · 默认关闭）** | 将 `CapsLock` 升级为主键盘区方向键（`I/J/K/L`）、编辑层（行首/行尾/删除）与快捷键引导层，支持按前台软件自动切换键位方案；默认关闭零钩子，开启时附带输入法习惯提示。 |
-| **文件对话框助手** | 在 Windows 原生「打开 / 另存为 / 选择文件夹」及 Tools3000 自身弹窗上方自动出现快捷导览条，像 Listary 一样直接输入搜目录一键跳转；另存为模式下严格保护底部文件名不被覆盖。 |
+| **文件对话框助手** | 在 Windows 原生「打开 / 另存为 / 选择文件夹」及 Qiankun 自身弹窗上方自动出现快捷导览条，像 Listary 一样直接输入搜目录一键跳转；另存为模式下严格保护底部文件名不被覆盖。 |
 | **文件占用解锁** | 删不掉文件时一键找出谁在占用：在资源管理器右键文件或文件夹（可选仅按住 `Shift + 右键` 显示）、搜索结果右键，或在设置页内直接选择文件/文件夹，都能秒查占用进程并一键安全解锁；平时零内存常驻、不改系统底层，关闭即自动清理右键项。 |
 | **滚动长截图** | 网页、文档与聊天记录自动滚动无缝拼接，右侧实时预览，支持首尾无损裁切（随时往回拖恢复）与长图原位标注。 |
 | **精准截图标注** | `F1` 自动吸附窗口与界面控件，支持像素级取色、默认虚线光学放大镜、6 种箭头、自愈步骤序号、隐私马赛克、美化分享壳、自动复制与自动保存独立开关，以及 `Shift + F1` / `R` 快速复用固定与历史选区。 |
@@ -160,7 +166,7 @@ Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜
 | **录屏与自动运镜演播室** | 录屏联动键鼠回显，停止即进演播室——光标点击处智能自动运镜聚焦，搭配多款质感壁纸与声波时间轴剪辑；支持一键导出 **MP4**、**微信直发 GIF**（免点直播表情 / 可双击放大高清大图分档）与**高清动态 WebP**。 |
 | **全局鼠标手势** | 按住右键一划即可切标签、后退、关窗口；默认开启「划动中途停顿自动取消」防误触，支持「运行程序」精准切回已有窗口（含 Chrome 多开不同配置）、不松键瞬发、屏幕边缘滚轮调音量/硬件亮度、8 秒彩蛋、全屏游戏自动避让与 Lua 扩展。 |
 | **演示特效与远控助手** | 投屏清透键帽与双击 `Ctrl` 聚光灯；mstsc、RustDesk、ToDesk、向日葵等远控系统热键直通与卡键一键释放；侧边栏左下角内置支持本机隐私自动打码的「问题反馈」与诊断包导出通道。 |
-| **Picasa 图片查看器（Rust 复刻 · 可选）** | 基于 Rust + Direct2D 复刻的经典 Picasa 轻量图片查看器（**非原版 Google Picasa 全功能套件**）。**单文件不足 2 MB、零外部运行库依赖，既可随 Tools3000 使用也可直接拎出来完全独立使用**；安装默认不勾选，勾选或设置页启用即自动关联全部 41 种支持的图片格式（附经典拍立得图标与原生深浅自适应关联面板）。在高度还原原版丝滑阻尼光标缩放、胶片缩略图涟漪、关闭收拢与整屏交叉叠化幻灯片动效的同时，**补足了原版缺失的现代功能**：4K High-DPI 100%~250%+ 物理像素锐度与 60~240Hz VSync 硬件渲染、WebP / AVIF / HEIC / SVG / QOI / DDS / 主流相机 RAW 解码、动图逐帧/倍速播控、水平与垂直无损镜像翻转及全 8 语种界面。 |
+| **Picasa 图片查看器（Rust 复刻 · 可选）** | 基于 Rust + Direct2D 复刻的经典 Picasa 轻量图片查看器（**非原版 Google Picasa 全功能套件**）。**单文件不足 2 MB、零外部运行库依赖，既可随 Qiankun 使用也可直接拎出来完全独立使用**；安装默认不勾选，勾选或设置页启用即自动关联全部 41 种支持的图片格式（附经典拍立得图标与原生深浅自适应关联面板）。在高度还原原版丝滑阻尼光标缩放、胶片缩略图涟漪、关闭收拢与整屏交叉叠化幻灯片动效的同时，**补足了原版缺失的现代功能**：4K High-DPI 100%~250%+ 物理像素锐度与 60~240Hz VSync 硬件渲染、WebP / AVIF / HEIC / SVG / QOI / DDS / 主流相机 RAW 解码、动图逐帧/倍速播控、水平与垂直无损镜像翻转及全 8 语种界面。 |
 
 ---
 
@@ -189,7 +195,7 @@ scoop install tools3000/tools3000
 
 ### 安全校验与信任说明
 
-为彻底消除对 Windows 桌面工具的安全顾虑，Tools3000 提供四重零黑盒验证机制（完整披露见 **[SECURITY.md](../../.github/SECURITY.md)**）：
+为彻底消除对 Windows 桌面工具的安全顾虑，Qiankun 提供四重零黑盒验证机制（完整披露见 **[SECURITY.md](../../.github/SECURITY.md)**）：
 
 1. **官方唯一渠道与 SHA-256 完整性校验**：请仅从官方渠道（**[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**、**[tools3000.org](https://tools3000.org/)** 或 **Scoop**）获取安装包，谨防第三方网盘二次打包旧版；下载后可在 PowerShell 中核对 `SHA256SUMS.txt`：
    ```powershell
@@ -212,9 +218,9 @@ scoop install tools3000/tools3000
 
 至于看图软件，国产看图工具大多充斥着弹窗广告与捆绑推广；Google 停更 **Picasa** 之后，我也在网上找过不少替代品——比如 **FastStone Image Viewer**，甚至 **Everything** 官方出品的看图软件（Void Image Viewer）——但实际用下来总觉得没有 Picasa 那种行云流水般顺手的交互与动效，折腾一圈后干脆放弃，退回将就着用 Windows 自带的照片应用。既然在打造自己的效率工具集，便顺手用 Rust + Direct2D 把心心念念的经典 Picasa 轻量看图器亲手复刻回来（不到 2 MB 单文件零依赖、也能直接独立使用），并把原版早已缺席的高分屏锐度、WebP/AVIF/HEIC/SVG/RAW 等现代格式与动图控制一并补齐。
 
-某一天看着 Windows 系统托盘里排成一串的图标，心想：**要是能把它们合并成一个软件就好了。** 再加上日常使用时一直被几个痛点困扰——PixPin 的文本识别在识别率和速度上始终不如微信；WGestures 从某一天起总会在屏幕上残留一个很小的文本框挡住视线，只有重启软件才能消掉。趁着 AI 时代到来，我干脆自己动手，借助 AI 一步步做出了这款多合一效率工具 **Tools3000**。
+某一天看着 Windows 系统托盘里排成一串的图标，心想：**要是能把它们合并成一个软件就好了。** 再加上日常使用时一直被几个痛点困扰——PixPin 的文本识别在识别率和速度上始终不如微信；WGestures 从某一天起总会在屏幕上残留一个很小的文本框挡住视线，只有重启软件才能消掉。趁着 AI 时代到来，我干脆自己动手，借助 AI 一步步做出了这款多合一效率工具 **Qiankun**。
 
-给各位潜在用户做一个真诚的交代：在公开发布之前，我已经**重度自用了 4 个月**，一边渐进式开发新功能，一边陆续修掉日常遇到的各种问题。最开始还是老软件开着兜底，Tools3000 哪里用着不顺手就先切回去，修完再切回来；**而现在，我的系统托盘终于清净了，只剩下 Tools3000 这一个软件。**
+给各位潜在用户做一个真诚的交代：在公开发布之前，我已经**重度自用了 4 个月**，一边渐进式开发新功能，一边陆续修掉日常遇到的各种问题。最开始还是老软件开着兜底，Qiankun 哪里用着不顺手就先切回去，修完再切回来；**而现在，我的系统托盘终于清净了，只剩下 Qiankun 这一个软件。**
 
 当然，考虑到真实桌面环境和使用场景的复杂性，大家在实际使用中难免还会遇到新的问题。在 AI 时代，软件演进的门槛已经大大降低——无论是通过 **[GitHub Issues](https://github.com/yuan278501381/Tools3000/issues) 把问题发给我**，还是**直接参与共创（Pull Request）**，都非常欢迎我们一起把它打磨得越来越顺手。
 
@@ -222,10 +228,10 @@ scoop install tools3000/tools3000
 
 ## 一软替代清单
 
-老牌专精软件各有深厚积累，Tools3000 的目标不是否定它们，而是用**一个统一界面、统一快捷键、零广告零付费墙的原生进程**，覆盖日常 90%+ 的高频组合场景，让系统托盘回归清净：
+老牌专精软件各有深厚积累，Qiankun 的目标不是否定它们，而是用**一个统一界面、统一快捷键、零广告零付费墙的原生进程**，覆盖日常 90%+ 的高频组合场景，让系统托盘回归清净：
 
 <p align="center">
-  <img src="../images/compare/memory-workload-3state-zh.svg" alt="Tools3000 vs 竞品：8 大真实干活场景 3 态内存生命周期对比（基线 T0 -> 峰值 Peak -> +30s / +60s）" width="100%" />
+  <img src="../images/compare/memory-workload-3state-zh.svg" alt="Qiankun vs 竞品：8 大真实干活场景 3 态内存生命周期对比（基线 T0 -> 峰值 Peak -> +30s / +60s）" width="100%" />
 </p>
 
 > **交互式探索与科研级审计**：欢迎打开 **[11 款同类软件对比中心与自由内存测算](https://tools3000.org/compare.html?lang=zh)**（支持 Private WS / Commit 双口径切换、1v1 指定竞品直面对决与一键筛查「竞品独有优势」），或直接查阅 **[完整实机内存基准与 11 款对比矩阵报告](../BENCHMARK_AND_COMPARISON.md)**。
@@ -233,10 +239,10 @@ scoop install tools3000/tools3000
 > <details>
 > <summary><b>展开查看：8 大赛道平替覆盖与诚实边界全景图</b></summary>
 > <br />
-> <img src="../images/compare/feature-landscape-zh.svg" alt="Tools3000 v1.5.8 一软平替 8 大赛道与诚实边界图谱" width="100%" />
+> <img src="../images/compare/feature-landscape-zh.svg" alt="Qiankun v1.5.8 一软平替 8 大赛道与诚实边界图谱" width="100%" />
 > </details>
 
-| 常见独立工具 | Tools3000 覆盖的日常高频场景 | 仍建议保留或搭配原工具的专精场景 |
+| 常见独立工具 | Qiankun 覆盖的日常高频场景 | 仍建议保留或搭配原工具的专精场景 |
 | :--- | :--- | :--- |
 | **Everything** | `Alt + Space` 毫秒级全盘文件名、拼音/首字母、`bm:` 浏览器书签与 `content:` 文档正文穿透检索，内置 350 KB 纯 Rust CLI / MCP Server，按需启动不拖慢开机 | 需要 HTTP/ETP 局域网共享搜索、EXIF/音视频全属性列索引，或强绑定既有 `es.exe` 第三方脚本语法 |
 | **Ditto / Windows `Win + V` 剪贴板** | `Alt + V` 纯 Rust 原子持久化剪贴板历史（关机重启不丢），支持 `Shift / Ctrl` 批量按序合并粘贴与删除、HTML/RTF 富文本、自定义分组、内联编辑与 `Alt + 1..9` 秒贴 | 需要多台电脑之间的跨设备局域网剪贴板实时同步，或海量历史条目的云端账号漫游 |
@@ -256,7 +262,7 @@ scoop install tools3000/tools3000
 
 > 以下 28 项能力均支持在「功能模块」中独立开关，关闭即卸载（0 进程 / 0 钩子 / 0 内存）；也可前往 **[交互式 28 项平替工作台（支持搜关键词）](https://tools3000.org/compare.html?lang=zh#atomic)** 实时筛选。
 
-| 场景域 | 具体原子功能 | 常见独立替代软件 | Tools3000 实装与平替结论（免费开源） |
+| 场景域 | 具体原子功能 | 常见独立替代软件 | Qiankun 实装与平替结论（免费开源） |
 | :--- | :--- | :--- | :--- |
 | 搜索与预览 | **1. 全盘文件毫秒搜索** | Everything / Listary | `Alt+Space` 308 万 NTFS 毫秒搜 + 全拼/首字母，0M 休眠；需 HTTP/ETP 局域网共享或非 NTFS 盘监控留 Everything |
 | 搜索与预览 | **2. 文档正文全文搜索** | AnyTXT / Everything 1.5 | `content:` Rust SIMD 直搜 PDF/Office/OFD/代码正文，云占位零水合（直接平替） |
@@ -350,7 +356,7 @@ scoop install tools3000/tools3000
  <picture>
    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date&theme=dark" />
    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
-   <img alt="Tools3000 Star History Chart" src="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
+   <img alt="Qiankun Star History Chart" src="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
  </picture>
 </a>
 
@@ -358,7 +364,7 @@ scoop install tools3000/tools3000
 
 ## 开源致谢
 
-Tools3000 的诞生离不开以下优秀开源项目、模型社区与公益基础设施的支持：
+Qiankun 的诞生离不开以下优秀开源项目、模型社区与公益基础设施的支持：
 
 - **开源代码签名**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**。
 - **核心开源基座**：**[FFmpeg](https://ffmpeg.org/)**（含 `x264`、`libvpx`、`Opus`、`OpenH264`）、**[OpenCV](https://opencv.org/)**、**[Slint](https://slint.dev/)**、**[Lua](https://www.lua.org/)** 与 **[sol2](https://github.com/ThePhD/sol2)**、**[spdlog](https://github.com/gabime/spdlog)**、**[fmt](https://github.com/fmtlib/fmt)**、**[nlohmann/json](https://github.com/nlohmann/json)**、**[React](https://react.dev/)**、**[Lucide Icons](https://lucide.dev/)** 与 **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**（全部上游依赖完整许可正文与软件物料清单随每个发布包附带于 `THIRD_PARTY_NOTICES.txt` 与 `SBOM.spdx.json`）。
@@ -372,4 +378,4 @@ Tools3000 的诞生离不开以下优秀开源项目、模型社区与公益基�
 - **开发、隐私与安全**：贡献指南见 **[CONTRIBUTING.md](../../.github/CONTRIBUTING.md)**，源码编译与插件扩展见 **[开发者指南](../DEVELOPER.md)**，隐私与网络透明声明见 **[PRIVACY.md](../PRIVACY.md)**，安全披露见 **[SECURITY.md](../../.github/SECURITY.md)**，版本变更见 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**。
 - **合法用途声明**：内置截图文本编辑与图像清理仅面向合法文档排版、截图翻译与演示隐私脱敏，严禁用于伪造金融凭证、聊天记录、公文证件、司法证据或去除他人版权标识（详见 **[SECURITY.md](../../.github/SECURITY.md)**）。
 - **开源协议**：本项目基于 **[GNU GPL v3.0](../../LICENSE)** 开源（附 [Windows / WebView2 链接豁免](../../LICENSE-EXCEPTION.md)）。
-- **版权声明**：`Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)
+- **版权声明**：`Copyright (c) 2026 Yy1 (yuan278501381) & Qiankun contributors` · [@yuan278501381](https://github.com/yuan278501381)

@@ -7159,7 +7159,7 @@ TEST(ClipboardUtilsTest, TimestampedHdropFileNamePatternAndContent) {
     std::error_code ec;
     EXPECT_TRUE(std::filesystem::exists(retrievedPath, ec));
     std::wstring filename = std::filesystem::path(retrievedPath).filename().wstring();
-    EXPECT_TRUE(filename.rfind(L"Tools3000_", 0) == 0);
+    EXPECT_TRUE(filename.rfind(L"Qiankun_", 0) == 0);
     EXPECT_EQ(std::filesystem::path(retrievedPath).extension(), L".png");
     EXPECT_GT(std::filesystem::file_size(retrievedPath, ec), 50u);
 

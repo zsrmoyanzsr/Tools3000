@@ -392,7 +392,7 @@ AutoStartProgramGroupDescription=Startup:
 AutoStartProgram=Automatically start %1
 AddonHostProgramNotFound=%1 could not be located in the folder you selected.%n%nDo you want to continue anyway?
 
-; *** Tools3000 专属扩展消息 ***
+; *** Qiankun 专属扩展消息 ***
 CreateDesktopIcon=创建桌面快捷方式(&D)
 AdditionalIcons=附加图标:
 LaunchProgram=运行 %1(&L)
@@ -405,8 +405,8 @@ AssocingFileExtension=正在将 %1 与 %2 文件关联...
 AutoStartProgramGroupDescription=启动:
 AutoStartProgram=在 Windows 启动时自动运行 %1
 AddonHostProgramNotFound=未能找到宿主程序。
-AppRunningPrompt=安装程序检测到 Tools3000 正在运行。%n%n是否自动关闭正在运行的 Tools3000 并继续安装？
-InstallationAbortedByUser=安装已由用户取消。请关闭 Tools3000 后重新运行安装程序。
+AppRunningPrompt=安装程序检测到 Qiankun 正在运行。%n%n是否自动关闭正在运行的 Qiankun 并继续安装？
+InstallationAbortedByUser=安装已由用户取消。请关闭 Qiankun 后重新运行安装程序。
 InstallingService=正在安装快速文件索引服务...
 ShowDetails=详细信息(&D)
 HideDetails=隐藏信息(&D)

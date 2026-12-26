@@ -54,6 +54,24 @@ wchar_t toUpperDriveChar(char ch) noexcept {
 }
 
 std::wstring getDefaultDbPath() {
+    // Isolated acceptance harnesses can redirect the snapshot database without
+    // touching the real per-user index. Production runs leave this unset.
+    wchar_t overridePath[32768]{};
+    const DWORD overrideLen = GetEnvironmentVariableW(
+        L"TOOLS3000_SERVICE_DB_PATH", overridePath,
+        static_cast<DWORD>(std::size(overridePath)));
+    if (overrideLen > 0 && overrideLen < std::size(overridePath) - 1) {
+        std::wstring custom(overridePath, overrideLen);
+        const size_t slash = custom.find_last_of(L"\\/");
+        if (slash != std::wstring::npos && slash >= 2) {
+            const std::wstring parent = custom.substr(0, slash);
+            const int created = SHCreateDirectoryExW(nullptr, parent.c_str(), nullptr);
+            if (created == ERROR_SUCCESS || created == ERROR_ALREADY_EXISTS ||
+                created == ERROR_FILE_EXISTS) {
+                return custom;
+            }
+        }
+    }
     wchar_t appData[MAX_PATH]{};
     if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, appData))) {
         std::wstring dir = std::wstring(appData) + L"\\Tools3000";

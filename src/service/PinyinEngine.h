@@ -15,6 +15,12 @@ public:
     // Non-Chinese ASCII characters are folded to lowercase; zero per-character heap allocations.
     static std::wstring GetFullPinyin(std::wstring_view text);
 
+    // Returns a lowercase full-pinyin homophone key for mixed CJK/ASCII queries
+    // (e.g. "薇信" / "wei信" -> "weixin"). Returns an empty string when the text
+    // has no CJK character that maps to a syllable, so pure-ASCII queries keep
+    // the existing initials/full-pinyin fast path unchanged.
+    static std::wstring BuildHomophoneKey(std::wstring_view text);
+
     // Single-pass zero-heap-allocation builder via compact single-byte ASCII buffer + reusable wide outputs.
     // Performs at most ONE binary search per CJK code unit for both initials and full pinyin simultaneously.
     static void BuildNormalizedPinyin(

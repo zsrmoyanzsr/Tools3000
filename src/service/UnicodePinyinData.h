@@ -409,7 +409,7 @@ struct UnicodePinyinEntry {
     uint16_t syllableId;
 };
 
-static const UnicodePinyinEntry kUnicodePinyinTable[3755] = {
+static const UnicodePinyinEntry kUnicodePinyinTable[3756] = {
     {0x4E00, 351},
     {0x4E01, 65},
     {0x4E03, 242},
@@ -3344,6 +3344,7 @@ static const UnicodePinyinEntry kUnicodePinyinTable[3755] = {
     {0x8574, 359},
     {0x857E, 162},
     {0x8584, 9},
+    {0x8587, 327},
     {0x859B, 344},
     {0x85AA, 338},
     {0x85AF, 288},
@@ -4167,4 +4168,4 @@ static const UnicodePinyinEntry kUnicodePinyinTable[3755] = {
     {0x9F9F, 102},
 };
 
-static constexpr size_t kUnicodePinyinTableSize = 3755;
+static constexpr size_t kUnicodePinyinTableSize = 3756;
