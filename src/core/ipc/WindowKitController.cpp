@@ -122,7 +122,7 @@ std::string sanitizeShortcutFileName(const std::string& rawName) {
         cleaned.pop_back();
     }
     if (cleaned.empty()) {
-        cleaned = "Tools3000 Workspace";
+        cleaned = "Qiankun Workspace";
     }
     if (cleaned.size() > 80) {
         cleaned.resize(80);
@@ -2843,7 +2843,7 @@ nlohmann::json WindowKitController::createWorkspaceShortcutJson(
 
     const std::wstring wId = WinUtils::utf8ToWstring(workspaceId);
     const std::wstring wArgs = L"--launch-workspace \"" + wId + L"\"";
-    const std::wstring wDesc = L"Tools3000 Workspace: " + WinUtils::utf8ToWstring(resolvedName);
+    const std::wstring wDesc = L"Qiankun Workspace: " + WinUtils::utf8ToWstring(resolvedName);
 
     pLink->SetPath(exePath.c_str());
     pLink->SetArguments(wArgs.c_str());

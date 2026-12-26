@@ -441,7 +441,7 @@ impl WinPipeBackend {
 
         // SCM 不存在或无权限启动且未运行时，尝试拉起同目录 Tools3000_Service.exe 便携实例
         let service_exe = find_companion_service_exe().ok_or_else(|| {
-            "Tools3000_SearchService is not running and companion Tools3000_Service.exe was not found"
+            "Qiankun search service (Tools3000_SearchService) is not running and companion Tools3000_Service.exe was not found"
                 .to_string()
         })?;
         let exe_dir = service_exe
@@ -619,7 +619,7 @@ impl WinPipeBackend {
                 CloseServiceHandle(svc);
                 CloseServiceHandle(scm);
                 return ScmAttempt::Unavailable(
-                    "Tools3000_SearchService is currently stopping; please retry shortly".to_string(),
+                    "Qiankun search service (Tools3000_SearchService) is currently stopping; please retry shortly".to_string(),
                 );
             }
 
@@ -651,7 +651,7 @@ impl WinPipeBackend {
             CloseServiceHandle(scm);
             if final_state == SERVICE_RUNNING || final_state == SERVICE_START_PENDING {
                 ScmAttempt::Unavailable(
-                    "Tools3000_SearchService is running but named pipe endpoint is unavailable".to_string(),
+                    "Qiankun search service (Tools3000_SearchService) is running but named pipe endpoint is unavailable".to_string(),
                 )
             } else {
                 ScmAttempt::AllowPortableFallback
@@ -740,7 +740,7 @@ impl SearchBackend for WinPipeBackend {
             self.ensure_service_running()?;
         }
         let pipe = self.resolve_active_pipe(150).ok_or_else(|| {
-            "Tools3000_SearchService is not running (DEMAND_START active)".to_string()
+            "Qiankun search service (Tools3000_SearchService) is not running (DEMAND_START active)".to_string()
         })?;
 
         let raw_json = payload.to_json_string();
@@ -786,7 +786,7 @@ mod platform {
         }
 
         fn send_request(&self, _payload: &JsonValue, _auto_start: bool) -> Result<JsonValue, String> {
-            Err("Tools3000 NTFS search service requires Windows".to_string())
+            Err("Qiankun NTFS search service requires Windows".to_string())
         }
     }
 }

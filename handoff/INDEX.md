@@ -1,4 +1,6 @@
-# Tools3000 交接索引
+# Qiankun 交接索引
+
+> **Qiankun 是 Tools3000 的新显示名**（中文语境可用「Qiankun（袖里乾坤）」/「袖里乾坤」作副标题）。内部文件名、兼容路径、配置键、命名管道、互斥体、AUMID、计划任务、插件 DLL 名、CLI 名与仓库名保持不变；见 [32-qiankun-brand.md](32-qiankun-brand.md)。
 
 写于 2026-12-21 21:40（UTC+8），2026-12-23 更新到 PR #65 与 GPUI v2 生产部署之后。下一任先读本文件，再按任务打开对应分册。旧的单文件 `HANDOFF.md` 只保留入口，内容以本套文档为准。
 
@@ -53,6 +55,7 @@
 | [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md) | PR #59–#65 功能批次、验证、生产部署、回退与未验证项 |
 | [30-gpui-final-acceptance.md](30-gpui-final-acceptance.md) | 2026-12-25 最终门禁：剪贴板/设置 DPI 修复、真实可见走查、125%/150% DPI 实测、生产部署 PID 6824 与回退备份 |
 | [31-gpui-physical-acceptance.md](31-gpui-physical-acceptance.md) | 2026-12-25 物理验收收尾：混合 DPI 双屏实测（PR #77）、真实中文 IME、浅色标题栏、OCR/钉桌面、设置关于页、历史导出/导入、启动器动作与 Everything 路由、生产部署 PID 17288 与部署后冒烟 |
+| [32-qiankun-brand.md](32-qiankun-brand.md) | 2026-12-27 用户可见品牌改名 Qiankun 与文档同步；内部标识/兼容路径不变；升级方向记录（NTFS 索引替代 Everything、全文搜索、预览、任务栏搜索框、双击 Ctrl，未在本分支验证） |
 | [PR_WORKFLOW.md](PR_WORKFLOW.md) | 集成 fork/分支拓扑、API 推送脚本、PR 审查合并流程 |
 | [HANDOFF.md](HANDOFF.md) | 指向本索引的旧入口 |
 

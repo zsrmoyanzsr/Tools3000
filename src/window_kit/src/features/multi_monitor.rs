@@ -298,7 +298,7 @@ impl MultiMonitorManager {
         let title = get_window_title_safe(target);
         let (_, proc_name, exe_path) = get_window_process_info(target);
         let tip = if title.is_empty() {
-            format!("Tools3000 Tray - {proc_name}")
+            format!("Qiankun Tray - {proc_name}")
         } else {
             title
         };

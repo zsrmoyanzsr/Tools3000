@@ -249,7 +249,7 @@ void StudioPreviewWindow::initExportModalDefaults() {
     const std::filesystem::path rawFsPath(tools3000::core::WinUtils::utf8ToWstring(m_rawVideoPath));
     m_exportFileNameStem = rawFsPath.stem().wstring();
     if (m_exportFileNameStem.empty()) {
-        m_exportFileNameStem = L"Tools3000_Studio";
+        m_exportFileNameStem = L"Qiankun_Studio";
     }
     m_initialFileNameStem = m_exportFileNameStem;
     const std::wstring rawParent = rawFsPath.parent_path().wstring();
@@ -334,7 +334,7 @@ void StudioPreviewWindow::ensureNonCollidingExportStem() {
     if (m_userEditedExportStem || m_sessionExportedPathsLower.empty()) {
         return;
     }
-    const std::wstring baseStem = m_initialFileNameStem.empty() ? L"Tools3000_Studio" : m_initialFileNameStem;
+    const std::wstring baseStem = m_initialFileNameStem.empty() ? L"Qiankun_Studio" : m_initialFileNameStem;
     const std::wstring extW = tools3000::core::WinUtils::utf8ToWstring(
         StudioVideoCompositor::extensionForExportFormat(m_exportOpts.format));
     const std::filesystem::path dirPath = m_exportDirectoryWide.empty()
@@ -387,7 +387,7 @@ std::string StudioPreviewWindow::buildFinalExportPathUtf8() const {
         cleanStem.pop_back();
     }
     if (cleanStem.empty()) {
-        cleanStem = L"Tools3000_Studio";
+        cleanStem = L"Qiankun_Studio";
     }
 
     const std::wstring extW = tools3000::core::WinUtils::utf8ToWstring(

@@ -206,8 +206,8 @@ bool SpotlightOverlay::initialize(HINSTANCE hInstance) {
         m_settings.triggerHotkey = cfg.get<std::string>("/spotlight/triggerHotkey", "");
         m_settings.triggerDoubleCtrl = !m_settings.triggerHotkey.empty();
     } else {
-        // 零破坏兼容升级：老用户若此前开启了双击 Ctrl，则自动继承为 Double+Ctrl；此前已关闭则留空
-        m_settings.triggerHotkey = m_settings.triggerDoubleCtrl ? "Double+Ctrl" : "";
+        // 零破坏兼容升级：老用户若此前开启了双击修饰键，则自动继承为 Double+Alt；此前已关闭则留空
+        m_settings.triggerHotkey = m_settings.triggerDoubleCtrl ? "Double+Alt" : "";
     }
     m_settings.triggerShakeMouse = cfg.get<bool>("/spotlight/triggerShakeMouse", false);
     m_settings.autoBypassFullscreen = cfg.get<bool>("/spotlight/autoBypassFullscreen", true);

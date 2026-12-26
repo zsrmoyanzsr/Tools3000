@@ -27,7 +27,7 @@ namespace tools3000::ui {
 struct SpotlightSettings {
     bool enabled = true;
     bool triggerDoubleCtrl = true;
-    std::string triggerHotkey = "Double+Ctrl"; // 统一纳入 HotkeyManager 单一事实源（老用户平滑默认 Double+Ctrl，可自由改键或清空）
+    std::string triggerHotkey = "Double+Alt"; // 统一纳入 HotkeyManager 单一事实源（默认 Double+Alt，避开 Double+Ctrl 呼出搜索，可自由改键或清空）
     bool triggerShakeMouse = false;
     bool autoBypassFullscreen = true;
     std::string spotlightColor = "auto";

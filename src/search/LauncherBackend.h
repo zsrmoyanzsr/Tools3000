@@ -12,6 +12,13 @@
 
 namespace tools3000::search {
 
+struct LauncherSnippet {
+    std::uint32_t lineNumber = 0;
+    std::string lineContent;
+    std::uint32_t matchOffset = 0;
+    std::uint32_t matchLength = 0;
+};
+
 // UI-independent launcher DTO. Native Win32 and a future GPUI bridge can share
 // the same query/activation behavior without importing NativeCommandWindow.
 struct LauncherRow {
@@ -26,6 +33,18 @@ struct LauncherRow {
     std::uint64_t clipId = 0;
     nlohmann::json actionData;
     bool pinned = false;
+
+    // Inline file-search fields. Empty/zero defaults keep app/bookmark rows
+    // backward compatible while every file row carries the full DTO.
+    std::uint64_t size = 0;
+    std::int64_t modifiedUnixMs = 0;
+    bool isDirectory = false;
+    std::string extension;
+    std::string kind;
+    bool contentMatch = false;
+    std::vector<LauncherSnippet> snippets;
+    bool hasPreview = false;
+    std::string source;
 };
 
 struct LauncherDiskQuery {
@@ -64,7 +83,14 @@ public:
     // limit == 0 returns every row produced by the existing indexes. A nonzero
     // limit is one shared total budget across all sources. The Win32 caller uses
     // 0 and keeps its eight-row visible window/scroll offset in the UI layer.
-    LauncherQueryResult query(std::string_view query, std::string_view category = {}, std::size_t limit = 0);
+    //
+    // inlineFileResults is used by the GPUI host: file queries (category=file or
+    // explicit file:/folder:/content:/drive-path/regex: syntax) no longer emit an
+    // Everything placeholder row because file rows are served inline by
+    // launcher.searchFiles from the NTFS index service. The legacy Win32 caller
+    // keeps the default (false) Everything routing.
+    LauncherQueryResult query(std::string_view query, std::string_view category = {},
+                              std::size_t limit = 0, bool inlineFileResults = false);
 
     LauncherActivationResult activate(std::string_view rowId);
     LauncherActivationResult activate(const LauncherRow& row);

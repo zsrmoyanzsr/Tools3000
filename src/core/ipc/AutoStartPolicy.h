@@ -216,7 +216,7 @@ inline bool registerTaskCOM(const std::wstring& exePath) {
         if (SUCCEEDED(pTask->get_RegistrationInfo(&pRegInfo)) && pRegInfo) {
             try {
                 pRegInfo->put_Author(_bstr_t(currentUser.c_str()));
-                pRegInfo->put_Description(_bstr_t(L"Tools3000 桌面效率工具开机自启动任务"));
+                pRegInfo->put_Description(_bstr_t(L"Qiankun 桌面效率工具开机自启动任务"));
             } catch (const _com_error&) {}
             pRegInfo->Release();
         }

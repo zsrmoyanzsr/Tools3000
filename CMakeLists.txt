@@ -171,7 +171,7 @@ set(TOOLS3000_CORE_SEARCH_SOURCES
     src/service/PinyinEngine.cpp
 )
 add_library(Tools3000Core SHARED ${CORE_SOURCES} ${TOOLS3000_CORE_SEARCH_SOURCES} "${CMAKE_BINARY_DIR}/generated/Tools3000Version.cpp")
-tools3000_add_version_resource(Tools3000Core "Tools3000 Core Runtime" "Tools3000Core.dll" VFT_DLL)
+tools3000_add_version_resource(Tools3000Core "Qiankun Core Runtime" "Tools3000Core.dll" VFT_DLL)
 target_compile_definitions(Tools3000Core PRIVATE TOOLS3000CORE_EXPORTS)
 target_include_directories(Tools3000Core PUBLIC
     ${CMAKE_SOURCE_DIR}/src
@@ -573,7 +573,7 @@ set(GESTURE_OTHER_SOURCES
     src/gesture/PluginEntry.cpp
 )
 add_library(Plugin_Gesture SHARED ${GESTURE_OTHER_SOURCES} $<TARGET_OBJECTS:gesture_objects>)
-tools3000_add_version_resource(Plugin_Gesture "Tools3000 Gesture Plugin" "Plugin_Gesture.dll" VFT_DLL)
+tools3000_add_version_resource(Plugin_Gesture "Qiankun Gesture Plugin" "Plugin_Gesture.dll" VFT_DLL)
 tools3000_add_plugin_manifest(Plugin_Gesture NO_INSTALL)
 target_compile_definitions(Plugin_Gesture PRIVATE PLUGIN_EXPORTS)
 target_include_directories(Plugin_Gesture PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -607,7 +607,7 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/ScreenCapture.cpp
 )
 add_library(Plugin_Capture SHARED ${CAPTURE_OTHER_SOURCES} $<TARGET_OBJECTS:capture_objects> $<TARGET_OBJECTS:ocr_objects>)
-tools3000_add_version_resource(Plugin_Capture "Tools3000 Capture Plugin" "Plugin_Capture.dll" VFT_DLL)
+tools3000_add_version_resource(Plugin_Capture "Qiankun Capture Plugin" "Plugin_Capture.dll" VFT_DLL)
 tools3000_add_plugin_manifest(Plugin_Capture)
 target_compile_definitions(Plugin_Capture PRIVATE PLUGIN_EXPORTS)
 target_include_directories(Plugin_Capture PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -657,7 +657,7 @@ set_target_properties(Plugin_Capture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAK
 
 # ── 3.5. Plugin_Keycast (动态库) ────────────────────────────────────────────────
 add_library(Plugin_Keycast SHARED src/keycast/PluginEntry.cpp $<TARGET_OBJECTS:keycast_objects>)
-tools3000_add_version_resource(Plugin_Keycast "Tools3000 Keycast Plugin" "Plugin_Keycast.dll" VFT_DLL)
+tools3000_add_version_resource(Plugin_Keycast "Qiankun Keycast Plugin" "Plugin_Keycast.dll" VFT_DLL)
 tools3000_add_plugin_manifest(Plugin_Keycast NO_INSTALL)
 target_compile_definitions(Plugin_Keycast PRIVATE PLUGIN_EXPORTS)
 target_include_directories(Plugin_Keycast PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -673,7 +673,7 @@ set(SEARCH_PLUGIN_OTHER_SOURCES
     src/service/PinyinEngine.cpp
 )
 add_library(Plugin_Search SHARED ${SEARCH_PLUGIN_OTHER_SOURCES} $<TARGET_OBJECTS:search_objects>)
-tools3000_add_version_resource(Plugin_Search "Tools3000 Search Plugin" "Plugin_Search.dll" VFT_DLL)
+tools3000_add_version_resource(Plugin_Search "Qiankun Search Plugin" "Plugin_Search.dll" VFT_DLL)
 tools3000_add_plugin_manifest(Plugin_Search)
 target_compile_definitions(Plugin_Search PRIVATE PLUGIN_EXPORTS)
 target_include_directories(Plugin_Search PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -687,7 +687,7 @@ set(DIALOG_OTHER_SOURCES
     src/dialog/PluginEntry.cpp
 )
 add_library(Plugin_DialogEnhancer SHARED ${DIALOG_OTHER_SOURCES} $<TARGET_OBJECTS:dialog_objects>)
-tools3000_add_version_resource(Plugin_DialogEnhancer "Tools3000 Dialog Enhancer Plugin" "Plugin_DialogEnhancer.dll" VFT_DLL)
+tools3000_add_version_resource(Plugin_DialogEnhancer "Qiankun Dialog Enhancer Plugin" "Plugin_DialogEnhancer.dll" VFT_DLL)
 tools3000_add_plugin_manifest(Plugin_DialogEnhancer)
 target_compile_definitions(Plugin_DialogEnhancer PRIVATE PLUGIN_EXPORTS)
 target_include_directories(Plugin_DialogEnhancer PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -715,7 +715,7 @@ set(HOST_OTHER_SOURCES
 add_executable(Tools3000 WIN32 ${HOST_OTHER_SOURCES} $<TARGET_OBJECTS:ui_objects> $<TARGET_OBJECTS:search_objects>)
 add_dependencies(Tools3000 tools3000_clipboard_rs_target tools3000_kbd_remap_rs_target)
 set_target_properties(Tools3000 PROPERTIES OUTPUT_NAME "Tools3000")
-tools3000_add_version_resource(Tools3000 "Tools3000 Desktop Productivity Toolkit" "Tools3000.exe" VFT_APP)
+tools3000_add_version_resource(Tools3000 "Qiankun Desktop Search & Productivity Toolkit" "Tools3000.exe" VFT_APP)
 target_include_directories(Tools3000 PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(Tools3000 PRIVATE "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}" Tools3000Core
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version bcrypt propsys ${TOOLS3000_RUST_STD_WIN_LIBS}
@@ -763,7 +763,7 @@ add_custom_command(TARGET Tools3000 POST_BUILD
 add_executable(Tools3000_Service src/service/main.cpp $<TARGET_OBJECTS:service_objects>)
 add_dependencies(Tools3000_Service tools3000_content_rs_target)
 set_target_properties(Tools3000_Service PROPERTIES OUTPUT_NAME "Tools3000_Service")
-tools3000_add_version_resource(Tools3000_Service "Tools3000 File Index Service" "Tools3000_Service.exe" VFT_APP)
+tools3000_add_version_resource(Tools3000_Service "Qiankun File Index Service" "Tools3000_Service.exe" VFT_APP)
 target_compile_definitions(Tools3000_Service PRIVATE UNICODE _UNICODE)
 target_link_libraries(Tools3000_Service PRIVATE "${RUST_CONTENT_LIB}" spdlog::spdlog fmt::fmt nlohmann_json::nlohmann_json ZLIB::ZLIB advapi32 user32 shell32 ole32 wtsapi32 dbghelp ${TOOLS3000_RUST_STD_WIN_LIBS})
 

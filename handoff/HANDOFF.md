@@ -1,4 +1,6 @@
-# Tools3000 交接入口
+# Qiankun 交接入口
+
+> **Qiankun 是 Tools3000 的新显示名**；内部文件名与兼容路径（`Tools3000.exe`、`%LOCALAPPDATA%\Tools3000` 等）保持不变，详见 [32-qiankun-brand.md](32-qiankun-brand.md)。
 
 旧的单文件交接已经过时。完整、按主题拆开的交接文档在本目录。
 

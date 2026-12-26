@@ -126,7 +126,7 @@ fn show(bridge: &Bridge, cx: &mut AsyncApp, page: Option<SettingsPage>, reload: 
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("Tools3000 设置".into()),
+                title: Some("Qiankun 设置".into()),
                 ..Default::default()
             }),
             kind: WindowKind::Normal,

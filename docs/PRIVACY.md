@@ -2,13 +2,15 @@
 
 **Effective Date:** December 1, 2026
 
-**Tools3000** is an open-source, local-first Windows productivity suite licensed under GPL-3.0. We follow a **radical transparency** standard: every local storage path and every outbound network request is documented verbatim below — and can also be inspected live inside **`Settings -> System -> General -> Privacy & Data Transparency`** — so you can verify our behavior with Wireshark, Fiddler, or directly from source code.
+**Qiankun** is an open-source, local-first Windows productivity suite licensed under GPL-3.0. We follow a **radical transparency** standard: every local storage path and every outbound network request is documented verbatim below — and can also be inspected live inside **`Settings -> System -> General -> Privacy & Data Transparency`** — so you can verify our behavior with Wireshark, Fiddler, or directly from source code.
+
+> **Name & Compatibility** — **Qiankun（袖里乾坤）** is the new display name of **Tools3000**. Internal file names, compatibility paths (`%LOCALAPPDATA%\Tools3000`), user agent, database file names and the repository name stay unchanged.
 
 ---
 
 ## 1. Zero Personal Data, Zero Device Identifiers, Zero Behavioral Tracking
 
-- Tools3000 collects **zero personal data (Zero-PII), zero device IDs/UUIDs, zero hardware serials/fingerprints, zero IP logs, zero cookies, zero crash dumps, and zero behavioral/clickstream telemetry**.
+- Qiankun collects **zero personal data (Zero-PII), zero device IDs/UUIDs, zero hardware serials/fingerprints, zero IP logs, zero cookies, zero crash dumps, and zero behavioral/clickstream telemetry**.
 - **6 strict lines we never cross**:
   1. **No Device Identifiers**: Never generates or sends UUIDs, MAC addresses, volume serials, SIDs, or machine hashes.
   2. **No IP Storage or Access Logs**: The open-source edge gateway never reads or stores `CF-Connecting-IP` / `X-Forwarded-For` and disables Worker observability logging.
@@ -24,7 +26,7 @@
 
 To prevent anonymous GitHub API rate limiting (`403` at 60 requests/hour on shared/NAT networks), automatic update checks query our open-source Cloudflare Worker cache gateway ([`infra/update-worker/`](../infra/update-worker/)) by default, falling back to official GitHub Releases if unreachable.
 
-To help the maintainer understand real active users, SSD vs. HDD storage prevalence (for NTFS indexing scheduling), multi-monitor/HiDPI adoption, and which built-in modules are actually kept enabled — **without ever creating a cross-dimensional device fingerprint** — Tools3000 uses **three physically decoupled, low-entropy GET slots** governed by a single opt-out switch (`/general/anonymousUpdatePing`, enabled by default). You can inspect the exact verbatim URLs for your machine at any time in **`Settings -> System -> General -> Inspect exact outgoing requests this month`**.
+To help the maintainer understand real active users, SSD vs. HDD storage prevalence (for NTFS indexing scheduling), multi-monitor/HiDPI adoption, and which built-in modules are actually kept enabled — **without ever creating a cross-dimensional device fingerprint** — Qiankun uses **three physically decoupled, low-entropy GET slots** governed by a single opt-out switch (`/general/anonymousUpdatePing`, enabled by default). You can inspect the exact verbatim URLs for your machine at any time in **`Settings -> System -> General -> Inspect exact outgoing requests this month`**.
 
 ### Slot 1: Update Check & Version Count (`GET /v1/latest`)
 
@@ -40,7 +42,7 @@ GET https://api.tools3000.org/v1/latest?v=1.6.14&a=x64&o=w11&l=en&p=setup&d=0&w=
 
 | Parameter | Meaning | Strict Allowlist |
 | :--- | :--- | :--- |
-| `v` | Installed Tools3000 version | SemVer (`X.Y.Z`) |
+| `v` | Installed Qiankun version | SemVer (`X.Y.Z`) |
 | `a` | CPU architecture | `x64`, `arm64` |
 | `o` | Coarse Windows major family | `w10`..`w29` (Windows 10/11 and future releases), `ws` (Windows Server) |
 | `l` | UI display language code | `zh`, `zh-tw`, `en`, `ja`, `ko`, `ru`, `pt-br`, `es` |
@@ -63,7 +65,7 @@ GET https://api.tools3000.org/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1
 | `m` | Connected monitor count tier | `1`, `2`, `3p` (3 or more) |
 | `dpi` | Maximum display DPI scale tier | `100`, `125_150`, `175p` |
 | `ram` | Total physical RAM coarse tier | `le8` (<=8 GB), `16`, `32`, `gt32` (>32 GB) |
-| `th` | Tools3000 appearance theme preference | `light`, `dark`, `system` |
+| `th` | Qiankun appearance theme preference | `light`, `dark`, `system` |
 | `adm` | Whether the process is running elevated | `0`, `1` |
 
 ### Slot 3: Monthly Steady-State Built-in Modules & Engine Tiers (`GET /v1/mod`, once per UTC month after 72h)
@@ -94,7 +96,7 @@ GET https://api.tools3000.org/v1/mod?f=wm_qs,wm_sz&ocr=winml_gpu&idx=500k_2m&c=2
   ```http
   GET https://api.tools3000.org/v1/latest
   ```
-- **100% Zero Outbound Traffic**: Turn off automatic update checks in **`Settings -> System -> General`**, and Tools3000 makes **zero background network connections** unless you explicitly invoke an online feature below.
+- **100% Zero Outbound Traffic**: Turn off automatic update checks in **`Settings -> System -> General`**, and Qiankun makes **zero background network connections** unless you explicitly invoke an online feature below.
 - **Download Integrity Guard**: Even when update metadata comes from the cache gateway, the client strictly rejects any installer/portable download URL that does not begin with `https://github.com/yuan278501381/Tools3000/releases/download/`.
 
 ---
@@ -112,7 +114,7 @@ Clipboard capture automatically excludes known password managers (such as KeePas
 
 ## 4. Other Optional Network Features (Explicit User Action Only)
 
-Outside of the configurable update check above, Tools3000 initiates outbound network connections **only** when explicitly triggered or configured by you:
+Outside of the configurable update check above, Qiankun initiates outbound network connections **only** when explicitly triggered or configured by you:
 
 1. **On-Demand Open AI Models (Offline After Download)**: Downloads open-source ONNX models only when you explicitly click Download in Settings — `PP-OCRv6` / `PP-OCRv4` OCR language packs from ModelScope (`modelscope.cn` / `modelscope.ai`, mirrored from `RapidAI/RapidOCR`) and the optional `MI-GAN 512` inpainting model (`migan_pipeline_v2.onnx`) from Hugging Face (`huggingface.co` / `hf-mirror.com`). Once downloaded, all OCR and inpainting inference runs 100% offline.
 2. **Screenshot & Selection Translation (Explicit User Action Only)**: Sends only the currently selected/recognized text snippet to the translation endpoint you explicitly invoke or configure. Optional built-in public endpoints include **Bilibili Index-Translate** (`index-translate.bilibili.com`), **Microsoft Bing Translator**, and **Google Translate** web endpoints (no official affiliation or endorsement is implied), alongside user-configured **DeepL**, **OpenAI-compatible** APIs, or local **Ollama** (`127.0.0.1`) for 100% air-gapped offline translation.

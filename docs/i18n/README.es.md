@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+<img src="../images/brand-mark-squircle-512.png" alt="Qiankun" width="96" height="96" />
 
-# Tools3000
+# Qiankun
+
+**Qiankun（袖里乾坤）** — el nuevo nombre visible de Tools3000
 
 **Suite de productividad nativa todo-en-uno y ultraligera para Windows**
 
@@ -15,20 +17,24 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#descarga-e-instalación)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](../../LICENSE)
 
-**[Sitio Web Oficial](https://tools3000.org/)** · **[Comparativa y Benchmarks](https://tools3000.org/compare.html?lang=en)** · **[Descargar última versión](#descarga-e-instalación)** · [Vista general](#vista-general) · [Demostraciones](#demostraciones) · [Seguridad y verificación](#verificación-de-seguridad-y-confianza) · [Por qué lo creé](#por-qué-creé-tools3000) · [Qué reemplaza](#qué-reemplaza-tools3000) · [Contribuir](#comentarios-y-cocreación) · [Guía para desarrolladores](../DEVELOPER.md)
+**[Sitio Web Oficial](https://tools3000.org/)** · **[Comparativa y Benchmarks](https://tools3000.org/compare.html?lang=en)** · **[Descargar última versión](#descarga-e-instalación)** · [Vista general](#vista-general) · [Demostraciones](#demostraciones) · [Seguridad y verificación](#verificación-de-seguridad-y-confianza) · [Por qué lo creé](#por-qué-creé-qiankun) · [Qué reemplaza](#qué-reemplaza-qiankun) · [Contribuir](#comentarios-y-cocreación) · [Guía para desarrolladores](../DEVELOPER.md)
 
 </div>
 
 <br />
 
-Tools3000 integra en una sola aplicación nativa para Windows las herramientas esenciales de uso diario: **búsqueda instantánea de archivos, apps, comandos del sistema y marcadores con iconos reales de cada sitio (con Live Watch, 3 modos de RAM y CLI / MCP), búsqueda de contenido en documentos, portapapeles que sobrevive a reinicios, búsqueda inline en diálogos Abrir/Guardar, desbloqueo de archivos ocupados, captura con desplazamiento, anotación precisa de capturas, fijación en pantalla con grupos de pines, OCR sin conexión en 8 idiomas y traducción limpia in situ, grabación de pantalla con Estudio de zoom automático (MP4, GIF para mensajería y WebP animado), gestos globales de ratón y visor ligero Picasa en Rust**. Funciona localmente en lo esencial, sin rastreo personal ni anuncios, admite rutas y nombres de usuario con tildes, ñ u otros alfabetos, consume apenas una docena de MB de RAM en reposo (con modo reposo de 0 MB para el servicio de búsqueda) y funciona tanto en PCs personales (`x64` y `ARM64`) como en entornos Windows Server multiusuario.
+Qiankun integra en una sola aplicación nativa para Windows las herramientas esenciales de uso diario: **búsqueda instantánea de archivos, apps, comandos del sistema y marcadores con iconos reales de cada sitio (con Live Watch, 3 modos de RAM y CLI / MCP), búsqueda de contenido en documentos, portapapeles que sobrevive a reinicios, búsqueda inline en diálogos Abrir/Guardar, desbloqueo de archivos ocupados, captura con desplazamiento, anotación precisa de capturas, fijación en pantalla con grupos de pines, OCR sin conexión en 8 idiomas y traducción limpia in situ, grabación de pantalla con Estudio de zoom automático (MP4, GIF para mensajería y WebP animado), gestos globales de ratón y visor ligero Picasa en Rust**. Funciona localmente en lo esencial, sin rastreo personal ni anuncios, admite rutas y nombres de usuario con tildes, ñ u otros alfabetos, consume apenas una docena de MB de RAM en reposo (con modo reposo de 0 MB para el servicio de búsqueda) y funciona tanto en PCs personales (`x64` y `ARM64`) como en entornos Windows Server multiusuario.
+
+> **Nombre y compatibilidad** — **Qiankun（袖里乾坤）** es el nuevo nombre visible de **Tools3000**. Los identificadores internos y las rutas de compatibilidad no cambian: `Tools3000.exe`, `Tools3000Core.dll`, `Tools3000_Service.exe`, `%LOCALAPPDATA%\Tools3000`, claves de configuración, tuberías con nombre, mutex, AUMID, tarea programada, nombres de DLL de plugins, nombres de CLI y nombre del repositorio.
+>
+> **Dirección de mejora** — índice NTFS integrado que sustituye a Everything, búsqueda de texto completo, vista previa, cuadro de búsqueda en la barra de tareas y doble pulsación de `Ctrl`. Son las direcciones planificadas del ciclo Qiankun; este README no afirma resultados verificados.
 
 ---
 
 ## Vista general
 
 <p align="center">
-  <img src="../images/es-ES/feature_bento_overview.png" alt="Resumen de las 15 Herramientas Principales de Tools3000" width="100%" />
+  <img src="../images/es-ES/feature_bento_overview.png" alt="Resumen de las 15 Herramientas Principales de Qiankun" width="100%" />
 </p>
 
 ---
@@ -38,10 +44,10 @@ Tools3000 integra en una sola aplicación nativa para Windows las herramientas e
 1 micronúcleo nativo en C++20 + Rust frente a 8 utilidades independientes — **40 pruebas aisladas en hardware real con Windows 11** y **3,08 millones de archivos NTFS** (divulgación transparente de Private WS, Private Commit y VRAM):
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
+  <img src="../images/compare/memory-showdown-en.svg" alt="Qiankun vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
 </p>
 
-> **Explorar de forma interactiva**: Abre la **[Comparativa de 11 herramientas y calculadora de RAM (tools3000.org/compare.html)](https://tools3000.org/compare.html?lang=en)**, consulta los **[picos de carga real y la tabla de sustitución](#qué-reemplaza-tools3000)** o lee el **[informe completo de 40 pruebas](../BENCHMARK_AND_COMPARISON.md)**.
+> **Explorar de forma interactiva**: Abre la **[Comparativa de 11 herramientas y calculadora de RAM (tools3000.org/compare.html)](https://tools3000.org/compare.html?lang=en)**, consulta los **[picos de carga real y la tabla de sustitución](#qué-reemplaza-qiankun)** o lee el **[informe completo de 40 pruebas](../BENCHMARK_AND_COMPARISON.md)**.
 
 ---
 
@@ -144,7 +150,7 @@ Tools3000 integra en una sola aplicación nativa para Windows las herramientas e
 | **Expansor de Texto** | Escribe atajos cortos (`;date`, `;now`, `;sig`) en cualquier app de Windows para expandir frases y 15 macros dinámicos (`{{date+Nd}}`, `{{weekday}}`, `{{uuid}}`, `{{timestamp}}`, `{{user}}`, portapapeles y `{{cursor}}`) con vista previa en vivo, conservación opcional del delimitador, pausa automática en gestores de contraseñas y cero ganchos/RAM al desactivar. |
 | **Gestor de Ventanas (Opcional · Apagado por Defecto)** | Motor independiente Rust + Slint Fluent (sin WebView2 ni GPU VRAM; 0 procesos y 0 RAM desactivado): **SnapZones** en doble capa con lienzo magnético 1:1, captura de **Espacios de Trabajo** con borde rojo de 4px + acceso directo `.lnk`, **Alt+Tab Fluent** redimensionable (`1–9` y búsqueda) + **`Alt+``** por app y bordes de foco sin retardo. |
 | **CapsLayer (Opcional · Apagado por Defecto)** | Convierte `CapsLock` en una capa ergonómica de flechas (`I/J/K/L`), edición y atajos con perfiles automáticos por aplicación; desactivado por defecto con 0 hooks. |
-| **Asistente de Diálogos** | Añade automáticamente una barra de acceso rápido con búsqueda inline de carpetas estilo Listary en los cuadros Abrir / Guardar Como / Elegir Carpeta de Windows y en los propios diálogos de Tools3000, protegiendo siempre el nombre escrito al guardar. |
+| **Asistente de Diálogos** | Añade automáticamente una barra de acceso rápido con búsqueda inline de carpetas estilo Listary en los cuadros Abrir / Guardar Como / Elegir Carpeta de Windows y en los propios diálogos de Qiankun, protegiendo siempre el nombre escrito al guardar. |
 | **Desbloqueo de Archivos** | Cuando un archivo no te deja borrarlo, descubre qué programa lo bloquea y libéralo con seguridad: desde el menú contextual del Explorador (opcionalmente solo con `Shift + Clic Derecho`), en resultados de búsqueda o desde la página dedicada en Configuración. Consume 0 MB inactivo, no altera el sistema y limpia el menú automáticamente al desactivarlo. |
 | **Captura con Desplazamiento** | Une automáticamente páginas web largas, chats y documentos con vista previa lateral en tiempo real, recorte superior/inferior no destructivo y anotación directa sobre la imagen larga. |
 | **Anotación Precisa** | `F1` se ajusta automáticamente a ventanas y controles de interfaz; incluye selector de color por píxel, lupa óptica discontinua, 6 tipos de flecha, numeración autoajustable, mosaico, marcos, acciones independientes de copiar/guardar al finalizar y `Shift + F1` / `R` para regiones fijadas y recientes. |
@@ -153,7 +159,7 @@ Tools3000 integra en una sola aplicación nativa para Windows las herramientas e
 | **Grabación de pantalla y Estudio** | Graba la pantalla con superposición de teclas y clics y pasa al instante al Estudio: zoom automático inteligente en clics, fondos seleccionados, edición por forma de onda y exportación a **MP4**, **GIF compacto para Discord / Slack / Telegram** y **WebP animado**. |
 | **Gestos Globales de Ratón** | Mantén el botón derecho y desliza para cambiar pestañas, retroceder o cerrar ventanas; cancelar al pausar activo por defecto, cambio inteligente a ventanas ya abiertas (incluso distintos perfiles de Chrome), disparo inmediato, volumen/brillo en bordes, easter egg de 8s, pausa en juegos y scripts Lua. |
 | **Presentación, Escritorio Remoto y Comentarios** | Visualización limpia de teclas y foco con doble toque en `Ctrl`; paso directo de atajos en mstsc, RustDesk, ToDesk y AnyDesk con liberación de teclas bloqueadas; botón **Comentarios** en la esquina inferior izquierda con ocultación automática local de usuario, IP, correo y tokens antes de exportar diagnósticos. |
-| **Visor de Fotos Picasa (Rust · Opcional)** | Visor ligero estilo Picasa recreado en Rust + Direct2D (**solo visor, no la suite completa de Google Picasa**). **Ejecutable único de menos de 2 MB y cero dependencias externas: funciona con Tools3000 o completamente independiente en cualquier PC con Windows.** Desmarcado por defecto en el instalador; al activarlo asocia automáticamente los 41 formatos compatibles (con iconos Polaroid y panel nativo Direct2D en modo claro/oscuro). Además del zoom amortiguado en el cursor, tira de miniaturas y presentación con fundido cruzado, **añade funciones que el original nunca tuvo**: nitidez 4K High-DPI (100%–250%+), VSync 60–240 Hz, WebP / AVIF / HEIC / SVG / QOI / DDS / RAW de cámara, control de animaciones, volteo sin pérdidas e interfaz en 8 idiomas. |
+| **Visor de Fotos Picasa (Rust · Opcional)** | Visor ligero estilo Picasa recreado en Rust + Direct2D (**solo visor, no la suite completa de Google Picasa**). **Ejecutable único de menos de 2 MB y cero dependencias externas: funciona con Qiankun o completamente independiente en cualquier PC con Windows.** Desmarcado por defecto en el instalador; al activarlo asocia automáticamente los 41 formatos compatibles (con iconos Polaroid y panel nativo Direct2D en modo claro/oscuro). Además del zoom amortiguado en el cursor, tira de miniaturas y presentación con fundido cruzado, **añade funciones que el original nunca tuvo**: nitidez 4K High-DPI (100%–250%+), VSync 60–240 Hz, WebP / AVIF / HEIC / SVG / QOI / DDS / RAW de cámara, control de animaciones, volteo sin pérdidas e interfaz en 8 idiomas. |
 
 ---
 
@@ -197,26 +203,26 @@ Transparencia total sin cajas negras (detalles completos en **[SECURITY.md](../.
 
 ---
 
-## Por qué creé Tools3000
+## Por qué creé Qiankun
 
 Llevo más de diez años usando **Everything** a diario. En capturas de pantalla empecé con las **Lightshot** y **Greenshot**, pasé a **FastStone Capture** por lo cómodas que eran sus anotaciones, luego cambié a **Snipaste** para poder fijar capturas en pantalla, y más tarde migré a **PixPin** por la captura con desplazamiento, el efecto lupa y el OCR; en gestos de ratón utilicé **WGestures** y **WGestures 2**, además de probar muchos grabadores de pantalla — a mitad de camino incluso probé Microsoft **PowerToys**, pero seguían faltando varias piezas clave de mi día a día y acabé de nuevo con varias utilidades residentes.
 
 Con los visores de imágenes me ocurrió lo mismo: las alternativas gratuitas más extendidas estaban llenas de anuncios y software añadido, y desde que Google dejó de actualizar **Picasa** probé varias opciones — como **FastStone Image Viewer** e incluso el visor oficial del autor de Everything (**Void Image Viewer**) — pero ninguno se sentía tan fluido y natural como Picasa. Al final me rendí y me conformé con la app Fotos integrada de Windows. Así que aproveché para recrear con Rust + Direct2D el clásico visor ligero de Picasa (menos de 2 MB, cero dependencias y totalmente independiente), completando además lo que faltaba en el original: nitidez High-DPI y formatos modernos como WebP/AVIF/HEIC/SVG/RAW.
 
-Un día, mirando la fila de iconos acumulados en la bandeja del sistema de Windows, pensé: **qué bien sería unir todo esto en una sola aplicación.** A eso se sumaban dos molestias cotidianas — el OCR integrado de Windows se quedaba corto en precisión y velocidad, y WGestures empezó a dejar un pequeño cuadro de texto atascado en pantalla que solo desaparecía al reiniciar el programa. Aprovechando la llegada de la IA, decidí crear esta suite todo-en-uno por mi cuenta: **Tools3000**.
+Un día, mirando la fila de iconos acumulados en la bandeja del sistema de Windows, pensé: **qué bien sería unir todo esto en una sola aplicación.** A eso se sumaban dos molestias cotidianas — el OCR integrado de Windows se quedaba corto en precisión y velocidad, y WGestures empezó a dejar un pequeño cuadro de texto atascado en pantalla que solo desaparecía al reiniciar el programa. Aprovechando la llegada de la IA, decidí crear esta suite todo-en-uno por mi cuenta: **Qiankun**.
 
-Para ser totalmente sincero con quienes lo prueben: llevo **4 meses usándolo a diario**, añadiendo funciones de forma gradual y corrigiendo fallos sobre la marcha. Al principio mantenía las apps anteriores abiertas por si algo fallaba y volvía a ellas mientras lo arreglaba; **hoy mi bandeja del sistema por fin está limpia, con Tools3000 como única herramienta residente.**
+Para ser totalmente sincero con quienes lo prueben: llevo **4 meses usándolo a diario**, añadiendo funciones de forma gradual y corrigiendo fallos sobre la marcha. Al principio mantenía las apps anteriores abiertas por si algo fallaba y volvía a ellas mientras lo arreglaba; **hoy mi bandeja del sistema por fin está limpia, con Qiankun como única herramienta residente.**
 
 Por supuesto, los entornos reales de Windows son muy complejos y seguro aparecerán nuevos casos límite. En la era de la IA podemos mejorar el proyecto juntos con mucha más agilidad — tanto si quieres **[reportar un problema en GitHub Issues](https://github.com/yuan278501381/Tools3000/issues)** como **cocrear mediante Pull Requests**, toda ayuda es bienvenida.
 
 ---
 
-## Qué reemplaza Tools3000
+## Qué reemplaza Qiankun
 
-Cada utilidad especializada destaca en flujos muy concretos. Tools3000 cubre más del 90% de las tareas diarias en **una sola app nativa, gratuita y GPL-3.0**, reconociendo con honestidad dónde las herramientas dedicadas siguen brillando:
+Cada utilidad especializada destaca en flujos muy concretos. Qiankun cubre más del 90% de las tareas diarias en **una sola app nativa, gratuita y GPL-3.0**, reconociendo con honestidad dónde las herramientas dedicadas siguen brillando:
 
 <p align="center">
-  <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
+  <img src="../images/compare/memory-workload-3state-en.svg" alt="Qiankun vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
 </p>
 
 > **Explorar de forma interactiva**: Abre el **[Calculador interactivo de memoria y matriz de 11 apps](https://tools3000.org/compare.html?lang=en)** (métricas duales Private WS / Commit, duelos 1v1 y filtro de ventajas exclusivas de cada rival) o consulta el **[Informe completo de benchmarks y comparativa](../BENCHMARK_AND_COMPARISON.md)**.
@@ -224,10 +230,10 @@ Cada utilidad especializada destaca en flujos muy concretos. Tools3000 cubre má
 > <details>
 > <summary><b>Ver mapa visual de cobertura en 8 categorías y límites honestos</b></summary>
 > <br />
-> <img src="../images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
+> <img src="../images/compare/feature-landscape-en.svg" alt="Qiankun 8-Category Feature Landscape and Honest Boundaries" width="100%" />
 > </details>
 
-| Utilidad Clásica | Flujos cotidianos cubiertos por Tools3000 | Cuándo conviene mantener la herramienta dedicada |
+| Utilidad Clásica | Flujos cotidianos cubiertos por Qiankun | Cuándo conviene mantener la herramienta dedicada |
 | :--- | :--- | :--- |
 | **Everything** | `Alt + Space` para búsqueda NTFS instantánea por nombre, marcadores `bm:` y `content:` dentro de documentos, más CLI / MCP en Rust (350 KB), arrancando bajo demanda | Si necesitas servidores HTTP/ETP, indexación de propiedades EXIF/multimedia o scripts antiguos ligados a la sintaxis de `es.exe` |
 | **Ditto / Windows `Win + V`** | `Alt + V` historial persistente en Rust (sobrevive reinicios) con pegado combinado `Shift / Ctrl` y borrado en lote, HTML/RTF, grupos, edición directa y `Alt + 1..9` | Si necesitas sincronización en tiempo real por red local entre varios PCs o itinerancia en la nube |
@@ -247,7 +253,7 @@ Cada utilidad especializada destaca en flujos muy concretos. Tools3000 cubre má
 
 > Cada una de las 28 funciones se activa o desactiva de forma independiente (desactivado = 0 procesos, 0 hooks, 0 RAM — ideal para equipos de 8 GB / 16 GB). Explora también el **[Centro Interactivo de 28 Funciones](https://tools3000.org/compare.html?lang=en#atomic)**.
 
-| Área | Función Específica | Herramientas Sueltas Comunes | Implementación en Tools3000 y Veredicto Honesto (Gratis, GPL-3.0) |
+| Área | Función Específica | Herramientas Sueltas Comunes | Implementación en Qiankun y Veredicto Honesto (Gratis, GPL-3.0) |
 | :--- | :--- | :--- | :--- |
 | Búsqueda | **1. Búsqueda Instantánea NTFS** | Everything / Listary | `Alt+Space` 3,08M archivos (190 MB Commit, 0 MB en reposo); usa Everything para HTTP/ETP o discos no-NTFS |
 | Búsqueda | **2. Búsqueda en Contenido de Docs** | Agent Ransack / Everything 1.5 | `content:` escaneo Rust SIMD en PDF/Office/código sin descargar de la nube (Reemplazo Directo) |
@@ -340,7 +346,7 @@ Compatibilidad total con carpetas de instalación y nombres de usuario de Window
  <picture>
    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date&theme=dark" />
    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
-   <img alt="Tools3000 Star History Chart" src="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
+   <img alt="Qiankun Star History Chart" src="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
  </picture>
 </a>
 
@@ -348,7 +354,7 @@ Compatibilidad total con carpetas de instalación y nombres de usuario de Window
 
 ## Agradecimientos (Acknowledgments)
 
-Tools3000 se apoya en excelentes proyectos, comunidades y modelos de código abierto:
+Qiankun se apoya en excelentes proyectos, comunidades y modelos de código abierto:
 
 - **Firma de código**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
 - **Bibliotecas open-source principales**: **[FFmpeg](https://ffmpeg.org/)** (`x264`, `libvpx`, `Opus`, `OpenH264`), **[OpenCV](https://opencv.org/)**, **[Slint](https://slint.dev/)**, **[Lua](https://www.lua.org/)** y **[sol2](https://github.com/ThePhD/sol2)**, **[spdlog](https://github.com/gabime/spdlog)** / **[fmt](https://github.com/fmtlib/fmt)** / **[nlohmann/json](https://github.com/nlohmann/json)**, **[React](https://react.dev/)** y **[Lucide Icons](https://lucide.dev/)**, **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)** (las licencias completas y el SBOM se incluyen en `THIRD_PARTY_NOTICES.txt` y `SBOM.spdx.json`).
@@ -362,4 +368,4 @@ Tools3000 se apoya en excelentes proyectos, comunidades y modelos de código abi
 - **Desarrollo y Seguridad**: instrucciones de compilación en la **[Guía para desarrolladores](../DEVELOPER.md)**, política de seguridad en **[SECURITY.md](../../.github/SECURITY.md)** e historial en **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**.
 - **Uso aceptable**: las funciones de edición de texto y limpieza de imágenes están destinadas únicamente a documentación legítima, traducción y ocultación de privacidad en demostraciones; nunca para falsificar comprobantes, chats, documentos oficiales ni eliminar marcas de agua de terceros (ver **[SECURITY.md](../../.github/SECURITY.md)**).
 - **Licencia**: Publicado bajo la **[GNU GPL v3.0](../../LICENSE)** (con [excepción de enlace Windows / WebView2](../../LICENSE-EXCEPTION.md)).
-- **Derechos de autor**: `Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)
+- **Derechos de autor**: `Copyright (c) 2026 Yy1 (yuan278501381) & Qiankun contributors` · [@yuan278501381](https://github.com/yuan278501381)

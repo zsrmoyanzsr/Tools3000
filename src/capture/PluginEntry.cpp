@@ -113,7 +113,7 @@ CaptureOptions configuredCaptureOptions() {
     options.autoBypassFullscreen = config.get<bool>("/capture/autoBypassFullscreen", true);
     const auto directory = config.get<std::string>(
         "/capture/saveDirectory", config.get<std::string>("/capture/savePath", ""));
-    options.savePath = timestampedPath(directory, "Tools3000_", imageExtension(options.format));
+    options.savePath = timestampedPath(directory, "Qiankun_", imageExtension(options.format));
     CaptureOverlay::instance().setRecordCallback(startRecordingForRegion);
     return options;
 }
@@ -2290,7 +2290,7 @@ public:
                 }
             }
             TranslationBatchRequest req;
-            req.texts = {"Hello, Tools3000!"};
+            req.texts = {"Hello, Qiankun!"};
             req.uiLanguageCode = tools3000::core::UiI18n::getEffectiveLanguageTag();
             req.bypassCache = true;
             const auto res = TranslationService::instance().translateBatchWithSettings(req, candidate);
@@ -2692,7 +2692,7 @@ public:
                 };
             }
 
-            std::wstring defaultFileName = L"Tools3000_Export.png";
+            std::wstring defaultFileName = L"Qiankun_Export.png";
             if (!resolvedPath.empty()) {
                 const std::filesystem::path src(tools3000::core::WinUtils::utf8ToWstring(resolvedPath));
                 if (!src.filename().empty()) {

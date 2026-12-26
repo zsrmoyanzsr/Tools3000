@@ -828,7 +828,7 @@ void QuickTranslatePopupWindow::ensureWindowCreated() {
     HWND hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         kPopupClassName,
-        L"Tools3000 Quick Translate",
+        L"Qiankun Quick Translate",
         WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
         0, 0, 468, 220,
         m_helperOwnerHwnd,

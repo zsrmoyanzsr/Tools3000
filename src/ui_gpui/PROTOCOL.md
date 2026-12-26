@@ -48,6 +48,7 @@ or already-completed id is ignored by the bridge.
 | Request methods | Params |
 | --- | --- |
 | `launcher.query` | `query`, `category`; host returns `LauncherQueryResult` via `HostResponse`. |
+| `launcher.searchFiles` | `query`, `category`, `filters`, `sort`, `sortDir`, `limit`, `offset`; deferred worker query against the built-in NTFS index (`Tools3000_Service`), returns inline file/content rows. See "Inline file search" below. |
 | `launcher.activate` | `rowId`, a complete `LauncherRow` DTO, or `{ "everything": true, "query": "original input" }` for Ctrl+Enter; host returns `LauncherActivationResult` via `HostResponse`. The launcher hides only when `should_hide_after_activation` approves the result. |
 | `clipboard.getSettings` | Empty object; returns the full clipboard settings DTO. |
 | `clipboard.query` | Clipboard list query/filter payload. Image entries may include `imagePath`, an absolute path to an existing PNG inside the host clipboard blob directory. |
@@ -132,6 +133,79 @@ normal ranked results with duplicates removed. With an empty query, pinned rows
 come first with subtitle `已固定`/`Pinned`, followed by the existing recent
 list. `category=file` and `category=bookmark` are unaffected by pins.
 
+For the GPUI host, `launcher.query` serves file queries inline: `category=file`
+or explicit `file:` / `folder:` / `content:` / drive-path / `regex:` syntax no
+longer returns an Everything placeholder row (`routesToEverything:false`, rows
+are empty or local-only). File rows are provided by `launcher.searchFiles`.
+`launcher.activate` with `{ "everything": true, "query": "..." }` (Ctrl+Enter)
+still calls `openEverything` for compatibility, but the main path does not
+depend on Everything.
+
+### Inline file search (`launcher.searchFiles`)
+
+`launcher.searchFiles` is deferred to a worker thread so cold service startup,
+NTFS index queries and content extraction never block the host UI. The worker
+calls the `search.queryFiles` MessageBridge handler (raw service results, no
+local app/bookmark/command fusion) and maps each item to a `LauncherRow`.
+
+Request params:
+
+```json
+{
+  "query": "string",
+  "category": "all|file|content",
+  "filters": {
+    "kind": "all|folder|doc|image|video|audio|archive|code|content",
+    "time": "any|today|7d|30d|year",
+    "size": "any|small|medium|large",
+    "location": "string",
+    "ext": "string"
+  },
+  "sort": "relevance|name|date|size|type",
+  "sortDir": "asc|desc",
+  "limit": 50,
+  "offset": 0
+}
+```
+
+`filters` translation to the service query: `kind` maps to `folder:` or an
+`ext:` list (or `searchMode=content` for `content`); `time` maps to
+`dm:today`/`dm:7d`/`dm:30d`/`dm:year`; `size` maps to `size:<10mb` /
+`size:10mb..100mb` / `size:>100mb`; `location` maps to a drive token (`C:`) or
+`path:"..."`; `ext` maps to `ext:`. User syntax such as `regex:`, `r:`,
+`*.docx`, `ext:py`, `content:` and `c:` is preserved verbatim. Sorting
+(`relevance`, `name`, `date`, `size`, `type` with `asc`/`desc`) and
+`limit`/`offset` pagination happen before the response; `hasMore` is true only
+when another row exists beyond the requested page. `limit` is clamped to
+1..200 (0/default 50), `offset` to 0..10000. The handler also accepts
+`searchMode` (`name|content|both`), `pinyinEnabled`, `matchPath`,
+`caseSensitive`, `contentCustomExts`, `contentDisabledExts`, `drives`,
+`excludes`, `autoStart` for direct callers.
+
+Response:
+
+```json
+{
+  "available": true,
+  "status": "ready|starting|unavailable|busy|timeout|error",
+  "error": "",
+  "elapsedMs": 12,
+  "hasMore": false,
+  "rows": [ /* LauncherRow */ ]
+}
+```
+
+Each file `LauncherRow` keeps the existing fields and adds `size` (uint64),
+`modifiedUnixMs` (int64), `isDirectory` (bool), `extension` (string),
+`kind` (`folder|doc|image|video|audio|archive|code|other`), `contentMatch`
+(bool), `snippets` (`[{lineNumber,lineContent,matchOffset,matchLength}]`),
+`hasPreview` (bool) and `source:"file"`. `title` is the file name, `subtitle`
+the containing directory, `path` the full path, `iconPath` the original file
+path (the host icon cache extracts the real icon), `action` is `open`,
+`resultType` is `file` (`folder` for directories, `content` for content hits)
+and `id` is `file:<path>` (stable and unique). `actionData` carries the
+extended fields.
+
 `launcher.action` runs on a worker thread so it never blocks the host UI:
 
 - `runAsAdmin`: only `.exe`, `.lnk`, `.msi`, `.bat`, `.cmd`; `ShellExecuteExW`
@@ -153,7 +227,8 @@ generation-checked helper. If the runtime stopped/restarted or the host is
 exiting, the stale completion is dropped. Currently deferred: `clipboard.ocr`
 (WinRT `Windows.Media.Ocr` on a background MTA thread), `app.checkUpdate`
 (polls `UpdateChecker` state after `checkAsync(true)` without blocking the UI;
-returns `{success,status,message,version?,url?,error?}`), and `launcher.action`.
+returns `{success,status,message,version?,url?,error?}`), `launcher.action`, and
+`launcher.searchFiles`.
 
 ### Appearance event
 

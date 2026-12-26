@@ -51,6 +51,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -78,9 +79,11 @@
 #include "core/plugin/PluginManager.h"
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/gpui/TaskbarSearchBox.h"
 #ifdef TOOLS3000_ENABLE_GPUI
 #include "core/gpui/GpuiHostAdapter.h"
 #include "core/gpui/GpuiIconCache.h"
+#include "core/utils/QiankunPreview.h"
 #include <unknwn.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -102,6 +105,7 @@
 #include "ui/NativeCommandWindow.h"
 #include "ui/SearchWindow.h"
 #include "search/InstalledAppIndex.h"
+#include "search/LauncherFileSearch.h"
 #include "ui/ClipboardWindow.h"
 #include "ui/FileLocksmithWindow.h"
 #include "ui/QuickLookWindow.h"
@@ -147,6 +151,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings);
 void shutdownSubsystems();
 void showSettingsWindow(std::string_view page = {});
 void preloadSettingsWindow(HINSTANCE hInstance);
+static void toggleLauncherWithFallback();
 #ifdef TOOLS3000_ENABLE_GPUI
 static nlohmann::json handleGpuiHostRequest(
     std::uint64_t requestId, const std::string& method, const nlohmann::json& params);
@@ -734,7 +739,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
         MessageBoxW(
             nullptr,
             sysZh ? L"COM 初始化失败" : L"Failed to initialize COM subsystem.",
-            sysZh ? L"Tools3000 错误" : L"Tools3000 Error",
+            sysZh ? L"Qiankun 错误" : L"Qiankun Error",
             MB_OK | MB_ICONERROR);
         releaseSingleInstanceMutex();
         return 1;
@@ -788,7 +793,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
 
     tools3000::core::TraceId::Scope mainScope;
     LOG_INFO("========================================");
-    LOG_INFO("Tools3000 v{} 启动", tools3000::version::string());
+    LOG_INFO("Qiankun v{} 启动", tools3000::version::string());
     LOG_INFO("Tools3000 process identity: pid={}, sessionId={}, elevated={}",
              GetCurrentProcessId(),
              tools3000::core::SessionIsolation::currentSessionId(),
@@ -1013,6 +1018,29 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
         }
     }
 
+#ifdef TOOLS3000_ENABLE_GPUI
+    // ── 7b. Qiankun 任务栏搜索框 ──────────────────────────────────────────
+    // 仅在主消息窗与 GPUI 宿主就绪后启动；启动失败只记日志，不影响主程序。
+    // 性能基线短命进程不创建任务栏窗口，避免污染冷启动指标。
+    if (!commandLinePathValue(L"--performance-baseline-output=").has_value()) {
+        try {
+            auto& taskbarBox = tools3000::core::gpui::TaskbarSearchBox::instance();
+            const bool taskbarBoxEnabled = tools3000::core::ConfigManager::instance().get<bool>(
+                "/search/taskbarSearchBox", true);
+            taskbarBox.setEnabled(taskbarBoxEnabled);
+            if (!taskbarBox.start(hwndMessage, []() { toggleLauncherWithFallback(); })) {
+                LOG_WARN("任务栏搜索框启动失败，主程序继续运行");
+            } else {
+                LOG_INFO("任务栏搜索框已初始化 (enabled={})", taskbarBoxEnabled);
+            }
+        } catch (const std::exception& e) {
+            LOG_WARN("任务栏搜索框初始化异常: {}", e.what());
+        } catch (...) {
+            LOG_WARN("任务栏搜索框初始化异常");
+        }
+    }
+#endif
+
     // 启动只驻留托盘，不弹设置窗口。设置仍可从托盘菜单打开；
     // 程序已在运行时再次启动，会唤醒已有实例的设置窗口。
     LOG_INFO("程序启动完成，进入消息循环");
@@ -1028,6 +1056,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
 
     // ── 9. 清理与退出 ────────────────────────────────────────────────────
     LOG_INFO("收到退出消息，准备清理");
+    tools3000::core::gpui::TaskbarSearchBox::instance().stop();
 #ifdef TOOLS3000_ENABLE_GPUI
     tools3000::core::gpui::GpuiHostAdapter::instance().stop();
 #endif
@@ -1655,6 +1684,55 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             hkMgr.updateForegroundProcess(tools3000::core::WinUtils::getProcessNameFromWindow(initFg));
         }
     }
+    // 4b. Qiankun 双击 Ctrl 呼出搜索一次性无破坏迁移：
+    // 旧默认 Toggle Search=Alt+Space、Toggle Spotlight=Double+Ctrl；
+    // 仅当两者都仍保持旧默认时才迁移为 Toggle Search=Double+Ctrl、Toggle Spotlight=Double+Alt。
+    // 任一项被用户自定义过则不覆盖，只落盘一次性迁移标记。
+    {
+        auto& cfg = tools3000::core::ConfigManager::instance();
+        if (!cfg.has("/hotkeys/qiankunDoubleCtrlMigration")) {
+            auto sameHotkey = [](const std::string& value, const char* canonical) {
+                const auto parsedValue = tools3000::core::HotkeyDef::fromString(value);
+                const auto parsedCanonical = tools3000::core::HotkeyDef::fromString(canonical);
+                return parsedValue.has_value() && parsedCanonical.has_value() &&
+                       *parsedValue == *parsedCanonical;
+            };
+
+            bool searchIsOldDefault = true;
+            if (cfg.has("/hotkeys/Toggle Search")) {
+                searchIsOldDefault = sameHotkey(
+                    cfg.get<std::string>("/hotkeys/Toggle Search", ""), "Alt+Space");
+            }
+
+            std::string spotlightCurrent;
+            if (cfg.has("/hotkeys/Toggle Spotlight")) {
+                spotlightCurrent = cfg.get<std::string>("/hotkeys/Toggle Spotlight", "");
+            } else if (cfg.has("/spotlight/triggerHotkey")) {
+                spotlightCurrent = cfg.get<std::string>("/spotlight/triggerHotkey", "");
+            } else {
+                spotlightCurrent = cfg.get<bool>("/spotlight/triggerDoubleCtrl", true)
+                    ? "Double+Ctrl" : "";
+            }
+            const bool spotlightIsOldDefault = sameHotkey(spotlightCurrent, "Double+Ctrl");
+
+            if (searchIsOldDefault && spotlightIsOldDefault) {
+                cfg.set("/hotkeys/Toggle Search", "Double+Ctrl");
+                cfg.set("/hotkeys/Toggle Spotlight", "Double+Alt");
+                cfg.set("/spotlight/triggerHotkey", "Double+Alt");
+                cfg.set("/spotlight/triggerDoubleCtrl", true);
+                LOG_INFO("[Hotkey] 已将默认热键迁移为 Toggle Search=Double+Ctrl、Toggle Spotlight=Double+Alt");
+            } else {
+                // 用户自定义过 Spotlight 等热键：不覆盖已存在的自定义绑定；
+                // 若 Toggle Search 尚未显式配置，则落盘新默认值以与运行时 fallback 保持一致。
+                if (!cfg.has("/hotkeys/Toggle Search")) {
+                    cfg.set("/hotkeys/Toggle Search", "Double+Ctrl");
+                }
+                LOG_INFO("[Hotkey] 检测到用户自定义热键，跳过 Qiankun 默认热键迁移 (Toggle Search='{}', Toggle Spotlight='{}')",
+                         cfg.get<std::string>("/hotkeys/Toggle Search", ""), spotlightCurrent);
+            }
+            cfg.set("/hotkeys/qiankunDoubleCtrlMigration", true);
+        }
+    }
     // 搜索主功能开关与全局热键实时联动（SSOT）：
     // 无论启动时搜索是开是关均预先登记 Toggle Search 与宿主 IPC，并严格受 featureEnabled + g_searchFeatureEnabled 控制；
     // 关闭时物理卸键、从快捷键一览表实时隐藏且绝不违反 DEMAND_START 误拉起搜索服务，开启时毫秒恢复原自定义键。
@@ -1664,7 +1742,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search", searchEnabledAtLaunch);
         tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Search In Current Folder", searchEnabledAtLaunch);
 
-        const tools3000::core::HotkeyDef searchFallback{tools3000::core::ModKey::Alt, VK_SPACE};
+        const tools3000::core::HotkeyDef searchFallback =
+            tools3000::core::HotkeyDef::fromString("Double+Ctrl").value_or(
+                tools3000::core::HotkeyDef{tools3000::core::ModKey::Ctrl, 0, true});
         const auto searchText = tools3000::core::ConfigManager::instance().get<std::string>(
             "/hotkeys/Toggle Search", searchFallback.toString());
         const auto searchHotkey = searchText.empty() ? tools3000::core::HotkeyDef{}
@@ -2066,8 +2146,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         cfg.set<bool>("/general/shellMenuShiftOnly", shiftOnly);
         cfg.set<bool>("/plugins/file_locksmith/enabled", enabled);
         const std::wstring verbLabel = tools3000::core::trW(
-            L"使用 Tools3000 查看文件占用/解锁",
-            L"Inspect File Locks with Tools3000");
+            L"使用 Qiankun 查看文件占用/解锁",
+            L"Inspect File Locks with Qiankun");
         const bool ok = tools3000::core::FileLocksmithEngine::syncExplorerContextMenu(
             enabled, shiftOnly, tools3000::core::WinUtils::getExePath().wstring(), verbLabel);
         if (ok) {
@@ -2211,14 +2291,14 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             localtime_s(&tmBuffer, &in_time_t);
             std::wstring verW = tools3000::core::WinUtils::utf8ToWstring(tools3000::version::string());
             wchar_t defaultName[128];
-            swprintf_s(defaultName, L"Tools3000_Logs_v%ls_%04d%02d%02d_%02d%02d%02d.log",
+            swprintf_s(defaultName, L"Qiankun_Logs_v%ls_%04d%02d%02d_%02d%02d%02d.log",
                        verW.c_str(),
                        tmBuffer.tm_year + 1900, tmBuffer.tm_mon + 1, tmBuffer.tm_mday,
                        tmBuffer.tm_hour, tmBuffer.tm_min, tmBuffer.tm_sec);
 
             tools3000::core::FileDialogRequest req;
             req.mode = tools3000::core::FileDialogMode::SaveFile;
-            req.title = tools3000::core::trWCstr(L"导出 Tools3000 诊断日志", L"Export Tools3000 Diagnostic Logs");
+            req.title = tools3000::core::trWCstr(L"导出 Qiankun 诊断日志", L"Export Qiankun Diagnostic Logs");
             req.defaultExtension = L"log";
             req.defaultFileName = defaultName;
             req.filters = {
@@ -2251,7 +2331,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
 
         // 写入环境诊断头
         out << "=======================================================\n";
-        out << " Tools3000 诊断日志导出报告\n";
+        out << " Qiankun 诊断日志导出报告\n";
         out << " 软件版本: " << tools3000::version::string() << "\n";
         out << " 进程 PID: " << GetCurrentProcessId() << "\n";
         out << "=======================================================\n\n";
@@ -2722,7 +2802,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 desiredHotkey.clear();
                 hotkeyChanged = true;
             } else if (desiredHotkey.empty()) {
-                desiredHotkey = "Double+Ctrl";
+                desiredHotkey = "Double+Alt";
                 hotkeyChanged = true;
             }
         }
@@ -2829,7 +2909,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         tools3000::ui::SpotlightOverlay::instance().resetDefaults();
         auto s = tools3000::ui::SpotlightOverlay::instance().getSettings();
         auto& hm = tools3000::core::HotkeyManager::instance();
-        const auto defaultDef = tools3000::core::HotkeyDef::fromString("Double+Ctrl");
+        const auto defaultDef = tools3000::core::HotkeyDef::fromString("Double+Alt");
         bool boundDefault = false;
         if (defaultDef) {
             const auto conflict = hm.checkConflict(*defaultDef, "Toggle Spotlight");
@@ -2838,7 +2918,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             }
         }
         if (boundDefault) {
-            s.triggerHotkey = "Double+Ctrl";
+            s.triggerHotkey = "Double+Alt";
             s.triggerDoubleCtrl = true;
         } else {
             hm.clearHotkey("Toggle Spotlight");
@@ -4326,6 +4406,15 @@ static nlohmann::json gpuiLauncherRowJson(const tools3000::search::LauncherRow& 
     const std::string iconPath = iconPng.empty()
         ? row.iconPath
         : tools3000::core::WinUtils::wstringToUtf8(iconPng);
+    nlohmann::json snippets = nlohmann::json::array();
+    for (const auto& snippet : row.snippets) {
+        snippets.push_back({
+            {"lineNumber", snippet.lineNumber},
+            {"lineContent", snippet.lineContent},
+            {"matchOffset", snippet.matchOffset},
+            {"matchLength", snippet.matchLength},
+        });
+    }
     return {
         {"id", row.id},
         {"title", row.title},
@@ -4338,6 +4427,68 @@ static nlohmann::json gpuiLauncherRowJson(const tools3000::search::LauncherRow& 
         {"clipId", row.clipId},
         {"actionData", row.actionData},
         {"pinned", row.pinned},
+        {"size", row.size},
+        {"modifiedUnixMs", row.modifiedUnixMs},
+        {"isDirectory", row.isDirectory},
+        {"extension", row.extension},
+        {"kind", row.kind},
+        {"contentMatch", row.contentMatch},
+        {"snippets", std::move(snippets)},
+        {"hasPreview", row.hasPreview},
+        {"source", row.source},
+    };
+}
+
+static nlohmann::json gpuiRunLauncherSearchFiles(const nlohmann::json& params) {
+    using namespace tools3000::search::launcher_files;
+    const auto started = std::chrono::steady_clock::now();
+    const auto elapsedMs = [&started]() -> std::uint64_t {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started).count());
+    };
+
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    nlohmann::json response;
+    if (bridge.hasHandler("search.queryFiles")) {
+        response = bridge.invokeHandler("search.queryFiles", params);
+    } else {
+        response = {
+            {"available", false},
+            {"status", "unavailable"},
+            {"error", "search plugin unavailable"},
+            {"elapsedMs", 0},
+            {"hasMore", false},
+            {"results", nlohmann::json::array()},
+        };
+    }
+
+    nlohmann::json rows = nlohmann::json::array();
+    if (response.is_object()) {
+        const auto resultsIt = response.find("results");
+        if (resultsIt != response.end() && resultsIt->is_array()) {
+            std::unordered_set<std::string> seenIds;
+            for (const auto& item : *resultsIt) {
+                if (!item.is_object()) continue;
+                auto row = launcherRowFromFileServiceItem(item);
+                if (row.title.empty() && row.path.empty()) continue;
+                const std::string baseId = row.id;
+                size_t suffix = 0;
+                while (!seenIds.insert(row.id).second) {
+                    ++suffix;
+                    row.id = baseId + "#" + std::to_string(suffix);
+                }
+                rows.push_back(gpuiLauncherRowJson(row));
+            }
+        }
+    }
+
+    return {
+        {"available", jsonBool(response, "available", false)},
+        {"status", jsonString(response, "status", "unavailable")},
+        {"error", jsonString(response, "error")},
+        {"elapsedMs", jsonU64(response, "elapsedMs", elapsedMs())},
+        {"hasMore", jsonBool(response, "hasMore", false)},
+        {"rows", std::move(rows)},
     };
 }
 
@@ -4619,7 +4770,7 @@ static std::string gpuiSpotlightTriggerHotkey() {
     if (config.has("/spotlight/triggerHotkey")) {
         return config.get<std::string>("/spotlight/triggerHotkey", "");
     }
-    return config.get<bool>("/spotlight/triggerDoubleCtrl", true) ? "Double+Ctrl" : "";
+    return config.get<bool>("/spotlight/triggerDoubleCtrl", true) ? "Double+Alt" : "";
 }
 
 static bool gpuiSpotlightEnabled() {
@@ -4641,7 +4792,7 @@ static nlohmann::json gpuiHotkeysSettingsJson() {
     const auto clipboard = tools3000::clipboard::ClipboardManager::instance().getSettings();
     return {
         {"toggleClipboard", clipboard.hotkey},
-        {"toggleSearch", config.get<std::string>("/hotkeys/Toggle Search", "Alt+Space")},
+        {"toggleSearch", config.get<std::string>("/hotkeys/Toggle Search", "Double+Ctrl")},
         {"screenshot", config.get<std::string>("/hotkeys/Screenshot", "Shift+Win+S")},
         {"pasteQueuePaste", clipboard.pasteQueuePasteHotkey},
         {"pasteQueueRecord", clipboard.pasteQueueRecordHotkey},
@@ -4729,6 +4880,29 @@ static bool gpuiParseLauncherRow(const nlohmann::json& value,
     }
     parsed.actionData = value.contains("actionData") ? value["actionData"] : nlohmann::json::object();
     parsed.pinned = jsonBoolOr(value, "pinned", false);
+    {
+        using namespace tools3000::search::launcher_files;
+        parsed.size = jsonU64(value, "size", 0);
+        parsed.modifiedUnixMs = static_cast<std::int64_t>(jsonU64(value, "modifiedUnixMs", 0));
+        parsed.isDirectory = jsonBool(value, "isDirectory", false);
+        parsed.extension = jsonString(value, "extension");
+        parsed.kind = jsonString(value, "kind");
+        parsed.contentMatch = jsonBool(value, "contentMatch", false);
+        parsed.hasPreview = jsonBool(value, "hasPreview", false);
+        parsed.source = jsonString(value, "source");
+        if (const auto snippetsIt = value.find("snippets");
+            snippetsIt != value.end() && snippetsIt->is_array()) {
+            for (const auto& snippetJson : *snippetsIt) {
+                if (!snippetJson.is_object()) continue;
+                tools3000::search::LauncherSnippet snippet;
+                snippet.lineNumber = jsonU32(snippetJson, "lineNumber", 0);
+                snippet.lineContent = jsonString(snippetJson, "lineContent");
+                snippet.matchOffset = jsonU32(snippetJson, "matchOffset", 0);
+                snippet.matchLength = jsonU32(snippetJson, "matchLength", 0);
+                parsed.snippets.push_back(std::move(snippet));
+            }
+        }
+    }
     if (parsed.id.empty() && parsed.title.empty() && parsed.path.empty() && parsed.action.empty()) {
         return false;
     }
@@ -5190,11 +5364,11 @@ static bool gpuiChooseClipboardHistoryFile(bool save, std::filesystem::path& out
     request.mode = save ? tools3000::core::FileDialogMode::SaveFile
                         : tools3000::core::FileDialogMode::OpenFile;
     request.filters = {
-        {L"Tools3000 剪贴板历史 (*.json)", L"*.json"},
+        {L"Qiankun 剪贴板历史 (*.json)", L"*.json"},
         {L"所有文件 (*.*)", L"*.*"},
     };
     request.defaultExtension = L"json";
-    if (save) request.defaultFileName = L"Tools3000-clipboard-history.json";
+    if (save) request.defaultFileName = L"Qiankun-clipboard-history.json";
     request.title = save ? L"导出剪贴板历史" : L"导入剪贴板历史";
     const auto result = tools3000::core::OutOfProcessFileDialog::show(request);
     if (!result.accepted || result.selectedPath.empty()) return false;
@@ -5269,7 +5443,7 @@ static nlohmann::json handleGpuiHostRequest(
     if (method == "launcher.query") {
         const std::string query = jsonStringOr(params, "query");
         const std::string category = jsonStringOr(params, "category");
-        const auto result = g_gpuiLauncher.query(query, category, 0);
+        const auto result = g_gpuiLauncher.query(query, category, 0, /*inlineFileResults=*/true);
         nlohmann::json rows = nlohmann::json::array();
         for (const auto& row : result.rows) rows.push_back(gpuiLauncherRowJson(row));
         return {
@@ -5278,6 +5452,50 @@ static nlohmann::json handleGpuiHostRequest(
             {"everythingAvailable", result.everythingAvailable},
             {"routesToEverything", result.routesToEverything},
         };
+    }
+
+    if (method == "launcher.searchFiles") {
+        // NTFS 索引服务查询可能触发冷启动/磁盘扫描；在独立 worker 线程完成，
+        // 避免阻塞宿主 UI 线程。MessageBridge::invokeHandler 为线程安全实现。
+        const std::uint64_t generation = GpuiHostAdapter::instance().generation();
+        const nlohmann::json requestParams = params.is_object() ? params : nlohmann::json::object();
+        try {
+            std::thread([requestId, generation, requestParams]() {
+                nlohmann::json response;
+                try {
+                    response = gpuiRunLauncherSearchFiles(requestParams);
+                } catch (const std::exception& e) {
+                    response = {
+                        {"available", false},
+                        {"status", "error"},
+                        {"error", std::string("file search failed: ") + e.what()},
+                        {"elapsedMs", 0},
+                        {"hasMore", false},
+                        {"rows", nlohmann::json::array()},
+                    };
+                } catch (...) {
+                    response = {
+                        {"available", false},
+                        {"status", "error"},
+                        {"error", "file search failed"},
+                        {"elapsedMs", 0},
+                        {"hasMore", false},
+                        {"rows", nlohmann::json::array()},
+                    };
+                }
+                GpuiHostAdapter::completeDeferred(requestId, generation, T3K_GPUI_OK, response);
+            }).detach();
+        } catch (const std::exception& e) {
+            return {
+                {"available", false},
+                {"status", "error"},
+                {"error", std::string("failed to start file search: ") + e.what()},
+                {"elapsedMs", 0},
+                {"hasMore", false},
+                {"rows", nlohmann::json::array()},
+            };
+        }
+        return {{"__deferred", true}};
     }
 
     if (method == "launcher.activate") {
@@ -5663,6 +5881,49 @@ static nlohmann::json handleGpuiHostRequest(
         return {{"__deferred", true}};
     }
 
+    if (method == "preview.get") {
+        const std::string pathUtf8 = jsonStringOr(params, "path");
+        if (pathUtf8.empty()) {
+            return {{"success", false}, {"error", "preview path is required"}};
+        }
+        int page = 0;
+        if (params.contains("page") && params["page"].is_number_integer()) {
+            page = (std::clamp)(params["page"].get<int>(), 0, 100000);
+        } else if (params.contains("page") && params["page"].is_number_unsigned()) {
+            page = static_cast<int>((std::min)(params["page"].get<std::uint64_t>(),
+                                               static_cast<std::uint64_t>(100000)));
+        }
+        int maxChars = 200000;
+        if (params.contains("maxChars") && params["maxChars"].is_number_integer()) {
+            maxChars = (std::clamp)(params["maxChars"].get<int>(), 1024, 2000000);
+        } else if (params.contains("maxChars") && params["maxChars"].is_number_unsigned()) {
+            maxChars = static_cast<int>((std::clamp)(params["maxChars"].get<std::uint64_t>(),
+                                                     std::uint64_t{1024},
+                                                     std::uint64_t{2000000}));
+        }
+        const std::uint64_t generation = GpuiHostAdapter::instance().generation();
+        try {
+            std::thread([requestId, generation, pathUtf8, page, maxChars]() {
+                nlohmann::json response;
+                const HRESULT comResult = CoInitializeEx(
+                    nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+                try {
+                    response = tools3000::core::getQiankunPreview(pathUtf8, page, maxChars);
+                } catch (const std::exception& e) {
+                    response = {{"success", false}, {"error", std::string("preview failed: ") + e.what()}};
+                } catch (...) {
+                    response = {{"success", false}, {"error", "preview failed"}};
+                }
+                if (SUCCEEDED(comResult)) CoUninitialize();
+                GpuiHostAdapter::completeDeferred(requestId, generation, T3K_GPUI_OK, response);
+            }).detach();
+        } catch (const std::exception& e) {
+            return {{"success", false},
+                    {"error", std::string("failed to start preview worker: ") + e.what()}};
+        }
+        return {{"__deferred", true}};
+    }
+
     if (method == "clipboard.exportHistory") {
         return gpuiClipboardExportHistory(params);
     }
@@ -5697,6 +5958,7 @@ static nlohmann::json handleGpuiHostRequest(
 #endif  // TOOLS3000_ENABLE_GPUI
 
 void shutdownSubsystems() {
+    tools3000::core::gpui::TaskbarSearchBox::instance().stop();
     tools3000::core::WinUtils::setQuietIdleTrimTrigger(nullptr);
     if (g_hostThemeSubId != 0) {
         tools3000::core::EventBus::instance().unsubscribeAndWait(g_hostThemeSubId);

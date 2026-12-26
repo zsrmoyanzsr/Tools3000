@@ -2627,7 +2627,7 @@ void ScreenRecorder::dispatchSnapshotSave(
         if (dir.empty() || !std::filesystem::exists(dir, ec)) {
             wchar_t myPictures[MAX_PATH] = {0};
             if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_MYPICTURES, nullptr, 0, myPictures))) {
-                dir = std::filesystem::path(myPictures) / L"Tools3000";
+                dir = std::filesystem::path(myPictures) / L"Qiankun";
             } else {
                 dir = std::filesystem::current_path(ec);
             }
@@ -3136,7 +3136,7 @@ std::string ScreenRecorder::generateOutputPath(RecordFormat format) const {
     localtime_s(&localTime, &time_t);
 
     std::ostringstream oss;
-    oss << "Tools3000_Rec_" << std::put_time(&localTime, "%Y%m%d_%H%M%S")
+    oss << "Qiankun_Rec_" << std::put_time(&localTime, "%Y%m%d_%H%M%S")
         << "." << formatExtension(format);
 
     auto dir = tools3000::core::WinUtils::getAppDataDirectory() / L"Recordings";

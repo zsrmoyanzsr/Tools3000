@@ -145,7 +145,7 @@ pub const SUPPORTED_HOTKEYS: [HotkeySpec; 10] = [
     HotkeySpec {
         name: "Toggle Search",
         label: "搜索窗口",
-        default: "Alt+Space",
+        default: "Double+Ctrl",
     },
     HotkeySpec {
         name: "Toggle Clipboard",
@@ -180,7 +180,7 @@ pub const SUPPORTED_HOTKEYS: [HotkeySpec; 10] = [
     HotkeySpec {
         name: "Toggle Spotlight",
         label: "鼠标聚光灯",
-        default: "Double+Ctrl",
+        default: "Double+Alt",
     },
     HotkeySpec {
         name: "Dialog Quick Jump",
@@ -598,13 +598,13 @@ impl Default for HotkeySettings {
     fn default() -> Self {
         Self {
             toggle_clipboard: "Win+V".to_owned(),
-            toggle_search: "Alt+Space".to_owned(),
+            toggle_search: "Double+Ctrl".to_owned(),
             screenshot: "Shift+Win+S".to_owned(),
             paste_queue_paste: "Alt+Q".to_owned(),
             paste_queue_record: "Alt+Shift+Q".to_owned(),
             paste_queue_auto_fill: String::new(),
             pin_paste: "F3".to_owned(),
-            toggle_spotlight: "Double+Ctrl".to_owned(),
+            toggle_spotlight: "Double+Alt".to_owned(),
         }
     }
 }
@@ -620,7 +620,7 @@ impl Default for SpotlightSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            trigger_hotkey: "Double+Ctrl".to_owned(),
+            trigger_hotkey: "Double+Alt".to_owned(),
         }
     }
 }

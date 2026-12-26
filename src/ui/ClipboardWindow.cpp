@@ -750,7 +750,7 @@ bool ClipboardWindow::createWindow(HINSTANCE hInstance) {
     m_hwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         kClipboardWindowClass,
-        L"Tools3000 Clipboard",
+        L"Qiankun Clipboard",
         WS_POPUP | WS_CLIPCHILDREN,
         100, 100, 440, 560,
         nullptr, nullptr, hInstance, this);

@@ -1375,7 +1375,7 @@ bool savePinnedImage(HWND owner, const cv::Mat& image) {
     SYSTEMTIME now{};
     GetLocalTime(&now);
     wchar_t defaultName[80]{};
-    swprintf_s(defaultName, L"Tools3000_%04u%02u%02u_%02u%02u%02u.png",
+    swprintf_s(defaultName, L"Qiankun_%04u%02u%02u_%02u%02u%02u.png",
                now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
 
     tools3000::core::FileDialogRequest req;

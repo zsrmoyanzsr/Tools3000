@@ -122,7 +122,7 @@ public:
         const int x = work.left + (work.right - work.left - w) / 2;
         const int y = work.top + (work.bottom - work.top - h) / 2;
 
-        const std::wstring title = tools3000::core::trW(L"文件占用解锁 - Tools3000", L"File Locksmith - Tools3000");
+        const std::wstring title = tools3000::core::trW(L"文件占用解锁 - Qiankun", L"File Locksmith - Qiankun");
         m_hwnd = CreateWindowExW(
             WS_EX_APPWINDOW,
             kLocksmithWindowClass,

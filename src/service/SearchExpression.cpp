@@ -485,6 +485,7 @@ void stripOuterQuotes(std::wstring& value) {
 void populateClausePinyinPattern(SearchClause& clause) {
     clause.pinyinPattern.clear();
     clause.pinyinPattern.reserve(clause.pattern.size());
+    clause.homophonePinyin.clear();
     clause.isAsciiOnly = !clause.pattern.empty();
     bool hasAlpha = false;
     for (wchar_t ch : clause.pattern) {
@@ -503,6 +504,21 @@ void populateClausePinyinPattern(SearchClause& clause) {
     }
     if (!hasAlpha || clause.pinyinPattern.empty()) {
         clause.isAsciiOnly = false;
+    }
+    // Homophone tolerance: a query containing CJK characters (e.g. "薇信" or
+    // mixed "wei信") also compares against the record's full pinyin ("weixin").
+    // Wildcard clauses keep their exact wildcard semantics.
+    if (!clause.hasWildcard) {
+        bool hasCjk = false;
+        for (wchar_t ch : clause.pattern) {
+            if (static_cast<uint16_t>(ch) >= 0x3400u) {
+                hasCjk = true;
+                break;
+            }
+        }
+        if (hasCjk) {
+            clause.homophonePinyin = PinyinEngine::BuildHomophoneKey(clause.pattern);
+        }
     }
 }
 
@@ -2312,6 +2328,10 @@ static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& 
                         : ((!effPyInit.empty() && containsIgnoreCase(effPyInit, pat)) ||
                            containsIgnoreCase(getEffPyFull(), pat));
                 }
+                if (!matched && pinyinEnabled && !caseSensitive && !clause.homophonePinyin.empty() &&
+                    recordSupportsPinyinFallback(record.fileName, record.pinyinInitials)) {
+                    matched = containsIgnoreCase(getEffPyFull(), clause.homophonePinyin);
+                }
                 if (!matched && requiresFullPath && !isPureSuffixWildcardPattern(clause.rawPattern) &&
                     canPossiblyMatchSlashClause(clause, effFileName, effPyInit, rawEffPyFull, dirClauseMask, hasDirMask)) {
                     const std::wstring& fullP = getPath();
@@ -2335,6 +2355,10 @@ static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& 
                            SearchExpression::matchWildcard(pat, getRawPyFull()))
                         : ((!record.pinyinInitials.empty() && containsIgnoreCase(record.pinyinInitials, pat)) ||
                            containsIgnoreCase(getRawPyFull(), pat));
+                }
+                if (!matched && pinyinEnabled && !caseSensitive && !clause.homophonePinyin.empty() &&
+                    recordSupportsPinyinFallback(record.fileName, record.pinyinInitials)) {
+                    matched = containsIgnoreCase(getRawPyFull(), clause.homophonePinyin);
                 }
                 if (!matched && requiresFullPath &&
                     canPossiblyMatchSlashClause(clause, record.fileName, record.pinyinInitials, record.pinyinFull, dirClauseMask, hasDirMask)) {
@@ -2631,6 +2655,11 @@ static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& 
                                   containsIgnoreCase(getEffPyFull(), pat);
                     }
                 }
+            }
+            // 1b. 同音字容错：中文/混合查询（如 "薇信"、"wei信"）以全拼 key 匹配记录全拼
+            if (!matched && pinyinEnabled && !caseSensitive && !clause.homophonePinyin.empty() &&
+                recordSupportsPinyinFallback(record.fileName, record.pinyinInitials)) {
+                matched = containsIgnoreCase(getEffPyFull(), clause.homophonePinyin);
             }
 
             // 2. 仅当检索表达式需要全路径 (如开启 matchPath 偏好、包含多词组、斜杠或 path: 前缀) 且文件名未命中时，才兜底在路径中匹配
