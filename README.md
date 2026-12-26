@@ -29,7 +29,7 @@ Qiankun unifies everyday **file, app, system-command & real-Favicon browser book
 
 > **Name & Compatibility** — **Qiankun（袖里乾坤）** is the new display name of **Tools3000**. Internal identifiers and compatibility paths stay unchanged: `Tools3000.exe`, `Tools3000Core.dll`, `Tools3000_Service.exe`, `%LOCALAPPDATA%\Tools3000`, config keys, named pipes, mutexes, the AUMID, the scheduled task, plugin DLL names, CLI names and the repository name.
 >
-> **Upgrade Direction** — A built-in NTFS index replacing the Everything dependency, full-text search, file preview, a taskbar search box, and double-tap `Ctrl`. These are the planned directions of the Qiankun cycle; this README does not claim them as verified results.
+> **Built-in Search Upgrade** — The Qiankun cycle adds a built-in NTFS index (no Everything dependency), inline file/content results in the GPUI launcher, pinyin/homophone matching, document full-text search, a wide search panel with filters/sort/grid and an in-app preview pane (PDF/Markdown/Office/archives/media), a taskbar search pill, and double-tap `Ctrl` defaults. These features were built and verified in isolated staging; production `deploy_dist` has not been redeployed yet. See `handoff/33-qiankun-feature-batch.md`.
 
 > **Quick Install** — Grab **[Installer `.exe` / Portable `.zip` (Latest Release)](https://github.com/yuan278501381/Tools3000/releases/latest)**, or install via **Scoop** (`winget install Yy1.Tools3000` PR `#487469` pending merge):
 > ```powershell

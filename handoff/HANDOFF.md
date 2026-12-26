@@ -6,10 +6,10 @@
 
 **先读 [INDEX.md](INDEX.md)。**
 
-当前正在跑的是：
+当前生产实例（2026-12-27 核对，未部署本轮 Qiankun 批次）：
 
 `D:\project\grok\tools3000\deploy_dist\Tools3000.exe --silent`
 
-PID 26952，2026-12-23 21:51:07 起。日常界面已是 GPUI v2（PR #59–#65），生产部署与验证边界见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)，迁移状态见 [13-gpui-migration.md](13-gpui-migration.md)。
+PID 9876，2026-12-26 02:12:54 起。生产仍是既有 GPUI v2 部署；本轮 Qiankun 功能批次只在隔离 staging 构建与验收，未重新部署，详见 [33-qiankun-feature-batch.md](33-qiankun-feature-batch.md)。
 
 写于 2026-12-21 21:40，2026-12-23 更新当前进程。细节、约束、构建命令、坑和待办都以 `INDEX.md` 及其分册为准。

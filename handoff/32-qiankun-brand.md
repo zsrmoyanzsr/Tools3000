@@ -24,17 +24,13 @@
 - `src/ui_gpui/src/smoke.rs` 的冒烟窗口标题（内部冒烟工具，不是用户界面）。
 - 历史文档保留原貌，不重写历史记录：`docs/RELEASE_NOTES_*.md`、`docs/archive/**`、`docs/BENCHMARK_AND_COMPARISON.md`、`docs/competitive-feature-matrix-2026-08.md`、`docs/comprehensive-audit-2026-09-05.md` 等审计/基准/发布记录。
 
-## 升级方向（方向记录，未在本分支验证）
+## 后续批次实现与验证
 
-本轮 Qiankun 的升级方向：
+本轮 Qiankun 升级方向（自带 NTFS 索引替代 Everything 依赖、全文搜索、预览、任务栏搜索框、双击 Ctrl）已在后续 `feat/qiankun-rename` 批次中实现并完成隔离构建、测试与实机验收，详见 [33-qiankun-feature-batch.md](33-qiankun-feature-batch.md)。
 
-- 自带 NTFS 索引替代 Everything 依赖
-- 全文搜索
-- 预览
-- 任务栏搜索框
-- 双击 Ctrl
+该批次同时补齐了本轮品牌清理中剩余的可见表面（多语言词典、手势/录屏/对话框/文件锁/Keycast/提示浮层、资源管理器与安装器元数据、截图与导出默认文件名等）。内部标识、兼容路径与既有注册表/管道/互斥体/CLI 文件名仍保持不变。
 
-以上只是方向记录。本分支只做用户可见改名与文档同步，**不包含这些功能的实现，也没有它们的验证结果**；实现与验收证据由对应分支/交接文档另行记录。
+生产 `deploy_dist` 尚未重新部署，生产实例仍运行既有 GPUI v2 构建；重新部署需要用户明确授权。
 
 ## 验证
 

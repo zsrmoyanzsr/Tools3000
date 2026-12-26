@@ -1,6 +1,6 @@
 # 当前状态
 
-核对时间：2026-12-25（Asia/Shanghai）。生产已从旧 Win32 部署切换到 **GPUI v2**（PR #59–#65），并已部署 2026-12-25 17:30 最终门禁构建（含 PR #77 混合 DPI 剪贴板修复），当前以 `--silent` 运行。最新部署与验收证据见 [31-gpui-physical-acceptance.md](31-gpui-physical-acceptance.md)；上一轮记录见 [30-gpui-final-acceptance.md](30-gpui-final-acceptance.md)。
+核对时间：2026-12-27（Asia/Shanghai）。生产已从旧 Win32 部署切换到 **GPUI v2**（PR #59–#65），当前仍运行 2026-12-25 17:30 最终门禁构建（含 PR #77 混合 DPI 剪贴板修复），以 `--silent` 运行。**本轮 Qiankun 改名 + 内置 NTFS 搜索/预览/任务栏搜索框批次只在隔离 staging 构建与验收，尚未重新部署到 `deploy_dist`；重新部署需用户明确授权。** 本轮证据见 [33-qiankun-feature-batch.md](33-qiankun-feature-batch.md)；上一轮部署与验收见 [31-gpui-physical-acceptance.md](31-gpui-physical-acceptance.md)。
 
 > 本文记录生产部署与代码状态。生产实例当前仍是 `--silent`，没有逐项打开窗口做交互验收；所有动态未验证项见 [29-gpui-v2-feature-batch.md](29-gpui-v2-feature-batch.md)。旧版 2026-12-21/22 的 Win32 生产快照已不再代表当前部署。
 
@@ -10,8 +10,8 @@
 | --- | --- |
 | 可执行文件 | `D:\project\grok\tools3000\deploy_dist\Tools3000.exe` |
 | 参数 | `--silent` |
-| PID | **17288** |
-| 启动时间 | 2026-12-25 17:31:00（UTC+8） |
+| PID | **9876** |
+| 启动时间 | 2026-12-26 02:12:54（UTC+8） |
 | 启动方式 | 计划任务 `\Tools3000\Autorun for Admin` |
 | GPUI 模式 | 日志 `GPUI host runtime starting: mode=auto, generation=1` |
 | GPUI 就绪 | 日志 `GPUI ready: capabilities=0x7` |
