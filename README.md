@@ -29,7 +29,7 @@ Qiankun unifies everyday **file, app, system-command & real-Favicon browser book
 
 > **Name & Compatibility** — **Qiankun（袖里乾坤）** is the new display name of **Tools3000**. Internal identifiers and compatibility paths stay unchanged: `Tools3000.exe`, `Tools3000Core.dll`, `Tools3000_Service.exe`, `%LOCALAPPDATA%\Tools3000`, config keys, named pipes, mutexes, the AUMID, the scheduled task, plugin DLL names, CLI names and the repository name.
 >
-> **Built-in Search Upgrade** — The Qiankun cycle adds a built-in NTFS index (no Everything dependency), inline file/content results in the GPUI launcher, pinyin/homophone matching, document full-text search, a wide search panel with filters/sort/grid and an in-app preview pane (PDF/Markdown/Office/archives/media), a taskbar search pill, and double-tap `Ctrl` defaults. These features were built and verified in isolated staging; production `deploy_dist` has not been redeployed yet. See `handoff/33-qiankun-feature-batch.md`.
+> **Built-in Search Upgrade** — Qiankun adds a built-in NTFS index (no Everything dependency), inline file/content results in the GPUI launcher, pinyin/homophone matching, document full-text search, a wide search panel with filters/sort/grid and an in-app preview pane (PDF/Markdown/Office/archives/media), a taskbar search pill, and double-tap `Ctrl` defaults. The feature batch (PR #80) and performance optimization (PR #81) are merged and deployed to production `deploy_dist`. See `handoff/33-qiankun-feature-batch.md` and `handoff/34-qiankun-perf-deploy.md`.
 
 > **Quick Install** — Grab **[Installer `.exe` / Portable `.zip` (Latest Release)](https://github.com/yuan278501381/Tools3000/releases/latest)**, or install via **Scoop** (`winget install Yy1.Tools3000` PR `#487469` pending merge):
 > ```powershell
@@ -253,7 +253,7 @@ Dedicated single-purpose tools each excel at deep niche workflows. Qiankun is bu
 
 | Classic Utility | Everyday Workflows Covered by Qiankun | When to Keep the Dedicated Tool |
 | :--- | :--- | :--- |
-| **Everything** | `Alt + Space` millisecond NTFS filename, phonetic, `bm:` browser bookmarks, and `content:` full-text document search, plus a 350 KB pure Rust CLI / MCP server — starting strictly on demand | When you need HTTP/ETP network file servers, full EXIF/media property column indexing, or legacy scripts tied to `es.exe` syntax |
+| **Everything** | `Double + Ctrl` (default, customizable) millisecond NTFS filename, phonetic, `bm:` browser bookmarks, and `content:` full-text document search, plus a 350 KB pure Rust CLI / MCP server — starting strictly on demand | When you need HTTP/ETP network file servers, full EXIF/media property column indexing, or legacy scripts tied to `es.exe` syntax |
 | **Ditto / Windows `Win + V` Clipboard** | `Alt + V` pure Rust atomic persistent clipboard history (survives reboots) with `Shift / Ctrl` ordered merge-paste & batch delete, HTML/RTF rich text, custom groups, inline edit, and `Alt + 1..9` instant paste | When you need real-time LAN clipboard sync across multiple PCs or cloud-synced clipboard roaming |
 | **Snipaste / Greenshot / PowerToys Text Extractor** | `F1` region capture & markup, dashed magnifier, scrolling capture, `F3` 120Hz grouped desktop pins (lossless 4K RAM cap), 1:1 in-place screenshot translation, and fast 8-language local offline OCR with in-place text editing (for translation & demo redaction) | When you rely on Snipaste's ultra-specialized legacy GUI element snapping or custom CLI screenshot chains |
 | **WGestures / StrokesPlus** | Right-drag gestures for tabs/back/close, instant trigger without release, screen-edge wheel volume, hot corners, fullscreen game bypass, and Lua scripting | When you need multi-button chord gestures (e.g., left-hold + right-gesture), intricate window-region conditions, or years of recorded macros |
@@ -273,7 +273,7 @@ Dedicated single-purpose tools each excel at deep niche workflows. Qiankun is bu
 
 | Domain | Granular Capability | Common Standalone Tools | Qiankun Implementation &amp; Honest Verdict (Free &amp; GPL-3.0) |
 | :--- | :--- | :--- | :--- |
-| Search &amp; Preview | **1. Instant Full-Disk File Search** | Everything / Listary | `Alt+Space` 3.08M NTFS MFT live search (190 MB Commit, 0 MB sleep); keep Everything for HTTP/ETP LAN server or non-NTFS drives |
+| Search &amp; Preview | **1. Instant Full-Disk File Search** | Everything / Listary | `Double+Ctrl` or the taskbar search pill: 3.08M NTFS MFT live search (190 MB Commit, 0 MB sleep); keep Everything for HTTP/ETP LAN server or non-NTFS drives |
 | Search &amp; Preview | **2. Full-Text Document Search** | Agent Ransack / Everything 1.5 | `content:` Rust SIMD scan inside PDF, Office &amp; code with zero cloud hydration (Direct Replace) |
 | Search &amp; Preview | **3. App, Bookmark &amp; Command Launcher** | Flow Launcher / PowerToys Run / Listary | `app:` / `bm:` / `cmd:` unified apps, 37 system commands &amp; offline Chromium bookmarks with real Favicons (Direct Replace) |
 | Search &amp; Preview | **4. File Dialog `Ctrl+G` Quick Jump** | Listary Pro / QuickSwitch | Jump to active folders (`Ctrl+G`) or search directories inline (`Ctrl+Shift+G`) in Open/Save dialogs without overwriting filenames (Free vs Paywall) |
