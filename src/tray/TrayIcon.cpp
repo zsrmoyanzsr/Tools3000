@@ -369,26 +369,26 @@ void TrayIcon::applyResolvedIconAndTooltipLocked() {
         if (isEnglishLocale()) {
             if (verW.empty()) {
                 tip = m_updateReadyToInstall
-                    ? L"Qiankun - Update ready to install"
-                    : L"Qiankun - Update available";
+                    ? L"乾坤 - Update ready to install"
+                    : L"乾坤 - Update available";
             } else {
                 tip = m_updateReadyToInstall
-                    ? (L"Qiankun - Update " + verW + L" ready to install")
-                    : (L"Qiankun - Update " + verW + L" available");
+                    ? (L"乾坤 - Update " + verW + L" ready to install")
+                    : (L"乾坤 - Update " + verW + L" available");
             }
         } else {
             if (verW.empty()) {
                 tip = m_updateReadyToInstall
-                    ? L"Qiankun — 新版本已下载就绪，点击安装"
-                    : L"Qiankun — 发现新版本可更新";
+                    ? L"乾坤 — 新版本已下载就绪，点击安装"
+                    : L"乾坤 — 发现新版本可更新";
             } else {
                 tip = m_updateReadyToInstall
-                    ? (L"Qiankun — 新版本 " + verW + L" 已就绪，点击安装")
-                    : (L"Qiankun — 发现新版本 " + verW + L"，右键查看更新");
+                    ? (L"乾坤 — 新版本 " + verW + L" 已就绪，点击安装")
+                    : (L"乾坤 — 发现新版本 " + verW + L"，右键查看更新");
             }
         }
     } else {
-        tip = isEnglishLocale() ? L"Qiankun - Desktop Utility" : L"Qiankun — 桌面效率工具";
+        tip = isEnglishLocale() ? L"乾坤 - Desktop Utility" : L"乾坤 — 桌面效率工具";
     }
     wcsncpy_s(m_nid.szTip, tip.c_str(), _TRUNCATE);
 
@@ -471,7 +471,7 @@ bool TrayIcon::create(HWND hwnd, HICON icon) {
     }
     m_nid.hIcon = m_icon;
 
-    wcsncpy_s(m_nid.szTip, isEnglishLocale() ? L"Qiankun - Desktop Utility" : L"Qiankun — 桌面效率工具", _TRUNCATE);
+    wcsncpy_s(m_nid.szTip, isEnglishLocale() ? L"乾坤 - Desktop Utility" : L"乾坤 — 桌面效率工具", _TRUNCATE);
 
     m_nid.cbSize = sizeof(NOTIFYICONDATAW);
     // 登记前就把记录收进溢出区，任务栏按这个决定图标进 ^ 里面还是露在外面。
@@ -1123,7 +1123,7 @@ void TrayIcon::showNativeContextMenu(POINT pt) {
                     isEn ? L"Restart as Administrator" : L"以管理员身份重启");
     }
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Exit), isEn ? L"Exit Qiankun" : L"退出 Qiankun");
+    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Exit), isEn ? L"Exit 乾坤" : L"退出乾坤");
 
     LOG_INFO("呼出 Windows 原生托盘快捷菜单 (自愈降级/Shift直通管线)");
     SetForegroundWindow(m_hwnd);

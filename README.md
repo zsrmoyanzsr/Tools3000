@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="docs/images/brand-mark-squircle-512.png" alt="Qiankun" width="96" height="96" />
+<img src="docs/images/brand-mark-squircle-512.png" alt="乾坤" width="96" height="96" />
 
-# Qiankun
+# 乾坤
 
-**Qiankun（袖里乾坤）** — the new display name of Tools3000
+**乾坤** — the new display name of Tools3000
 
 **Lightweight, native all-in-one desktop productivity suite for Windows**
 
@@ -19,17 +19,17 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#download--install)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](LICENSE)
 
-**[Official Website](https://tools3000.org/)** · **[Compare & Benchmarks](https://tools3000.org/compare.html?lang=en)** · **[Download Latest](#download--install)** · [At a Glance](#at-a-glance) · [Live Demos](#live-feature-demos) · [Security & Trust](#security-verification--trust) · [Why Qiankun](#why-i-built-qiankun) · [What It Replaces](#what-it-replaces) · [Contribute](#feedback--co-creation) · [Developer Guide](docs/DEVELOPER.md)
+**[Official Website](https://tools3000.org/)** · **[Compare & Benchmarks](https://tools3000.org/compare.html?lang=en)** · **[Download Latest](#download--install)** · [At a Glance](#at-a-glance) · [Live Demos](#live-feature-demos) · [Security & Trust](#security-verification--trust) · [Why 乾坤](#why-i-built-乾坤) · [What It Replaces](#what-it-replaces) · [Contribute](#feedback--co-creation) · [Developer Guide](docs/DEVELOPER.md)
 
 </div>
 
 <br />
 
-Qiankun unifies everyday **file, app, system-command & real-Favicon browser bookmark search (with Live Watch, 3 RAM tiers & CLI / MCP), document content search, persistent clipboard history, native Text Expander, native Window Manager (SnapZones, Workspaces & Fluent Alt+Tab), Keyboard Remapper, inline File Dialog search, File Locksmith, scrolling capture, precision markup, grouped desktop pins, 8-language local offline OCR & optional 1:1 in-place translation (online or BYOK / local Ollama), screen recording with auto-zoom Studio (exporting MP4, Discord/Slack/GitHub-ready compact GIF, and animated WebP), global mouse gestures, encrypted config backup, and a Rust Picasa photo viewer** into one native Windows app. Core features run 100% locally with full support for non-English install folders and Windows usernames, keep the resident main host around **2–6 MB** (**~7.6 MB** full default process tree, with optional 0 MB idle search sleep), and support personal PCs (`x64` & `ARM64`) as well as concurrent multi-user Windows Server desktops.
+乾坤 unifies everyday **file, app, system-command & real-Favicon browser bookmark search (with Live Watch, 3 RAM tiers & CLI / MCP), document content search, persistent clipboard history, native Text Expander, native Window Manager (SnapZones, Workspaces & Fluent Alt+Tab), Keyboard Remapper, inline File Dialog search, File Locksmith, scrolling capture, precision markup, grouped desktop pins, 8-language local offline OCR & optional 1:1 in-place translation (online or BYOK / local Ollama), screen recording with auto-zoom Studio (exporting MP4, Discord/Slack/GitHub-ready compact GIF, and animated WebP), global mouse gestures, encrypted config backup, and a Rust Picasa photo viewer** into one native Windows app. Core features run 100% locally with full support for non-English install folders and Windows usernames, keep the resident main host around **2–6 MB** (**~7.6 MB** full default process tree, with optional 0 MB idle search sleep), and support personal PCs (`x64` & `ARM64`) as well as concurrent multi-user Windows Server desktops.
 
-> **Name & Compatibility** — **Qiankun（袖里乾坤）** is the new display name of **Tools3000**. Internal identifiers and compatibility paths stay unchanged: `Tools3000.exe`, `Tools3000Core.dll`, `Tools3000_Service.exe`, `%LOCALAPPDATA%\Tools3000`, config keys, named pipes, mutexes, the AUMID, the scheduled task, plugin DLL names, CLI names and the repository name.
+> **Name & Compatibility** — **乾坤** is the new display name of **Tools3000**. Internal identifiers and compatibility paths stay unchanged: `Tools3000.exe`, `Tools3000Core.dll`, `Tools3000_Service.exe`, `%LOCALAPPDATA%\Tools3000`, config keys, named pipes, mutexes, the AUMID, the scheduled task, plugin DLL names, CLI names and the repository name.
 >
-> **Built-in Search Upgrade** — Qiankun adds a built-in NTFS index (no Everything dependency), inline file/content results in the GPUI launcher, pinyin/homophone matching, document full-text search, a wide search panel with filters/sort/grid and an in-app preview pane (PDF/Markdown/Office/archives/media), a taskbar search pill, and double-tap `Ctrl` defaults. The feature batch (PR #80) and performance optimization (PR #81) are merged and deployed to production `deploy_dist`. See `handoff/33-qiankun-feature-batch.md` and `handoff/34-qiankun-perf-deploy.md`.
+> **Built-in Search Upgrade** — 乾坤 adds a built-in NTFS index (no Everything dependency), inline file/content results in the GPUI launcher, pinyin/homophone matching, document full-text search, a wide search panel with filters/sort/grid and an in-app preview pane (PDF/Markdown/Office/archives/media). The launcher defaults to `Alt+Space`, while double-tap `Ctrl` remains available as a separate hotkey. Local LibreOffice / GenOffice can be reused to render Office documents into paged PDF previews. See `handoff/33-qiankun-feature-batch.md`, `handoff/34-qiankun-perf-deploy.md`, and `handoff/35-qiankun-usability-office.md`.
 
 > **Quick Install** — Grab **[Installer `.exe` / Portable `.zip` (Latest Release)](https://github.com/yuan278501381/Tools3000/releases/latest)**, or install via **Scoop** (`winget install Yy1.Tools3000` PR `#487469` pending merge):
 > ```powershell
@@ -41,7 +41,7 @@ Qiankun unifies everyday **file, app, system-command & real-Favicon browser book
 ## At a Glance
 
 <p align="center">
-  <img src="docs/images/en-US/feature_bento_overview.png" alt="Qiankun Fifteen Core Capabilities Overview" width="100%" />
+  <img src="docs/images/en-US/feature_bento_overview.png" alt="乾坤 Fifteen Core Capabilities Overview" width="100%" />
 </p>
 
 ---
@@ -51,7 +51,7 @@ Qiankun unifies everyday **file, app, system-command & real-Favicon browser book
 One native C++20 + Rust microkernel vs 8 separate utilities — measured across **40 isolated Windows 11 hardware runs** on **3.08M real NTFS files** with full Private WS, Private Commit, and GPU VRAM disclosure:
 
 <p align="center">
-  <img src="docs/images/compare/memory-showdown-en.svg" alt="Qiankun vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark & Live Timeline" width="100%" />
+  <img src="docs/images/compare/memory-showdown-en.svg" alt="乾坤 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark & Live Timeline" width="100%" />
 </p>
 
 > **Explore Interactively**: Open **[Compare All 11 Tools & Calculate Stack RAM (tools3000.org/compare.html)](https://tools3000.org/compare.html?lang=en)**, jump to the **[8-Track Active Peak Comparison & Replacement Matrix](#what-it-replaces)**, or audit the **[Full 40-Run Hardware Report](docs/BENCHMARK_AND_COMPARISON.md)**.
@@ -100,7 +100,7 @@ One native C++20 + Rust microkernel vs 8 separate utilities — measured across 
   <tr>
     <td width="50%" align="center" valign="top">
       <img src="docs/images/en-US/dialog_enhancer_demo.webp" alt="File Dialog Assistant with Listary-style inline search and jump" width="100%" /><br />
-      <sub><b>File Dialog Assistant</b> · Listary-style inline folder search in Windows &amp; Qiankun dialogs without overwriting Save-As names</sub>
+      <sub><b>File Dialog Assistant</b> · Listary-style inline folder search in Windows &amp; 乾坤 dialogs without overwriting Save-As names</sub>
     </td>
     <td width="50%" align="center" valign="top">
       <img src="docs/images/en-US/file_locksmith_demo.webp" alt="File Locksmith with zero-RAM right-click and tray switch" width="100%" /><br />
@@ -164,7 +164,7 @@ One native C++20 + Rust microkernel vs 8 separate utilities — measured across 
 | **Text Expander** | Type short triggers (e.g. `;date`, `;now`, `;sig`) in any Windows app to expand full phrases and 15 dynamic macros (date offsets `{{date+Nd}}`, localized `{{weekday}}`, `{{uuid}}`, `{{timestamp}}`, `{{user}}`, clipboard & `{{cursor}}` placement); includes automatic CJK fullwidth/halfwidth trigger compatibility, optional delimiter retention, live preview, password-manager auto-pause, Windows privacy markers (zero history / `Win + V` pollution), and zero hooks/RAM when off. |
 | **Window Manager Suite (Opt-in · 0 RAM Off)** | Standalone Rust + Slint Fluent engine (zero WebView2, zero GPU VRAM; completely off by default with 0 process &amp; 0 RAM until opted in): dual-layer **SnapZones** with proportional magnetic 1:1 canvas &amp; 0–9 hotkeys, **Workspaces** 4px crimson-frame desktop capture + `.lnk` shortcuts, freely resizable **Quick Switch (`Alt+Tab` &amp; standalone `Alt+``)** with `1–9` jump &amp; search, plus zero-lag focus/always-on-top borders. |
 | **Keyboard Remapper (Opt-in)** | Remap single keys, shortcuts, launch executables/CLI tools silently with custom arguments, or hold `CapsLock` for ergonomic home-row arrows (`I/J/K/L`) and editing — with per-app profiles, OS-safe guardrails, and zero hooks when off. |
-| **File Dialog Assistant** | Docks a quick-jump bar with Listary-style inline folder search directly onto Windows Open / Save As / Folder dialogs (including Qiankun's own dialogs), strictly protecting Save-As filenames from overwrite. |
+| **File Dialog Assistant** | Docks a quick-jump bar with Listary-style inline folder search directly onto Windows Open / Save As / Folder dialogs (including 乾坤's own dialogs), strictly protecting Save-As filenames from overwrite. |
 | **File Locksmith** | Find out what is locking a stubborn file and unlock it safely — via Explorer right-click (optional `Shift + Right-click`), Search right-click, or the built-in File Locksmith page. Uses zero background RAM, leaves system files untouched, and cleans up its menu automatically when disabled. |
 | **Scrolling Capture** | Auto-scroll seamless stitching for web pages, documents, and chats with live side preview, lossless head/tail trim, and in-place annotation. |
 | **Precision Screenshot Markup** | `F1` snaps directly to windows and UI elements with pixel color picker, default dashed optical magnifier, 6 arrow styles, self-healing step badges, mosaic, sharing frames, decoupled auto-copy / auto-save finish actions, plus `Shift + F1` / `R` to reuse saved & recent capture regions. |
@@ -173,7 +173,7 @@ One native C++20 + Rust microkernel vs 8 separate utilities — measured across 
 | **Screen Recorder & Auto-Zoom Studio** | Screen recording with keystroke overlay flows directly into Studio — automatic click-focus zoom, curated wallpapers, audio waveform timeline, and one-click export to **MP4**, **Discord / Slack / GitHub-ready compact GIF**, and **animated WebP**. |
 | **Global Mouse Gestures** | Right-drag to switch tabs, navigate back, or close windows; pause-to-cancel enabled by default, smart app window switching without duplicate launches (even across Chrome profiles), instant trigger without releasing, screen-edge wheel volume/brightness, 8-second easter egg, fullscreen game bypass, and Lua scripting. |
 | **Presenter, Remote Boost & Feedback** | Crisp keystroke OSD and double-`Ctrl` spotlight; remote desktop (`mstsc`, RustDesk, ToDesk) hotkey passthrough and one-key stuck-modifier recovery; built-in sidebar **Feedback** button with automatic local privacy redaction before exporting diagnostics. |
-| **Picasa Photo Viewer (Rust Recreation · Optional)** | Lightweight Picasa-style image viewer recreated in Rust + Direct2D (**viewer only, not the full Google Picasa suite**). **Under 2 MB as a zero-dependency standalone executable** that works both inside Qiankun and completely standalone on any Windows PC. Unchecked by default in the installer; enabling automatically associates all 41 supported image formats with classic Polaroid icons and a native dark/light Direct2D format manager. Alongside faithful cursor-anchored damped zoom, filmstrip wave, smooth close, and cross-dissolve slideshow animations, it **adds modern capabilities the original lacked**: native 4K High-DPI (100%–250%+) crispness, 60–240Hz VSync rendering, WebP / AVIF / HEIC / SVG / QOI / DDS / camera RAW decoding, animated GIF/WebP/APNG frame scrubbing, lossless horizontal/vertical flip, and 8-language UI. |
+| **Picasa Photo Viewer (Rust Recreation · Optional)** | Lightweight Picasa-style image viewer recreated in Rust + Direct2D (**viewer only, not the full Google Picasa suite**). **Under 2 MB as a zero-dependency standalone executable** that works both inside 乾坤 and completely standalone on any Windows PC. Unchecked by default in the installer; enabling automatically associates all 41 supported image formats with classic Polaroid icons and a native dark/light Direct2D format manager. Alongside faithful cursor-anchored damped zoom, filmstrip wave, smooth close, and cross-dissolve slideshow animations, it **adds modern capabilities the original lacked**: native 4K High-DPI (100%–250%+) crispness, 60–240Hz VSync rendering, WebP / AVIF / HEIC / SVG / QOI / DDS / camera RAW decoding, animated GIF/WebP/APNG frame scrubbing, lossless horizontal/vertical flip, and 8-language UI. |
 
 ---
 
@@ -202,7 +202,7 @@ Grab the latest release from **[GitHub Releases](https://github.com/yuan27850138
 
 ### Security Verification & Trust
 
-Qiankun is built for complete zero-black-box transparency (full details in **[SECURITY.md](.github/SECURITY.md)**):
+乾坤 is built for complete zero-black-box transparency (full details in **[SECURITY.md](.github/SECURITY.md)**):
 
 1. **Official Distribution & SHA-256 Verification**: Download only from official channels (**[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**, **[tools3000.org](https://tools3000.org/)**, or **Scoop** — avoid third-party repacked mirrors/cloud drives) and verify against `SHA256SUMS.txt` in PowerShell:
    ```powershell
@@ -221,15 +221,15 @@ Qiankun is built for complete zero-black-box transparency (full details in **[SE
 
 ---
 
-## Why I Built Qiankun
+## Why I Built 乾坤
 
 I have been a heavy **Everything** user for over ten years. For screenshots and desktop pins, I bounced across **Greenshot**, **FastStone Capture**, **ShareX**, and **Snipaste** as I needed element snapping, scrolling capture, magnifier callouts, and fast offline OCR. For clipboard history and snippets I ran **Ditto** and **AutoHotkey**, for mouse gestures I went from **WGestures** to **StrokesPlus**, and I cycled through plenty of screen recorders along the way — even giving Microsoft **PowerToys** a serious try in between, yet it still missed several daily essentials, leaving me back with a crowded row of separate background apps.
 
-Image viewers were another long-standing frustration: third-party freeware viewers were increasingly packed with pop-up ads or heavy frameworks, and after Google discontinued **Picasa**, I tried **FastStone Image Viewer** and even **Void Image Viewer** (from the Everything author) — yet none felt quite as fluid and effortless as classic Picasa on modern 4K displays. While building Qiankun, I decided to recreate the lightweight Picasa Photo Viewer in Rust + Direct3D 11 (under 2 MB, zero external dependencies, usable completely standalone) and fill in the modern formats (AVIF, HEIC, WebP, SVG, RAW) and High-DPI capabilities the classic original never had.
+Image viewers were another long-standing frustration: third-party freeware viewers were increasingly packed with pop-up ads or heavy frameworks, and after Google discontinued **Picasa**, I tried **FastStone Image Viewer** and even **Void Image Viewer** (from the Everything author) — yet none felt quite as fluid and effortless as classic Picasa on modern 4K displays. While building 乾坤, I decided to recreate the lightweight Picasa Photo Viewer in Rust + Direct3D 11 (under 2 MB, zero external dependencies, usable completely standalone) and fill in the modern formats (AVIF, HEIC, WebP, SVG, RAW) and High-DPI capabilities the classic original never had.
 
-One day I looked at the row of icons sitting in my Windows system tray and thought: **what if all of these lived in a single native app without Electron bloat?** On top of tray clutter and conflicting global hooks, small daily annoyances kept nagging at me — built-in Windows OCR struggled on mixed-language technical screenshots, and my gesture tool occasionally left stuck overlay artifacts on screen until restarted. With modern tooling making ambitious solo systems projects practical, I rolled up my sleeves and built **Qiankun** as one cohesive C++20 + Rust suite.
+One day I looked at the row of icons sitting in my Windows system tray and thought: **what if all of these lived in a single native app without Electron bloat?** On top of tray clutter and conflicting global hooks, small daily annoyances kept nagging at me — built-in Windows OCR struggled on mixed-language technical screenshots, and my gesture tool occasionally left stuck overlay artifacts on screen until restarted. With modern tooling making ambitious solo systems projects practical, I rolled up my sleeves and built **乾坤** as one cohesive C++20 + Rust suite.
 
-To be completely transparent with new users: I have been **dogfooding Qiankun daily for 4 months**, progressively adding features and fixing issues as they came up. Early on I kept the old apps running as fallbacks whenever something broke; **today, my system tray is finally clean — Qiankun is the only one left running.**
+To be completely transparent with new users: I have been **dogfooding 乾坤 daily for 4 months**, progressively adding features and fixing issues as they came up. Early on I kept the old apps running as fallbacks whenever something broke; **today, my system tray is finally clean — 乾坤 is the only one left running.**
 
 Of course, real-world Windows setups are endlessly varied and new edge cases will inevitably appear. In the AI era, improving open-source tools together is easier than ever — whether you **[open an issue](https://github.com/yuan278501381/Tools3000/issues)** to report a bug or **co-create via Pull Requests**, your feedback and contributions are warmly welcome.
 
@@ -237,10 +237,10 @@ Of course, real-world Windows setups are endlessly varied and new edge cases wil
 
 ## What It Replaces
 
-Dedicated single-purpose tools each excel at deep niche workflows. Qiankun is built to cover 90%+ of everyday desktop tasks inside **one consistent, ad-free, GPL-3.0 open-source native app**, while staying honest about where specialized tools still shine:
+Dedicated single-purpose tools each excel at deep niche workflows. 乾坤 is built to cover 90%+ of everyday desktop tasks inside **one consistent, ad-free, GPL-3.0 open-source native app**, while staying honest about where specialized tools still shine:
 
 <p align="center">
-  <img src="docs/images/compare/memory-workload-3state-en.svg" alt="Qiankun vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
+  <img src="docs/images/compare/memory-workload-3state-en.svg" alt="乾坤 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
 </p>
 
 > **Explore Interactively**: Open the **[11-App Comparison Hub & Stack RAM Calculator](https://tools3000.org/compare.html?lang=en)** (supports Private WS / Commit dual metrics, 1v1 head-to-head duels, and one-click filtering for competitor unique edges), or read the **[Full Hardware Benchmark & 11-App Matrix Report](docs/BENCHMARK_AND_COMPARISON.md)**.
@@ -248,10 +248,10 @@ Dedicated single-purpose tools each excel at deep niche workflows. Qiankun is bu
 > <details>
 > <summary><b>View 8-Category Replacement & Honest Boundary Visual Map</b></summary>
 > <br />
-> <img src="docs/images/compare/feature-landscape-en.svg" alt="Qiankun 8-Category Feature Landscape and Honest Boundaries" width="100%" />
+> <img src="docs/images/compare/feature-landscape-en.svg" alt="乾坤 8-Category Feature Landscape and Honest Boundaries" width="100%" />
 > </details>
 
-| Classic Utility | Everyday Workflows Covered by Qiankun | When to Keep the Dedicated Tool |
+| Classic Utility | Everyday Workflows Covered by 乾坤 | When to Keep the Dedicated Tool |
 | :--- | :--- | :--- |
 | **Everything** | `Double + Ctrl` (default, customizable) millisecond NTFS filename, phonetic, `bm:` browser bookmarks, and `content:` full-text document search, plus a 350 KB pure Rust CLI / MCP server — starting strictly on demand | When you need HTTP/ETP network file servers, full EXIF/media property column indexing, or legacy scripts tied to `es.exe` syntax |
 | **Ditto / Windows `Win + V` Clipboard** | `Alt + V` pure Rust atomic persistent clipboard history (survives reboots) with `Shift / Ctrl` ordered merge-paste & batch delete, HTML/RTF rich text, custom groups, inline edit, and `Alt + 1..9` instant paste | When you need real-time LAN clipboard sync across multiple PCs or cloud-synced clipboard roaming |
@@ -271,7 +271,7 @@ Dedicated single-purpose tools each excel at deep niche workflows. Qiankun is bu
 
 > Every one of these 28 capabilities toggles independently (off = 0 processes, 0 hooks, 0 RAM). You can also search and filter interactively in the **[28-Feature Parity Workbench](https://tools3000.org/compare.html?lang=en#atomic)**.
 
-| Domain | Granular Capability | Common Standalone Tools | Qiankun Implementation &amp; Honest Verdict (Free &amp; GPL-3.0) |
+| Domain | Granular Capability | Common Standalone Tools | 乾坤 Implementation &amp; Honest Verdict (Free &amp; GPL-3.0) |
 | :--- | :--- | :--- | :--- |
 | Search &amp; Preview | **1. Instant Full-Disk File Search** | Everything / Listary | `Double+Ctrl` or the taskbar search pill: 3.08M NTFS MFT live search (190 MB Commit, 0 MB sleep); keep Everything for HTTP/ETP LAN server or non-NTFS drives |
 | Search &amp; Preview | **2. Full-Text Document Search** | Agent Ransack / Everything 1.5 | `content:` Rust SIMD scan inside PDF, Office &amp; code with zero cloud hydration (Direct Replace) |
@@ -352,7 +352,7 @@ Full compatibility with install folders and Windows usernames containing Chinese
 
 ## Feedback & Co-Creation
 
-- **Report a Bug**: The fastest way is inside the app — click **`Give Feedback`** in the bottom-left of the Settings sidebar (or **`Settings -> About -> Give Feedback`**). You can paste screenshots with `Ctrl + V`, and Qiankun locally redacts usernames, emails, IPs, and tokens before exporting a diagnostic bundle (with the latest 1000 log lines) or pre-filling a GitHub Issue. You can also submit directly via the **[Bug Report template](https://github.com/yuan278501381/Tools3000/issues/new?template=bug_report.yml)**.
+- **Report a Bug**: The fastest way is inside the app — click **`Give Feedback`** in the bottom-left of the Settings sidebar (or **`Settings -> About -> Give Feedback`**). You can paste screenshots with `Ctrl + V`, and 乾坤 locally redacts usernames, emails, IPs, and tokens before exporting a diagnostic bundle (with the latest 1000 log lines) or pre-filling a GitHub Issue. You can also submit directly via the **[Bug Report template](https://github.com/yuan278501381/Tools3000/issues/new?template=bug_report.yml)**.
 - **Share Ideas**: Propose features via **[Feature Request](https://github.com/yuan278501381/Tools3000/issues/new?template=feature_request.yml)** or join **[GitHub Discussions](https://github.com/yuan278501381/Tools3000/discussions)**.
 - **Co-Create**: Pull Requests (human or AI-assisted) are warmly welcome — see the **[Developer Guide](docs/DEVELOPER.md)** and **[Packaging Guide](packaging/README.md)**.
 
@@ -364,7 +364,7 @@ Full compatibility with install folders and Windows usernames containing Chinese
  <picture>
    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date&theme=dark" />
    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
-   <img alt="Qiankun Star History Chart" src="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
+   <img alt="乾坤 Star History Chart" src="https://api.star-history.com/svg?repos=yuan278501381/tools3000&type=Date" />
  </picture>
 </a>
 
@@ -372,7 +372,7 @@ Full compatibility with install folders and Windows usernames containing Chinese
 
 ## Acknowledgments
 
-Qiankun stands on the shoulders of remarkable open-source communities and projects:
+乾坤 stands on the shoulders of remarkable open-source communities and projects:
 
 - **Code Signing**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
 - **Core Open-Source Libraries**: **[FFmpeg](https://ffmpeg.org/)** (with `x264`, `libvpx`, `Opus`, `OpenH264`), **[OpenCV](https://opencv.org/)**, **[Slint](https://slint.dev/)**, **[Lua](https://www.lua.org/)** & **[sol2](https://github.com/ThePhD/sol2)**, **[spdlog](https://github.com/gabime/spdlog)**, **[fmt](https://github.com/fmtlib/fmt)**, **[nlohmann/json](https://github.com/nlohmann/json)**, **[React](https://react.dev/)**, **[Lucide Icons](https://lucide.dev/)**, and **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)** (full license texts and SBOM ship in every release as `THIRD_PARTY_NOTICES.txt` and `SBOM.spdx.json`).
@@ -387,4 +387,4 @@ Qiankun stands on the shoulders of remarkable open-source communities and projec
 - **Code Signing**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
 - **Acceptable Use**: Built-in text editing and image cleanup features are intended solely for legitimate documentation, translation, and demo privacy redaction — never for forging records, chats, financial statements, official documents, or removing third-party copyright watermarks (see **[SECURITY.md](.github/SECURITY.md)**).
 - **License**: Released under the **[GNU GPL v3.0](LICENSE)** (with [Windows / WebView2 Linking Exception](LICENSE-EXCEPTION.md)).
-- **Copyright**: `Copyright (c) 2026 Yy1 (yuan278501381) & Qiankun contributors` · [@yuan278501381](https://github.com/yuan278501381)
+- **Copyright**: `Copyright (c) 2026 Yy1 (yuan278501381) & 乾坤 contributors` · [@yuan278501381](https://github.com/yuan278501381)

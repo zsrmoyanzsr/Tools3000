@@ -297,16 +297,16 @@ std::optional<std::filesystem::path> choosePath(bool save, bool folder = false) 
     } else {
         req.mode = save ? tools3000::core::FileDialogMode::SaveFile : tools3000::core::FileDialogMode::OpenFile;
         req.filters = {
-            {tools3000::core::trWCstrFor(isZh, L"Qiankun 配置 (*.json)", L"Qiankun Configuration (*.json)"), L"*.json"},
+            {tools3000::core::trWCstrFor(isZh, L"乾坤配置 (*.json)", L"乾坤 Configuration (*.json)"), L"*.json"},
             {tools3000::core::trWCstrFor(isZh, L"所有文件 (*.*)", L"All Files (*.*)"), L"*.*"},
         };
         req.defaultExtension = L"json";
         if (save) {
-            req.defaultFileName = L"Qiankun-config.json";
+            req.defaultFileName = L"乾坤-config.json";
         }
         req.title = save
-            ? tools3000::core::trWCstrFor(isZh, L"导出 Qiankun 配置", L"Export Qiankun Configuration")
-            : tools3000::core::trWCstrFor(isZh, L"导入 Qiankun 配置", L"Import Qiankun Configuration");
+            ? tools3000::core::trWCstrFor(isZh, L"导出乾坤配置", L"Export 乾坤 Configuration")
+            : tools3000::core::trWCstrFor(isZh, L"导入乾坤配置", L"Import 乾坤 Configuration");
     }
     const auto res = tools3000::core::OutOfProcessFileDialog::show(req);
     if (!res.accepted || res.selectedPath.empty()) {
@@ -2594,8 +2594,8 @@ void MessageBridge::registerBuiltinHandlers() {
             cfg.set<bool>("/general/shellMenuLocksmithEnabled", enabled);
             cfg.set<bool>("/plugins/file_locksmith/enabled", enabled);
             const std::wstring verbLabel = tools3000::core::trW(
-                L"使用 Qiankun 查看文件占用/解锁",
-                L"Inspect File Locks with Qiankun");
+                L"使用乾坤查看文件占用/解锁",
+                L"Inspect File Locks with 乾坤");
             const bool ok = FileLocksmithEngine::syncExplorerContextMenu(
                 enabled, shiftOnly, WinUtils::getExePath().wstring(), verbLabel);
             if (ok) {
@@ -3976,7 +3976,7 @@ void MessageBridge::registerBuiltinHandlers() {
     registerHostHandler("picasaViewer.openDefaultApps", [](const json&) -> json {
         HINSTANCE hInst = ShellExecuteW(
             nullptr, L"open",
-            L"ms-settings:defaultapps?registeredAppUser=Qiankun%20Picasa%20Viewer",
+            L"ms-settings:defaultapps?registeredAppUser=%E4%B9%BE%E5%9D%A4%E5%9B%BE%E7%89%87%E6%9F%A5%E7%9C%8B%E5%99%A8",
             nullptr, nullptr, SW_SHOWNORMAL);
         if (reinterpret_cast<INT_PTR>(hInst) <= 32) {
             hInst = ShellExecuteW(

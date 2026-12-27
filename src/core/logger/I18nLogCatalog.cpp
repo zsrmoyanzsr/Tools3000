@@ -229,17 +229,17 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] SearchPlugin: showShellContextMenu 调度结果 started={}",
             "[{}] SearchPlugin: showShellContextMenu dispatch result started={}"
         }},
-        {"Qiankun 实时调试控制台已激活 (Debug Mode)", {
-            "[{}] Qiankun 实时调试控制台已激活 (Debug Mode)",
-            "[{}] Qiankun Live Debug Console Activated (Debug Mode)"
+        {"乾坤实时调试控制台已激活 (Debug Mode)", {
+            "[{}] 乾坤实时调试控制台已激活 (Debug Mode)",
+            "[{}] 乾坤 Live Debug Console Activated (Debug Mode)"
         }},
-        {"前台窗口为 Qiankun 自身界面，放行按键不触发手势", {
-            "[{}] 前台窗口为 Qiankun 自身界面，放行按键不触发手势",
-            "[{}] Foreground window is Qiankun internal UI, pass-through button without gesture"
+        {"前台窗口为乾坤自身界面，放行按键不触发手势", {
+            "[{}] 前台窗口为乾坤自身界面，放行按键不触发手势",
+            "[{}] Foreground window is 乾坤 internal UI, pass-through button without gesture"
         }},
-        {"光标所在窗口为 Qiankun 自身界面，放行按键不触发手势", {
-            "[{}] 光标所在窗口为 Qiankun 自身界面，放行按键不触发手势",
-            "[{}] Window under cursor is Qiankun internal UI, pass-through button without gesture"
+        {"光标所在窗口为乾坤自身界面，放行按键不触发手势", {
+            "[{}] 光标所在窗口为乾坤自身界面，放行按键不触发手势",
+            "[{}] Window under cursor is 乾坤 internal UI, pass-through button without gesture"
         }},
         {"DXGI 捕获不可用，回退 GDI: {}", {
             "[{}] DXGI 捕获不可用，回退 GDI: {}",
@@ -2169,9 +2169,9 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 按键回显初始化失败: 无法创建渲染表面",
             "[{}] Keycast overlay initialization failed: unable to create render surface"
         }},
-        {"Qiankun v{} 启动", {
-            "[{}] Qiankun v{} 启动",
-            "[{}] Qiankun v{} started"
+        {"乾坤 v{} 启动", {
+            "[{}] 乾坤 v{} 启动",
+            "[{}] 乾坤 v{} started"
         }},
         {"配置管理器初始化失败，应用无法安全启动", {
             "[{}] 配置管理器初始化失败，应用无法安全启动",

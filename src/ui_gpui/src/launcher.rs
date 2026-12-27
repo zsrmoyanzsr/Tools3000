@@ -2439,6 +2439,9 @@ impl Launcher {
                 (90.0 + entries as f32 * 24.0 - viewport).max(0.0)
             }
             preview::PreviewKind::Office => {
+                if response.pdf.is_some() {
+                    return 0.0;
+                }
                 if let Some(table) = response.table.as_ref() {
                     (64.0 + table.rows.len() as f32 * 24.0 - viewport).max(0.0)
                 } else if !response.text.is_empty() {
@@ -2492,6 +2495,11 @@ impl Launcher {
                 true
             }
             "pageup" | "pagedown" => {
+                if self.preview.pdf_page_count() > 0 {
+                    let delta = if key == "pagedown" { 1 } else { -1 };
+                    self.change_preview_page(delta, cx);
+                    return true;
+                }
                 let page = self.preview_body_height() * 0.8;
                 let max = self.preview_scroll_limit();
                 let delta = if key == "pagedown" { page } else { -page };
@@ -5576,6 +5584,10 @@ impl Launcher {
         pal: &crate::theme::Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // 本机 Office（LibreOffice / GenOffice）已把文档渲染为分页 PDF 时，直接复用 PDF 预览窗格。
+        if response.pdf.is_some() {
+            return self.render_preview_pdf(response, pal, cx);
+        }
         if let Some(table) = response.table.clone() {
             let line_height = 24.0_f32;
             let viewport_lines =

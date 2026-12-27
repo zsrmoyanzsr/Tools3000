@@ -226,7 +226,7 @@ private:
         size_t pos = 0;
         s_reportBuf[0] = L'\0';
         appendStr(s_reportBuf, kReportBufChars, pos,
-                  L"Qiankun 崩溃报告\r\n"
+                  L"乾坤崩溃报告\r\n"
                   L"========================================\r\n"
                   L"线程 ID      : ");
         appendUintDec(s_reportBuf, kReportBufChars, pos, GetCurrentThreadId());
@@ -244,7 +244,7 @@ private:
         appendStr(s_reportBuf, kReportBufChars, pos, s_dumpPathBuf);
         appendStr(s_reportBuf, kReportBufChars, pos,
                   L"\r\n========================================\r\n"
-                  L"提示: 若“抛出模块”为 msvcp140/Qiankun 等, 多为未捕获的 C++ 异常;\r\n"
+                  L"提示: 若“抛出模块”为 msvcp140/乾坤 等, 多为未捕获的 C++ 异常;\r\n"
                   L"请连同同目录的 tools3000.log(尤其崩溃前几秒) 一并发给开发者。\r\n");
 
         HANDLE h = CreateFileW(s_txtPathBuf, GENERIC_WRITE, 0, nullptr,
@@ -281,7 +281,7 @@ private:
             size_t pos = 0;
             s_reportBuf[0] = L'\0';
             appendStr(s_reportBuf, kReportBufChars, pos,
-                      L"Qiankun std::terminate 报告\r\n"
+                      L"乾坤 std::terminate 报告\r\n"
                       L"========================================\r\n"
                       L"线程 ID      : ");
             appendUintDec(s_reportBuf, kReportBufChars, pos, GetCurrentThreadId());

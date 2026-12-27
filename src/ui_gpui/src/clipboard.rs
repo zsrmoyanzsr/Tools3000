@@ -4401,6 +4401,11 @@ fn update_preview_window_now(
     scale: f64,
     cx: &mut AsyncApp,
 ) {
+    // 剪贴板主窗已隐藏/关闭后，任何迟到的异步预览更新都不得再把浮窗显示到桌面上。
+    if !WANTED_VISIBLE.get() {
+        hide_preview_window(cx);
+        return;
+    }
     let Some(placement) = placement else {
         // A narrow work area must never produce a compressed preview over the
         // clipboard list. Keep the latest request so an in-flight creation is

@@ -743,7 +743,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
         MessageBoxW(
             nullptr,
             sysZh ? L"COM 初始化失败" : L"Failed to initialize COM subsystem.",
-            sysZh ? L"Qiankun 错误" : L"Qiankun Error",
+            sysZh ? L"乾坤错误" : L"乾坤 Error",
             MB_OK | MB_ICONERROR);
         releaseSingleInstanceMutex();
         return 1;
@@ -797,7 +797,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
 
     tools3000::core::TraceId::Scope mainScope;
     LOG_INFO("========================================");
-    LOG_INFO("Qiankun v{} 启动", tools3000::version::string());
+    LOG_INFO("乾坤 v{} 启动", tools3000::version::string());
     LOG_INFO("Tools3000 process identity: pid={}, sessionId={}, elevated={}",
              GetCurrentProcessId(),
              tools3000::core::SessionIsolation::currentSessionId(),
@@ -1023,24 +1023,26 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
     }
 
 #ifdef TOOLS3000_ENABLE_GPUI
-    // ── 7b. Qiankun 任务栏搜索框 ──────────────────────────────────────────
+    // ── 7b. 任务栏搜索框（可选功能，默认关闭）─────────────────────────────
     // 仅在主消息窗与 GPUI 宿主就绪后启动；启动失败只记日志，不影响主程序。
     // 性能基线短命进程不创建任务栏窗口，避免污染冷启动指标。
     if (!commandLinePathValue(L"--performance-baseline-output=").has_value()) {
         try {
             auto& taskbarBox = tools3000::core::gpui::TaskbarSearchBox::instance();
             const bool taskbarBoxEnabled = tools3000::core::ConfigManager::instance().get<bool>(
-                "/search/taskbarSearchBox", true);
+                "/search/taskbarSearchBox", false);
             taskbarBox.setEnabled(taskbarBoxEnabled);
-            if (!taskbarBox.start(hwndMessage, []() { toggleLauncherWithFallback(); })) {
+            if (!taskbarBoxEnabled) {
+                LOG_INFO("任务栏搜索框已禁用（默认不创建任务栏悬浮窗）");
+            } else if (!taskbarBox.start(hwndMessage, []() { toggleLauncherWithFallback(); })) {
                 LOG_WARN("任务栏搜索框启动失败，主程序继续运行");
             } else {
-                LOG_INFO("任务栏搜索框已初始化 (enabled={})", taskbarBoxEnabled);
+                LOG_INFO("任务栏搜索框已初始化 (enabled=true)");
             }
         } catch (const std::exception& e) {
-            LOG_WARN("任务栏搜索框初始化异常: {}", e.what());
+            LOG_WARN("任务栏搜索框初始化异常，主程序继续运行: {}", e.what());
         } catch (...) {
-            LOG_WARN("任务栏搜索框初始化异常");
+            LOG_WARN("任务栏搜索框初始化未知异常，主程序继续运行");
         }
     }
 #endif
@@ -1688,53 +1690,29 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             hkMgr.updateForegroundProcess(tools3000::core::WinUtils::getProcessNameFromWindow(initFg));
         }
     }
-    // 4b. Qiankun 双击 Ctrl 呼出搜索一次性无破坏迁移：
-    // 旧默认 Toggle Search=Alt+Space、Toggle Spotlight=Double+Ctrl；
-    // 仅当两者都仍保持旧默认时才迁移为 Toggle Search=Double+Ctrl、Toggle Spotlight=Double+Alt。
-    // 任一项被用户自定义过则不覆盖，只落盘一次性迁移标记。
+    // 4b. 热键默认值修复迁移：
+    // 上一版曾把 Toggle Search 从 Alt+Space 自动迁移为 Double+Ctrl，导致老用户原有呼出键失效。
+    // 这里仅回滚那次自动迁移（带旧迁移标记且仍为 Double+Ctrl），保留用户自定义热键；
+    // 双击 Ctrl 改由独立条目 Toggle Search Double Ctrl 承担，两者同时可用。
     {
         auto& cfg = tools3000::core::ConfigManager::instance();
-        if (!cfg.has("/hotkeys/qiankunDoubleCtrlMigration")) {
-            auto sameHotkey = [](const std::string& value, const char* canonical) {
-                const auto parsedValue = tools3000::core::HotkeyDef::fromString(value);
-                const auto parsedCanonical = tools3000::core::HotkeyDef::fromString(canonical);
-                return parsedValue.has_value() && parsedCanonical.has_value() &&
-                       *parsedValue == *parsedCanonical;
-            };
-
-            bool searchIsOldDefault = true;
-            if (cfg.has("/hotkeys/Toggle Search")) {
-                searchIsOldDefault = sameHotkey(
-                    cfg.get<std::string>("/hotkeys/Toggle Search", ""), "Alt+Space");
+        if (!cfg.has("/hotkeys/qiankunAltSpaceRestoreMigration")) {
+            const bool migratedToDoubleCtrl =
+                cfg.get<bool>("/hotkeys/qiankunDoubleCtrlMigration", false);
+            const auto currentSearch = tools3000::core::HotkeyDef::fromString(
+                cfg.get<std::string>("/hotkeys/Toggle Search", ""));
+            const auto doubleCtrl = tools3000::core::HotkeyDef::fromString("Double+Ctrl");
+            const bool searchIsMigratedDoubleCtrl =
+                migratedToDoubleCtrl && currentSearch.has_value() && doubleCtrl.has_value() &&
+                *currentSearch == *doubleCtrl;
+            if (searchIsMigratedDoubleCtrl) {
+                cfg.set("/hotkeys/Toggle Search", "Alt+Space");
+                LOG_INFO("[Hotkey] 已恢复默认呼出键 Toggle Search=Alt+Space；双击 Ctrl 由 Toggle Search Double Ctrl 独立提供");
+            } else if (!cfg.has("/hotkeys/Toggle Search")) {
+                // 未显式配置时与运行时 fallback 保持一致，默认仍为 Alt+Space。
+                cfg.set("/hotkeys/Toggle Search", "Alt+Space");
             }
-
-            std::string spotlightCurrent;
-            if (cfg.has("/hotkeys/Toggle Spotlight")) {
-                spotlightCurrent = cfg.get<std::string>("/hotkeys/Toggle Spotlight", "");
-            } else if (cfg.has("/spotlight/triggerHotkey")) {
-                spotlightCurrent = cfg.get<std::string>("/spotlight/triggerHotkey", "");
-            } else {
-                spotlightCurrent = cfg.get<bool>("/spotlight/triggerDoubleCtrl", true)
-                    ? "Double+Ctrl" : "";
-            }
-            const bool spotlightIsOldDefault = sameHotkey(spotlightCurrent, "Double+Ctrl");
-
-            if (searchIsOldDefault && spotlightIsOldDefault) {
-                cfg.set("/hotkeys/Toggle Search", "Double+Ctrl");
-                cfg.set("/hotkeys/Toggle Spotlight", "Double+Alt");
-                cfg.set("/spotlight/triggerHotkey", "Double+Alt");
-                cfg.set("/spotlight/triggerDoubleCtrl", true);
-                LOG_INFO("[Hotkey] 已将默认热键迁移为 Toggle Search=Double+Ctrl、Toggle Spotlight=Double+Alt");
-            } else {
-                // 用户自定义过 Spotlight 等热键：不覆盖已存在的自定义绑定；
-                // 若 Toggle Search 尚未显式配置，则落盘新默认值以与运行时 fallback 保持一致。
-                if (!cfg.has("/hotkeys/Toggle Search")) {
-                    cfg.set("/hotkeys/Toggle Search", "Double+Ctrl");
-                }
-                LOG_INFO("[Hotkey] 检测到用户自定义热键，跳过 Qiankun 默认热键迁移 (Toggle Search='{}', Toggle Spotlight='{}')",
-                         cfg.get<std::string>("/hotkeys/Toggle Search", ""), spotlightCurrent);
-            }
-            cfg.set("/hotkeys/qiankunDoubleCtrlMigration", true);
+            cfg.set("/hotkeys/qiankunAltSpaceRestoreMigration", true);
         }
     }
     // 搜索主功能开关与全局热键实时联动（SSOT）：
@@ -1744,15 +1722,24 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         const bool searchEnabledAtLaunch = pm.isEnabledAtLaunch("search");
         g_searchFeatureEnabled.store(searchEnabledAtLaunch, std::memory_order_release);
         tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search", searchEnabledAtLaunch);
+        tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search Double Ctrl", searchEnabledAtLaunch);
         tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Search In Current Folder", searchEnabledAtLaunch);
 
         const tools3000::core::HotkeyDef searchFallback =
-            tools3000::core::HotkeyDef::fromString("Double+Ctrl").value_or(
-                tools3000::core::HotkeyDef{tools3000::core::ModKey::Ctrl, 0, true});
+            tools3000::core::HotkeyDef::fromString("Alt+Space").value_or(
+                tools3000::core::HotkeyDef{tools3000::core::ModKey::Alt, VK_SPACE, false});
         const auto searchText = tools3000::core::ConfigManager::instance().get<std::string>(
             "/hotkeys/Toggle Search", searchFallback.toString());
         const auto searchHotkey = searchText.empty() ? tools3000::core::HotkeyDef{}
             : tools3000::core::HotkeyDef::fromString(searchText).value_or(searchFallback);
+
+        const tools3000::core::HotkeyDef doubleCtrlFallback =
+            tools3000::core::HotkeyDef::fromString("Double+Ctrl").value_or(
+                tools3000::core::HotkeyDef{tools3000::core::ModKey::Ctrl, 0, true});
+        const auto doubleCtrlText = tools3000::core::ConfigManager::instance().get<std::string>(
+            "/hotkeys/Toggle Search Double Ctrl", doubleCtrlFallback.toString());
+        const auto doubleCtrlHotkey = doubleCtrlText.empty() ? tools3000::core::HotkeyDef{}
+            : tools3000::core::HotkeyDef::fromString(doubleCtrlText).value_or(doubleCtrlFallback);
 
         const auto folderSearchText = tools3000::core::ConfigManager::instance().get<std::string>(
             "/hotkeys/Search In Current Folder", "");
@@ -1763,14 +1750,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             if (!g_searchFeatureEnabled.load(std::memory_order_acquire)) {
                 return;
             }
-            HWND prevFg = GetForegroundWindow();
-            auto& cfg = tools3000::core::ConfigManager::instance();
-            if (cfg.get<bool>("/search/autoBypassFullscreen", true)) {
-                if (prevFg && tools3000::core::WinUtils::shouldBypassOverlaysForWindow(prevFg)) {
-                    LOG_INFO("前台处于全屏独占应用，自动免打扰跳过搜索窗口呼出: hwnd=0x{:X}", reinterpret_cast<uintptr_t>(prevFg));
-                    return;
-                }
-            }
+            // 用户显式按下呼出热键时必须始终响应；全屏免打扰仅用于触发角/手势等被动浮层，
+            // 不再静默吞掉 Alt+Space / 双击 Ctrl（全屏视频、演示或游戏中同样可呼出）。
             if (!forceCurrentFolderScope) {
                 toggleLauncherWithFallback();
             } else {
@@ -1791,6 +1772,14 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         tools3000::core::HotkeyManager::instance().registerHotkey("Toggle Search", searchHotkey, [toggleSearchSafe]() {
             toggleSearchSafe();
         });
+        if (!doubleCtrlHotkey.isEmpty() && !(doubleCtrlHotkey == searchHotkey)) {
+            tools3000::core::HotkeyManager::instance().registerHotkey(
+                "Toggle Search Double Ctrl", doubleCtrlHotkey, [toggleSearchSafe]() {
+                    toggleSearchSafe();
+                });
+        } else if (doubleCtrlHotkey == searchHotkey) {
+            LOG_INFO("[Hotkey] Toggle Search 已占用 Double+Ctrl，跳过重复的 Toggle Search Double Ctrl 别名");
+        }
         tools3000::core::HotkeyManager::instance().registerHotkey("Search In Current Folder", folderSearchHotkey, [openSearchWithScope]() {
             openSearchWithScope(true);
         });
@@ -1799,6 +1788,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             [](const tools3000::core::SearchStateChangedEvent& e) {
                 g_searchFeatureEnabled.store(e.enabled, std::memory_order_release);
                 tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search", e.enabled);
+                tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search Double Ctrl", e.enabled);
                 tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Search In Current Folder", e.enabled);
                 if (!e.enabled) {
                     tools3000::core::MainThreadDispatcher::instance().post([]() {
@@ -2150,8 +2140,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         cfg.set<bool>("/general/shellMenuShiftOnly", shiftOnly);
         cfg.set<bool>("/plugins/file_locksmith/enabled", enabled);
         const std::wstring verbLabel = tools3000::core::trW(
-            L"使用 Qiankun 查看文件占用/解锁",
-            L"Inspect File Locks with Qiankun");
+            L"使用乾坤查看文件占用/解锁",
+            L"Inspect File Locks with 乾坤");
         const bool ok = tools3000::core::FileLocksmithEngine::syncExplorerContextMenu(
             enabled, shiftOnly, tools3000::core::WinUtils::getExePath().wstring(), verbLabel);
         if (ok) {
@@ -2295,14 +2285,14 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             localtime_s(&tmBuffer, &in_time_t);
             std::wstring verW = tools3000::core::WinUtils::utf8ToWstring(tools3000::version::string());
             wchar_t defaultName[128];
-            swprintf_s(defaultName, L"Qiankun_Logs_v%ls_%04d%02d%02d_%02d%02d%02d.log",
+            swprintf_s(defaultName, L"乾坤_Logs_v%ls_%04d%02d%02d_%02d%02d%02d.log",
                        verW.c_str(),
                        tmBuffer.tm_year + 1900, tmBuffer.tm_mon + 1, tmBuffer.tm_mday,
                        tmBuffer.tm_hour, tmBuffer.tm_min, tmBuffer.tm_sec);
 
             tools3000::core::FileDialogRequest req;
             req.mode = tools3000::core::FileDialogMode::SaveFile;
-            req.title = tools3000::core::trWCstr(L"导出 Qiankun 诊断日志", L"Export Qiankun Diagnostic Logs");
+            req.title = tools3000::core::trWCstr(L"导出乾坤诊断日志", L"Export 乾坤 Diagnostic Logs");
             req.defaultExtension = L"log";
             req.defaultFileName = defaultName;
             req.filters = {
@@ -2335,7 +2325,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
 
         // 写入环境诊断头
         out << "=======================================================\n";
-        out << " Qiankun 诊断日志导出报告\n";
+        out << " 乾坤诊断日志导出报告\n";
         out << " 软件版本: " << tools3000::version::string() << "\n";
         out << " 进程 PID: " << GetCurrentProcessId() << "\n";
         out << "=======================================================\n\n";
@@ -4796,7 +4786,7 @@ static nlohmann::json gpuiHotkeysSettingsJson() {
     const auto clipboard = tools3000::clipboard::ClipboardManager::instance().getSettings();
     return {
         {"toggleClipboard", clipboard.hotkey},
-        {"toggleSearch", config.get<std::string>("/hotkeys/Toggle Search", "Double+Ctrl")},
+        {"toggleSearch", config.get<std::string>("/hotkeys/Toggle Search", "Alt+Space")},
         {"screenshot", config.get<std::string>("/hotkeys/Screenshot", "Shift+Win+S")},
         {"pasteQueuePaste", clipboard.pasteQueuePasteHotkey},
         {"pasteQueueRecord", clipboard.pasteQueueRecordHotkey},
@@ -5368,11 +5358,11 @@ static bool gpuiChooseClipboardHistoryFile(bool save, std::filesystem::path& out
     request.mode = save ? tools3000::core::FileDialogMode::SaveFile
                         : tools3000::core::FileDialogMode::OpenFile;
     request.filters = {
-        {L"Qiankun 剪贴板历史 (*.json)", L"*.json"},
+        {L"乾坤剪贴板历史 (*.json)", L"*.json"},
         {L"所有文件 (*.*)", L"*.*"},
     };
     request.defaultExtension = L"json";
-    if (save) request.defaultFileName = L"Qiankun-clipboard-history.json";
+    if (save) request.defaultFileName = L"乾坤-clipboard-history.json";
     request.title = save ? L"导出剪贴板历史" : L"导入剪贴板历史";
     const auto result = tools3000::core::OutOfProcessFileDialog::show(request);
     if (!result.accepted || result.selectedPath.empty()) return false;

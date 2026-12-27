@@ -297,7 +297,7 @@ bool DialogRibbonOverlay::init() {
     HWND createdHwnd = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         RIBBON_WINDOW_CLASS,
-        L"Qiankun Dialog Ribbon",
+        L"乾坤 Dialog Ribbon",
         WS_POPUP,
         0, 0, m_width, m_height,
         nullptr, nullptr, hInst, this);
@@ -2123,7 +2123,7 @@ bool DialogRibbonOverlay::ensureSearchPopupCreated() {
     HWND popup = CreateWindowExW(
         WS_EX_TOOLWINDOW,
         SEARCH_POPUP_WINDOW_CLASS,
-        L"Qiankun Dialog Quick Search",
+        L"乾坤 Dialog Quick Search",
         WS_POPUP | WS_CLIPCHILDREN,
         0, 0, m_searchPopupWidth, m_searchPopupHeight,
         nullptr, nullptr, hInst, this);

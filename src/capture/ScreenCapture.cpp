@@ -727,7 +727,7 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
                 tools3000::core::FileDialogRequest req;
                 req.mode = tools3000::core::FileDialogMode::SaveFile;
                 req.defaultExtension = defExt;
-                req.defaultFileName = std::wstring(L"Qiankun_LongCapture.") + defExt;
+                req.defaultFileName = std::wstring(L"乾坤_LongCapture.") + defExt;
                 req.initialFilterIndex = (defFmt == ImageFormat::JPEG) ? 2u
                                        : (defFmt == ImageFormat::BMP)  ? 3u
                                        : (defFmt == ImageFormat::WebP) ? 4u : 1u;
@@ -1166,7 +1166,7 @@ std::string ScreenCapture::generateSavePath(ImageFormat format) const {
     localtime_s(&localTime, &time_t);
 
     std::ostringstream oss;
-    oss << "Qiankun_"
+    oss << "乾坤_"
         << std::put_time(&localTime, "%Y%m%d_%H%M%S")
         << "_" << std::setfill('0') << std::setw(3) << ms.count()
         << "." << formatExtension(format);

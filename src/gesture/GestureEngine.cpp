@@ -767,8 +767,8 @@ void GestureEngine::inspectForegroundIntegrity(HWND hwnd) {
              pid);
 
     const wchar_t* message = tools3000::core::WinUtils::isSystemLanguageChinese()
-        ? L"当前窗口权限更高，鼠标手势无法作用。请在设置里以管理员身份重启 Qiankun。"
-        : L"This window runs at a higher privilege level, so mouse gestures cannot observe it. Restart Qiankun as administrator from Settings.";
+        ? L"当前窗口权限更高，鼠标手势无法作用。请在设置里以管理员身份重启乾坤。"
+        : L"This window runs at a higher privilege level, so mouse gestures cannot observe it. Restart 乾坤 as administrator from Settings.";
     tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{message});
 }
 

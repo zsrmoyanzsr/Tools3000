@@ -1719,12 +1719,12 @@ void UpdateChecker::broadcastStateLocked(bool emitLegacyResult, bool emitToast) 
         std::wstring message;
         if (readyToInstall) {
             message = isZh
-                ? L"Qiankun " + WinUtils::utf8ToWstring(s.latestVersion) + L" 更新已下载就绪，可一键安装"
-                : L"Qiankun " + WinUtils::utf8ToWstring(s.latestVersion) + L" update downloaded and ready to install";
+                ? L"乾坤 " + WinUtils::utf8ToWstring(s.latestVersion) + L" 更新已下载就绪，可一键安装"
+                : L"乾坤 " + WinUtils::utf8ToWstring(s.latestVersion) + L" update downloaded and ready to install";
         } else {
             message = isZh
-                ? L"Qiankun 有新版本可用: " + WinUtils::utf8ToWstring(s.latestVersion)
-                : L"A new Qiankun version is available: " + WinUtils::utf8ToWstring(s.latestVersion);
+                ? L"乾坤有新版本可用: " + WinUtils::utf8ToWstring(s.latestVersion)
+                : L"A new 乾坤 version is available: " + WinUtils::utf8ToWstring(s.latestVersion);
         }
         EventBus::instance().publish(ShowToastEvent{message});
     }
@@ -2198,7 +2198,7 @@ try {
     # 5. Guarantee portable.flag stays present so subsequent updates always stay in portable mode
     $flagPath = Join-Path $targetDir 'portable.flag'
     if (-not (Test-Path -LiteralPath $flagPath -PathType Leaf)) {
-        [System.IO.File]::WriteAllText($flagPath, "Qiankun Portable Edition", (New-Object System.Text.UTF8Encoding($false)))
+        [System.IO.File]::WriteAllText($flagPath, "乾坤 Portable Edition", (New-Object System.Text.UTF8Encoding($false)))
     }
     Write-UpdLog "[OK] Portable update copied $copiedCount files into $targetDir"
 

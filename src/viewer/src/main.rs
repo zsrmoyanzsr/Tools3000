@@ -383,7 +383,7 @@ fn main() {
 
     if flag_reg {
         match integration::register_user_file_associations() {
-            Ok(()) => show_message_box("Qiankun Picasa Viewer", s.reg_ok_body, false),
+            Ok(()) => show_message_box("乾坤图片查看器", s.reg_ok_body, false),
             Err(e) => show_message_box(s.reg_fail_title, &e, true),
         }
         return;
@@ -391,7 +391,7 @@ fn main() {
 
     if flag_unreg {
         match integration::unregister_user_file_associations() {
-            Ok(()) => show_message_box("Qiankun Picasa Viewer", s.unreg_ok_body, false),
+            Ok(()) => show_message_box("乾坤图片查看器", s.unreg_ok_body, false),
             Err(e) => show_message_box(s.unreg_fail_title, &e, true),
         }
         return;
@@ -477,7 +477,7 @@ fn main() {
     }
 
     if let Err(err) = app::ViewerApp::run(&abs_path, lang_override) {
-        show_message_box("Qiankun Picasa Viewer", &err, true);
+        show_message_box("乾坤图片查看器", &err, true);
     }
 }
 

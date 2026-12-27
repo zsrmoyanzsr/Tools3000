@@ -16,7 +16,7 @@
 namespace tools3000::core::gpui {
 
 // ─────────────────────────────────────────────────────────────────────────────
-// TaskbarSearchBox — Qiankun 任务栏搜索 pill
+// TaskbarSearchBox — 乾坤任务栏搜索 pill
 //
 // 自包含 Win32 分层窗口（WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
 // WS_EX_LAYERED），不抢焦点、不进入 Alt+Tab。绘制采用 GDI+ 预乘 alpha 位图 +

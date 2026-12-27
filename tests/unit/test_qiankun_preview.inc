@@ -478,6 +478,107 @@ TEST(QiankunPreviewTest, OfficeDocxPptxXlsxEpubRtfAndLegacy) {
     std::filesystem::remove_all(dir, ec);
 }
 
+TEST(QiankunPreviewTest, OfficeRendererReusesInstalledSuiteWhenAvailable) {
+    using tools3000::core::getQiankunPreview;
+    using namespace qiankun_preview_test;
+
+    std::error_code ec;
+    const auto dir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_QiankunPreview_LocalOffice_" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+
+    // 结构完整的 DOCX：LibreOffice / GenOffice 可据此生成真实分页 PDF。
+    const auto docxPath = dir / L"render-me.docx";
+    writeMinimalDeflatedZip(docxPath, {
+        {"[Content_Types].xml",
+         R"(<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>)"},
+        {"_rels/.rels",
+         R"(<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>)"},
+        {"word/document.xml",
+         R"(<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>乾坤文档预览测试</w:t></w:r></w:p><w:p><w:r><w:t>复用本机 Office 渲染为分页 PDF。</w:t></w:r></w:p></w:body></w:document>)"},
+    });
+
+    auto r = getQiankunPreview(toUtf8Path(docxPath), 0);
+    ASSERT_TRUE(r.value("success", false)) << r.value("error", "");
+    EXPECT_EQ(r.value("kind", ""), "office");
+    const std::string renderer = r["office"].value("renderer", "");
+    if (renderer.empty()) {
+        GTEST_SKIP() << "no supported local Office renderer (LibreOffice/GenOffice) is installed";
+    }
+    EXPECT_TRUE(renderer == "LibreOffice" || renderer == "GenOffice") << renderer;
+    ASSERT_TRUE(r["pdf"].is_object());
+    EXPECT_TRUE(r["pdf"].value("rendered", false));
+    EXPECT_GE(r["pdf"].value("pageCount", 0), 1);
+    EXPECT_EQ(r["pdf"].value("page", -1), 0);
+    EXPECT_GT(r["pdf"].value("width", 0), 0);
+    EXPECT_GT(r["pdf"].value("height", 0), 0);
+
+    const std::string imagePath = r["pdf"].value("imagePath", "");
+    ASSERT_FALSE(imagePath.empty());
+    const auto cachedPng = std::filesystem::path(WinUtils::utf8ToWstring(imagePath));
+    ASSERT_TRUE(std::filesystem::exists(cachedPng));
+    {
+        std::ifstream f(cachedPng, std::ios::binary);
+        uint8_t sig[8]{};
+        f.read(reinterpret_cast<char*>(sig), 8);
+        EXPECT_EQ(std::memcmp(sig, "\x89PNG\r\n\x1a\n", 8), 0);
+    }
+
+    // 页码越界夹紧到最后一页，重复请求命中同一 PNG 缓存。
+    const auto clamped = getQiankunPreview(toUtf8Path(docxPath), 99);
+    ASSERT_TRUE(clamped.value("success", false));
+    EXPECT_EQ(clamped["pdf"].value("page", -1),
+              clamped["pdf"].value("pageCount", 0) - 1);
+    const auto repeated = getQiankunPreview(toUtf8Path(docxPath), 0);
+    ASSERT_TRUE(repeated.value("success", false));
+    EXPECT_EQ(repeated["pdf"].value("imagePath", ""), imagePath);
+
+    // 若本机装有 GenOffice，强制走 GenOffice 后备路径并验证同样能产出分页 PDF。
+    wchar_t localAppData[MAX_PATH]{};
+    const DWORD localLen = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
+    const std::filesystem::path genExe = localLen > 0
+        ? std::filesystem::path(localAppData) / L"Programs" / L"GenOffice" / L"GenOffice.exe"
+        : std::filesystem::path{};
+    if (!genExe.empty() && std::filesystem::exists(genExe)) {
+        _putenv_s("TOOLS3000_PREVIEW_OFFICE_ENGINE", "genoffice");
+        const auto genResult = getQiankunPreview(toUtf8Path(docxPath), 0);
+        _putenv_s("TOOLS3000_PREVIEW_OFFICE_ENGINE", "");
+        ASSERT_TRUE(genResult.value("success", false)) << genResult.value("error", "");
+        EXPECT_EQ(genResult["office"].value("renderer", ""), "GenOffice");
+        EXPECT_TRUE(genResult["pdf"].value("rendered", false));
+    }
+
+    // 结构完整的 XLSX 保留更易读的表格视图，不强行换成缩小的页面图。
+    const auto xlsxPath = dir / L"render-sheet.xlsx";
+    writeMinimalDeflatedZip(xlsxPath, {
+        {"[Content_Types].xml",
+         R"(<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>)"},
+        {"_rels/.rels",
+         R"(<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>)"},
+        {"xl/workbook.xml",
+         R"(<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="乾坤表格" sheetId="1" r:id="rId1"/></sheets></workbook>)"},
+        {"xl/worksheets/sheet1.xml",
+         R"(<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>名称</t></is></c><c r="B1" t="inlineStr"><is><t>数值</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>乾坤引擎</t></is></c><c r="B2"><v>42</v></c></row></sheetData></worksheet>)"},
+    });
+    const auto sheet = getQiankunPreview(toUtf8Path(xlsxPath), 0);
+    ASSERT_TRUE(sheet.value("success", false)) << sheet.value("error", "");
+    EXPECT_TRUE(sheet["table"].is_object());
+    EXPECT_FALSE(sheet["pdf"].is_object());
+
+    // RTF 没有表格解析器，走本机 Office 渲染为分页 PDF。
+    const auto rtfPath = dir / L"render-me.rtf";
+    writeText(rtfPath,
+              "{\\rtf1\\ansi\\deff0 {\\fonttbl {\\f0 Arial;}}\\f0\\fs28 "
+              "乾坤 Office 预览\\par 第二行}");
+    const auto rtf = getQiankunPreview(toUtf8Path(rtfPath), 0);
+    ASSERT_TRUE(rtf.value("success", false)) << rtf.value("error", "");
+    EXPECT_FALSE(rtf["office"].value("renderer", "").empty());
+    EXPECT_TRUE(rtf["pdf"].value("rendered", false));
+
+    std::filesystem::remove_all(dir, ec);
+}
+
 TEST(QiankunPreviewTest, PdfRendersToCacheAndHandlesInvalid) {
     using tools3000::core::getQiankunPreview;
     using namespace qiankun_preview_test;

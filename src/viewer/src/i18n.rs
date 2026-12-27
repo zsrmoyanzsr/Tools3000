@@ -417,7 +417,7 @@ impl ViewerStrings {
 
 // ─── 1. 简体中文 (zh-CN) ───────────────────────────────────────────────────────
 pub const STRINGS_ZH_CN: ViewerStrings = ViewerStrings {
-    open_dialog_title: "选择要浏览的图片 - Qiankun Picasa Viewer",
+    open_dialog_title: "选择要浏览的图片 - 乾坤图片查看器",
     open_filter_images: "所有支持的图片 (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
     open_filter_all: "所有文件",
     no_viewable_images: "目标路径不存在可浏览的图像文件",
@@ -526,7 +526,7 @@ pub const STRINGS_ZH_CN: ViewerStrings = ViewerStrings {
     menu_delete_recycle: "移入回收站\tDel",
     menu_close: "关闭\tEsc",
 
-    assoc_dlg_title: "设为默认图片查看器与文件关联 - Qiankun Picasa Viewer",
+    assoc_dlg_title: "设为默认图片查看器与文件关联 - 乾坤图片查看器",
     assoc_dlg_subtitle: "勾选希望用本软件打开的图片格式。关联生效后，文件夹中的图片文件图标将变为经典的 Picasa 拍立得相纸图标：",
     assoc_scope_badge: "Rust 复刻 · 仅看图（非原版全功能）",
     assoc_icon_caption: "关联后图片文件图标",
@@ -580,7 +580,7 @@ pub const STRINGS_ZH_CN: ViewerStrings = ViewerStrings {
 
 // ─── 2. 繁體中文 (zh-TW) ───────────────────────────────────────────────────────
 pub const STRINGS_ZH_TW: ViewerStrings = ViewerStrings {
-    open_dialog_title: "選擇要瀏覽的圖片 - Qiankun Picasa Viewer",
+    open_dialog_title: "選擇要瀏覽的圖片 - 乾坤圖片檢視器",
     open_filter_images: "所有支援的圖片 (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
     open_filter_all: "所有檔案",
     no_viewable_images: "目標路徑不存在可瀏覽的影像檔案",
@@ -689,7 +689,7 @@ pub const STRINGS_ZH_TW: ViewerStrings = ViewerStrings {
     menu_delete_recycle: "移至資源回收筒\tDel",
     menu_close: "關閉\tEsc",
 
-    assoc_dlg_title: "設為預設圖片檢視器與檔案關聯 - Qiankun Picasa Viewer",
+    assoc_dlg_title: "設為預設圖片檢視器與檔案關聯 - 乾坤圖片檢視器",
     assoc_dlg_subtitle: "勾選希望由本軟體開啟的圖片格式。關聯生效後，資料夾中的圖片檔案圖示將變為經典的 Picasa 拍立得相紙圖示：",
     assoc_scope_badge: "Rust 復刻 · 僅看圖（非原版全功能）",
     assoc_icon_caption: "關聯後圖片檔案圖示",
@@ -743,11 +743,11 @@ pub const STRINGS_ZH_TW: ViewerStrings = ViewerStrings {
 
 // ─── 3. English (en-US) ────────────────────────────────────────────────────────
 pub const STRINGS_EN_US: ViewerStrings = ViewerStrings {
-    open_dialog_title: "Select Image - Qiankun Picasa Viewer",
+    open_dialog_title: "Select Image - Qiankun Image Viewer",
     open_filter_images: "All Supported Images (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
     open_filter_all: "All Files",
     no_viewable_images: "No viewable image files found at target path",
-    reg_ok_body: "Registered in Open With for the current user.\nYou can set Qiankun Picasa Viewer as default in Windows Default Apps.",
+    reg_ok_body: "Registered in Open With for the current user.\nYou can set Qiankun Image Viewer as default in Windows Default Apps.",
     reg_fail_title: "Registration Failed",
     unreg_ok_body: "Removed user image file associations.",
     unreg_fail_title: "Unregister Failed",
@@ -852,7 +852,7 @@ pub const STRINGS_EN_US: ViewerStrings = ViewerStrings {
     menu_delete_recycle: "Move to Recycle Bin\tDel",
     menu_close: "Close\tEsc",
 
-    assoc_dlg_title: "Default Image Viewer & File Associations - Qiankun Picasa Viewer",
+    assoc_dlg_title: "Default Image Viewer & File Associations - Qiankun Image Viewer",
     assoc_dlg_subtitle: "Select the image formats to open with this viewer. Associated files in Explorer will display the classic Picasa Polaroid photo icon:",
     assoc_scope_badge: "Rust Recreation · Viewer Only",
     assoc_icon_caption: "Associated File Icon",
@@ -906,7 +906,7 @@ pub const STRINGS_EN_US: ViewerStrings = ViewerStrings {
 
 // ─── 4. 日本語 (ja-JP) ─────────────────────────────────────────────────────────
 pub const STRINGS_JA_JP: ViewerStrings = ViewerStrings {
-    open_dialog_title: "画像を選択 - Qiankun Picasa Viewer",
+    open_dialog_title: "画像を選択 - 乾坤画像ビューア",
     open_filter_images: "対応しているすべての画像 (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
     open_filter_all: "すべてのファイル",
     no_viewable_images: "表示可能な画像ファイルが見つかりません",
@@ -1015,7 +1015,7 @@ pub const STRINGS_JA_JP: ViewerStrings = ViewerStrings {
     menu_delete_recycle: "ごみ箱へ移動\tDel",
     menu_close: "閉じる\tEsc",
 
-    assoc_dlg_title: "既定の画像ビューアーとファイルの関連付け - Qiankun Picasa Viewer",
+    assoc_dlg_title: "既定の画像ビューアーとファイルの関連付け - 乾坤画像ビューア",
     assoc_dlg_subtitle: "このビューアーで開く画像形式を選択してください。関連付け後、エクスプローラーの画像アイコンが定番の Picasa ポラロイドアイコンに変わります：",
     assoc_scope_badge: "Rust 再現・軽量ビューアー専用",
     assoc_icon_caption: "関連付け後の画像アイコン",
@@ -1069,7 +1069,7 @@ pub const STRINGS_JA_JP: ViewerStrings = ViewerStrings {
 
 // ─── 5. 한국어 (ko-KR) ─────────────────────────────────────────────────────────
 pub const STRINGS_KO_KR: ViewerStrings = ViewerStrings {
-    open_dialog_title: "볼 이미지 선택 - Qiankun Picasa Viewer",
+    open_dialog_title: "볼 이미지 선택 - Qiankun 이미지 뷰어",
     open_filter_images: "지원되는 모든 이미지 (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
     open_filter_all: "모든 파일",
     no_viewable_images: "대상 경로에 표시할 수 있는 이미지 파일이 없습니다",
@@ -1178,7 +1178,7 @@ pub const STRINGS_KO_KR: ViewerStrings = ViewerStrings {
     menu_delete_recycle: "휴지통으로 이동\tDel",
     menu_close: "닫기\tEsc",
 
-    assoc_dlg_title: "기본 이미지 뷰어 및 파일 연결 설정 - Qiankun Picasa Viewer",
+    assoc_dlg_title: "기본 이미지 뷰어 및 파일 연결 설정 - Qiankun 이미지 뷰어",
     assoc_dlg_subtitle: "이 뷰어로 열 이미지 형식을 선택하세요. 연결이 적용되면 탐색기의 이미지 아이콘이 클래식 Picasa 폴라로이드 사진 아이콘으로 변경됩니다:",
     assoc_scope_badge: "Rust 재구현 · 경량 뷰어 전용",
     assoc_icon_caption: "연결된 이미지 파일 아이콘",
@@ -1232,7 +1232,7 @@ pub const STRINGS_KO_KR: ViewerStrings = ViewerStrings {
 
 // ─── 6. Русский (ru-RU) ────────────────────────────────────────────────────────
 pub const STRINGS_RU_RU: ViewerStrings = ViewerStrings {
-    open_dialog_title: "Выберите изображение - Qiankun Picasa Viewer",
+    open_dialog_title: "Выберите изображение - Просмотрщик изображений Qiankun",
     open_filter_images: "Все поддерживаемые изображения (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
     open_filter_all: "Все файлы",
     no_viewable_images: "В указанном пути нет поддерживаемых изображений",
@@ -1341,7 +1341,7 @@ pub const STRINGS_RU_RU: ViewerStrings = ViewerStrings {
     menu_delete_recycle: "Удалить в Корзину\tDel",
     menu_close: "Закрыть\tEsc",
 
-    assoc_dlg_title: "Просмотрщик по умолчанию и ассоциации файлов - Qiankun Picasa Viewer",
+    assoc_dlg_title: "Просмотрщик по умолчанию и ассоциации файлов - Просмотрщик изображений Qiankun",
     assoc_dlg_subtitle: "Выберите форматы изображений для открытия в этой программе. После применения файлы получат классический значок фотографии Picasa:",
     assoc_scope_badge: "На Rust · Только просмотрщик",
     assoc_icon_caption: "Значок связанных файлов",
@@ -1395,7 +1395,7 @@ pub const STRINGS_RU_RU: ViewerStrings = ViewerStrings {
 
 // ─── 7. Português - Brasil (pt-BR) ─────────────────────────────────────────────
 pub const STRINGS_PT_BR: ViewerStrings = ViewerStrings {
-    open_dialog_title: "Selecionar imagem - Qiankun Picasa Viewer",
+    open_dialog_title: "Selecionar imagem - Visualizador de Imagens Qiankun",
     open_filter_images: "Todas as imagens suportadas (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
     open_filter_all: "Todos os arquivos",
     no_viewable_images: "Nenhum arquivo de imagem encontrado no caminho",
@@ -1504,7 +1504,7 @@ pub const STRINGS_PT_BR: ViewerStrings = ViewerStrings {
     menu_delete_recycle: "Mover para a Lixeira\tDel",
     menu_close: "Fechar\tEsc",
 
-    assoc_dlg_title: "Visualizador padrão e associações de arquivos - Qiankun Picasa Viewer",
+    assoc_dlg_title: "Visualizador padrão e associações de arquivos - Visualizador de Imagens Qiankun",
     assoc_dlg_subtitle: "Selecione os formatos de imagem para abrir neste visualizador. Os arquivos exibirão o clássico ícone Polaroid do Picasa:",
     assoc_scope_badge: "Recriação Rust · Apenas Visualizador",
     assoc_icon_caption: "Ícone de arquivo associado",
@@ -1558,7 +1558,7 @@ pub const STRINGS_PT_BR: ViewerStrings = ViewerStrings {
 
 // ─── 8. Español (es-ES) ────────────────────────────────────────────────────────
 pub const STRINGS_ES_ES: ViewerStrings = ViewerStrings {
-    open_dialog_title: "Seleccionar imagen - Qiankun Picasa Viewer",
+    open_dialog_title: "Seleccionar imagen - Visor de imágenes Qiankun",
     open_filter_images: "Todas las imágenes compatibles (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
     open_filter_all: "Todos los archivos",
     no_viewable_images: "No se encontraron archivos de imagen en la ruta",
@@ -1667,7 +1667,7 @@ pub const STRINGS_ES_ES: ViewerStrings = ViewerStrings {
     menu_delete_recycle: "Mover a la papelera\tDel",
     menu_close: "Cerrar\tEsc",
 
-    assoc_dlg_title: "Visor predeterminado y asociación de archivos - Qiankun Picasa Viewer",
+    assoc_dlg_title: "Visor predeterminado y asociación de archivos - Visor de imágenes Qiankun",
     assoc_dlg_subtitle: "Seleccione los formatos de imagen que abrirá este visor. Los archivos mostrarán el clásico icono Polaroid de Picasa:",
     assoc_scope_badge: "Recreación Rust · Solo Visor",
     assoc_icon_caption: "Icono de archivo asociado",

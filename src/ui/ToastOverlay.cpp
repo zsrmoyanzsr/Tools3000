@@ -662,7 +662,7 @@ LRESULT CALLBACK ToastOverlay::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LP
             case WM_GETOBJECT:
                 return tools3000::core::accessibility::respondToOverlayUiaGetObject(
                     hwnd, wParam, lParam,
-                    {L"Tools3000.Toast", L"Qiankun notification",
+                    {L"Tools3000.Toast", L"乾坤 notification",
                      tools3000::core::accessibility::OverlayUiaRole::Status, true});
             case WM_TIMER: {
                 if (self) {

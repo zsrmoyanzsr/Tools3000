@@ -27,7 +27,7 @@ namespace tools3000::core::gpui {
 namespace {
 
 constexpr wchar_t kTaskbarBoxClass[] = L"Tools3000_TaskbarSearchBox";
-constexpr wchar_t kTaskbarBoxTitle[] = L"Qiankun Search";
+constexpr wchar_t kTaskbarBoxTitle[] = L"乾坤 Search";
 // Test-only activation message used by isolated acceptance runs; gated by TOOLS3000_ALLOW_INJECTED_KEYBOARD.
 constexpr UINT kTaskbarBoxTestActivateMsg = WM_APP + 191;
 
@@ -929,7 +929,7 @@ void TaskbarSearchBox::drawIntoSurface() {
                     format.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
                     const Gdiplus::RectF layout(textLeft, pill.Y + 0.5f * press, avail, pill.Height);
                     Gdiplus::RectF measured{};
-                    const wchar_t* text = L"搜索 Qiankun";
+                    const wchar_t* text = L"搜索乾坤";
                     g.MeasureString(text, -1, &font, layout, &format, &measured);
                     if (measured.Width > avail) {
                         text = L"搜索";

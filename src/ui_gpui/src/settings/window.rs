@@ -1008,7 +1008,7 @@ impl SettingsView {
                 view.about_message = Some(match result {
                     Ok(true) => (
                         true,
-                        format!("已恢复备份 {name}。请重启 Qiankun 使配置完全生效。"),
+                        format!("已恢复备份 {name}。请重启乾坤使配置完全生效。"),
                     ),
                     Ok(false) => (true, format!("已恢复备份 {name}。")),
                     Err(error) => (false, format!("恢复备份失败：{error}")),
@@ -1195,7 +1195,7 @@ impl Render for SettingsView {
                         .line_height(px(24.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(pal.text.to_rgb_u32()))
-                        .child("Qiankun"),
+                        .child("乾坤"),
                 )
                 .child(
                     div()
@@ -1323,7 +1323,7 @@ impl Render for SettingsView {
                         view.quit(cx);
                     }
                 }))
-                .child("退出 Qiankun"),
+                .child("退出乾坤"),
         );
         let page_generation = self.page_generation;
         let header = div()
@@ -2461,7 +2461,7 @@ fn general_page(
                 ),
                 setting_row(
                     "隐藏托盘图标",
-                    "在系统托盘中隐藏 Qiankun 图标",
+                    "在系统托盘中隐藏乾坤图标",
                     toggle(
                         cx,
                         view,
@@ -3742,7 +3742,7 @@ fn about_page(
         ),
         setting_row(
             "打开日志目录",
-            "在资源管理器中打开 Qiankun 日志目录",
+            "在资源管理器中打开乾坤日志目录",
             action_button(
                 cx,
                 view,
@@ -3765,7 +3765,7 @@ fn about_page(
         if view.backups_loading {
             "正在读取备份列表…"
         } else if view.backups_loaded {
-            "恢复前会自动留存安全备份；恢复后需要重启 Qiankun"
+            "恢复前会自动留存安全备份；恢复后需要重启乾坤"
         } else {
             "从宿主读取可恢复的配置备份"
         },
@@ -3830,7 +3830,7 @@ fn about_page(
                 .gap_2()
                 .text_color(rgb(pal.muted.to_rgb_u32()))
                 .child(ui_kit::spinner(16.))
-                .child("正在恢复配置备份，请不要关闭 Qiankun…"),
+                .child("正在恢复配置备份，请不要关闭乾坤…"),
         );
     }
     let backups = view.backups.clone();
@@ -3904,7 +3904,7 @@ fn about_page(
                                 .text_size(px(typography::SETTINGS_CAPTION_SIZE))
                                 .line_height(px(typography::SETTINGS_CAPTION_LINE))
                                 .text_color(rgb(pal.danger_text.to_rgb_u32()))
-                                .child("这会覆盖当前 config.json（宿主会先留存安全备份），恢复后需要重启 Qiankun 才能完全生效。"),
+                                .child("这会覆盖当前 config.json（宿主会先留存安全备份），恢复后需要重启乾坤才能完全生效。"),
                         ),
                 )
                 .child(
