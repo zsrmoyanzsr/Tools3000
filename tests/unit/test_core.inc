@@ -1821,11 +1821,11 @@ TEST(TrayIconTest, ProductionClassStateMachineAndCallbacks) {
     tray.setGesturePaused(true);
     EXPECT_TRUE(tray.isGesturePaused());
     // 手势已从 GPUI 迁移范围舍去，原生托盘不再展示暂停入口，但底层暂停状态仍须可查询。
-    EXPECT_TRUE(tray.tooltip().find(L"Tools3000") != std::wstring::npos);
+    EXPECT_TRUE(tray.tooltip().find(L"乾坤") != std::wstring::npos);
 
     tray.setGesturePaused(false);
     EXPECT_FALSE(tray.isGesturePaused());
-    EXPECT_TRUE(tray.tooltip().find(L"Tools3000") != std::wstring::npos);
+    EXPECT_TRUE(tray.tooltip().find(L"乾坤") != std::wstring::npos);
 
     // 2. 主题自适应图标刷新测试 (确保高频刷新安全不崩溃)
     EXPECT_NO_THROW(tray.refreshThemeIcon());

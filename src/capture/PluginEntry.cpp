@@ -14,6 +14,7 @@
 #include "core/translate/TranslationService.h"
 #include "core/utils/UiThreadJoin.h"
 #include "capture/ScreenCapture.h"
+#include "capture/CaptureInteractionPolicy.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/ScreenRecorder.h"
 #include "capture/WgcWindowCaptureBackend.h"
@@ -78,7 +79,8 @@ std::string timestampedPath(const std::string& directory, const char* prefix,
     name << prefix << std::put_time(&local, "%Y%m%d_%H%M%S") << '_'
          << std::setfill('0') << std::setw(3) << ms.count() << extension;
     const auto dir = tools3000::core::WinUtils::utf8ToWstring(directory);
-    return tools3000::core::WinUtils::wstringToUtf8((std::filesystem::path(dir) / name.str()).wstring());
+    return tools3000::core::WinUtils::wstringToUtf8(
+        joinUtf8FileName(std::filesystem::path(dir), name.str()).wstring());
 }
 
 ImageFormat imageFormatFromConfig(const std::string& value) {

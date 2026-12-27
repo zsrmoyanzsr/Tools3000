@@ -1177,7 +1177,8 @@ std::string ScreenCapture::generateSavePath(ImageFormat format) const {
     const std::string legacyDir = config.get<std::string>("/capture/savePath", "");
     const std::filesystem::path saveDir = resolveCaptureSaveDirectoryPath(
         configuredDir, legacyDir, tools3000::core::WinUtils::getAppDataDirectory());
-    return tools3000::core::WinUtils::wstringToUtf8((saveDir / oss.str()).wstring());
+    return tools3000::core::WinUtils::wstringToUtf8(
+        joinUtf8FileName(saveDir, oss.str()).wstring());
 }
 
 std::string ScreenCapture::formatExtension(ImageFormat format) {

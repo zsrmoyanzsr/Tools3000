@@ -103,6 +103,18 @@ inline std::filesystem::path resolveCaptureSaveDirectoryPath(
     return appDataDir / L"Screenshots";
 }
 
+/// 把 UTF-8 文件名拼接到目录路径。
+/// Windows 下 std::filesystem::path 的窄字符构造按系统 ANSI 代码页解释，
+/// 直接拼接含中文（如“乾坤_”）的 UTF-8 窄字符串会产生乱码文件名；
+/// 统一先转成 UTF-16 再拼接，确保中文文件名在任何系统区域设置下都正确。
+inline std::filesystem::path joinUtf8FileName(
+    const std::filesystem::path& directory,
+    std::string_view utf8FileName) {
+    if (utf8FileName.empty()) return directory;
+    return directory /
+           tools3000::core::WinUtils::utf8ToWstring(std::string(utf8FileName));
+}
+
 /// 判定双击事件的唯一权威路由策略，彻底阻断标注创作或点击工具栏时误触发自动保存退出
 inline DoubleClickIntent resolveDoubleClickIntent(
     const CaptureState& state,
