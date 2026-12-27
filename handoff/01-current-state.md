@@ -1,6 +1,6 @@
 # 当前状态
 
-核对时间：2026-12-27 16:41（Asia/Shanghai）。生产已部署 **乾坤（PR #83 可用性修复 + 本机 Office 预览 + PR #85 截图文件名编码修复）**，以 `--silent` 运行。修复、全量测试与部署核对见 [35-qiankun-usability-office.md](35-qiankun-usability-office.md)；上一轮性能优化与部署见 [34-qiankun-perf-deploy.md](34-qiankun-perf-deploy.md)；功能批次见 [33-qiankun-feature-batch.md](33-qiankun-feature-batch.md)。
+核对时间：2026-12-27 23:56（Asia/Shanghai）。生产已部署 **乾坤（对照 Win顺打磨批次 PR #87–#91）**，以 `--silent` 运行。改动、全量测试与部署核对见 [36-qiankun-vs-winshun.md](36-qiankun-vs-winshun.md)；上一轮性能优化与部署见 [34-qiankun-perf-deploy.md](34-qiankun-perf-deploy.md)；功能批次见 [33-qiankun-feature-batch.md](33-qiankun-feature-batch.md)。
 
 > 本文记录当前生产部署与代码状态。生产实例仍以 `--silent` 运行，没有逐项打开生产窗口做人工操作；动态交互证据来自与生产 exe 同 tree 构建的隔离 staging。
 
@@ -10,22 +10,22 @@
 | --- | --- |
 | 可执行文件 | `D:\project\grok\tools3000\deploy_dist\Tools3000.exe` |
 | 参数 | `--silent` |
-| PID | **2388** |
-| 启动时间 | 2026-12-27 16:40:50（UTC+8） |
-| 启动方式 | 部署后手动 `Start-Process --silent`；计划任务 `\Tools3000\Autorun for Admin` 保持 `Ready`，指向同一路径与参数 |
+| PID | **23096** |
+| 启动时间 | 2026-12-27 23:55:21（UTC+8） |
+| 启动方式 | 执行计划任务 `\Tools3000\Autorun for Admin`（动作 `deploy_dist\Tools3000.exe --silent`，工作目录 `deploy_dist`） |
 | GPUI 模式 | 日志 `GPUI host runtime starting: mode=auto, generation=1` |
 | GPUI 就绪 | 日志 `GPUI ready: capabilities=0x7` |
 | 默认热键 | `Toggle Search = Alt+Space`、`Toggle Search Double Ctrl = Double+Ctrl`（独立别名）、`Toggle Spotlight = Double+Alt`、`Toggle Clipboard = Win+V` |
-| `Tools3000.exe` | SHA-256 `72995ABE8D7E5C9887452241C1490E4381B2BAE552C39D6A0F2C3EE9B38EF9F4`，与构建一致；`ProductName='乾坤'` |
-| `Tools3000Core.dll` | SHA-256 `18D45B099BBC0FAEB0BFA4730C146182C8FE698509390BCDD511AB553D5BA940`，与构建一致 |
-| `Tools3000_Service.exe` | SHA-256 `842440795DC2037DF65AB3E4CC5E4DEB179DF2873B16AC1A83CEEA9791F38F0A`，与构建一致 |
+| `Tools3000.exe` | SHA-256 `AF5672DFC73AD33A5D2346C4B7D67AB77CB0C3DD344D5BBCDB183AA0BD20E79A`，与构建一致；`ProductName='乾坤'` |
+| `Tools3000Core.dll` | SHA-256 `1E57060A1891D800D2D4DBE9D46ED8D6563C3A8A4EEDDA5F0C41CA4DC15E78F0`，与构建一致 |
+| `Tools3000_Service.exe` | SHA-256 `6A08B663FA9D6A61F77E9B66E52BD0A4301EA0D0EAA6C6321952216D70F02FEE`，与构建一致 |
 | 部署包 | `deploy_dist` 共 **52 个文件** |
 | 插件 | 仅 `capture` / `search` / `dialogenhancer` 3 个插件；无 Keycast / WindowKit / Gesture 残留 |
 | 任务栏 pill | 默认禁用；`Tools3000_TaskbarSearchBox` 窗口数量 0（仅显式设置 `/search/taskbarSearchBox=true` 才创建） |
-| 真实配置 SHA-256 | `1C1BCA974E5A6BE886A5C929044AAD87C13FC3D8653F996459EE690FC8B7A267`（本次重启未改配置；相对 14:22 仅 14:30 用户截图产生的 `capture/regionHistoryItems` 正常更新） |
-| 本次部署前备份 | `D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\qiankun-20261227-164042\deploy_dist`（52 个文件）及 `config.before.json` |
+| 真实配置 SHA-256 | `27B6D8F9098F37A21C313EE3261229A64940A888C4D46D1E630DB56EB2A9FD85`（部署前后与 `config.before.json` 一致；`Toggle Search=Alt+Space`、`Toggle Spotlight=Double+Alt` 保持生效） |
+| 本次部署前备份 | `D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\qiankun-20261227-232322\deploy_dist`（52 个文件）及 `config.before.json` |
 
-PR #85 部署前生产 PID 31000 已不在运行（用户使用后退出，未强杀）。新版本 16:40:50 启动后仅 `Tools3000.exe` 一个生产进程；未触发搜索服务（`Tools3000_Service` 进程数 0）。空闲采样 WS 2.4 MB、Private 70.8 MB、累计 CPU 0.27s。
+部署前原生产 PID 33944 已优雅关闭，新版本 23:55:21 启动后仅 `Tools3000.exe` 一个生产进程；未触发搜索服务（`Tools3000_Service` 进程数 0）。空闲采样 WS 3.0 MB、Private 71.3 MB、45 线程、477 句柄；所有窗口隐藏，无 `Tools3000_TaskbarSearchBox`；启动日志 0 error / 0 warning。
 
 
 ## `--silent`
@@ -47,7 +47,7 @@ PR #85 部署前生产 PID 31000 已不在运行（用户使用后退出，未�
 - **外观**：深色/浅色/跟随系统 × 5 强调色 × 舒适/紧凑；`appearance.changed` 刷新已打开的启动器/剪贴板/设置与原生标题栏。
 - 原生 Win32 窗口仍保留为回退路径，但不再是生产日常入口。
 
-完整功能与模块见 [04-ui.md](04-ui.md)、[33-qiankun-feature-batch.md](33-qiankun-feature-batch.md)、[34-qiankun-perf-deploy.md](34-qiankun-perf-deploy.md) 与 [35-qiankun-usability-office.md](35-qiankun-usability-office.md)。
+完整功能与模块见 [04-ui.md](04-ui.md)、[33-qiankun-feature-batch.md](33-qiankun-feature-batch.md)、[34-qiankun-perf-deploy.md](34-qiankun-perf-deploy.md)、[35-qiankun-usability-office.md](35-qiankun-usability-office.md) 与 [36-qiankun-vs-winshun.md](36-qiankun-vs-winshun.md)。
 
 ## 性能基线（2026-12-27）
 
