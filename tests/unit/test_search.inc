@@ -4990,6 +4990,41 @@ TEST(LauncherBackendTest, MixedCategoryHonorsTotalLimit) {
     EXPECT_LE(result.rows.size(), 8u);
 }
 
+TEST(LauncherBackendTest, GeneralQueryMixesSystemCommandsWithoutCmdPrefix) {
+    tools3000::search::LauncherBackend backend;
+    auto hasCommand = [](const tools3000::search::LauncherQueryResult& result,
+                         std::string_view expectedPath) {
+        for (const auto& row : result.rows) {
+            if (row.resultType == "command" && row.path == expectedPath) return true;
+        }
+        return false;
+    };
+
+    const auto bluetooth = backend.query("蓝牙", "all", 0, /*inlineFileResults=*/true);
+    EXPECT_TRUE(hasCommand(bluetooth, "cmd://bluetooth"));
+    const auto mute = backend.query("静音", "all", 0, /*inlineFileResults=*/true);
+    EXPECT_TRUE(hasCommand(mute, "cmd://mute"));
+    for (const auto& row : mute.rows) {
+        if (row.path == "cmd://mute") {
+            // Command labels are not file paths: keep the full "静音 / 取消静音"
+            // title instead of leaf-stripping it after the slash.
+            EXPECT_NE(row.title.find("静音"), std::string::npos);
+            EXPECT_NE(row.title.find("取消静音"), std::string::npos);
+        }
+    }
+    const auto appCategory = backend.query("音量", "app", 0, /*inlineFileResults=*/true);
+    EXPECT_TRUE(hasCommand(appCategory, "cmd://volup") ||
+                hasCommand(appCategory, "cmd://voldown"));
+
+    // Explicit app:/file: queries and the file category must not mix commands.
+    const auto explicitApp = backend.query("app:蓝牙", "all", 0, true);
+    EXPECT_FALSE(hasCommand(explicitApp, "cmd://bluetooth"));
+    const auto fileCategory = backend.query("蓝牙", "file", 0, true);
+    for (const auto& row : fileCategory.rows) {
+        EXPECT_NE(row.resultType, "command");
+    }
+}
+
 TEST(LauncherPinTest, NormalizesPathIdentityBeforeIdAndTitle) {
     tools3000::search::LauncherRow row;
     row.id = "app:first";
