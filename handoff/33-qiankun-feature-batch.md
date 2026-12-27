@@ -1,13 +1,13 @@
 # Qiankun 功能批次：内置 NTFS 搜索、预览、任务栏搜索框与完整改名
 
-写于 2026-12-27（Asia/Shanghai）。分支 `feat/qiankun-rename`，基线 `f07a7e23b20a16ff016f7ce92bdcc19f9f247507`，PR [#80](https://github.com/zsrmoyanzsr/Tools3000/pull/80)。
+写于 2026-12-27（Asia/Shanghai）。分支 `feat/qiankun-rename`，基线 `f07a7e23b20a16ff016f7ce92bdcc19f9f247507`，PR [#80](https://github.com/zsrmoyanzsr/Tools3000/pull/80)（已合并）。后续性能优化 PR [#81](https://github.com/zsrmoyanzsr/Tools3000/pull/81) 与生产部署见 [34-qiankun-perf-deploy.md](34-qiankun-perf-deploy.md)。
 
 ## 结论
 
 - 产品可见名称统一为 **Qiankun（袖里乾坤）**；内部二进制名、配置目录、命名管道、互斥体、注册表兼容键、计划任务、插件 DLL 名、CLI 名、仓库名保持不变。
 - GPUI 启动器已接入**内置 NTFS 索引搜索**（不依赖 Everything），支持文件/内容内联结果、中文与拼音/同音字容错、通配符/`ext:`/正则/全文查询、搜索面板筛选排序与大图视图、内置预览窗格。
 - 新增**任务栏搜索 pill**与 **Double+Ctrl 默认呼出**（Toggle Search=`Double+Ctrl`，Toggle Spotlight=`Double+Alt`，一次性迁移）。
-- 已完成隔离构建、单测、真实隔离桌面验收；**生产 `deploy_dist` 未重新部署，生产 PID 9876 未触碰**。
+- 已完成隔离构建、单测、真实隔离桌面验收；本批次编写时生产 `deploy_dist` 未重新部署。随后按用户授权完成性能优化（PR #81）并部署到生产 PID **30256**，部署核对见 [34-qiankun-perf-deploy.md](34-qiankun-perf-deploy.md)。
 
 ## 功能实现
 
@@ -106,7 +106,7 @@ pwsh -NoProfile -File D:\project\grok\tools3000\.tools3000-test-cache\build-qian
 - 使用独立 `%TEMP%\qiankun-accept-*` 沙箱、隔离 `TOOLS3000_DATA_ROOT` / `APPDATA` / `LOCALAPPDATA` / `TOOLS3000_SERVICE_DB_PATH`。
 - GPUI 主验收在 `CreateDesktopW` 私有桌面运行，不切真实前台、不移动真实鼠标。
 - 任务栏 pill 验收在真实桌面创建 `--silent` 隔离实例，只检查窗口样式与前台未变化，不点击真实桌面。
-- 验收结束清理自有隔离进程与沙箱，不触碰生产 PID 9876、`deploy_dist`、真实配置或真实数据库。
+- 验收结束清理自有隔离进程与沙箱，当时未触碰生产 PID 9876、`deploy_dist`、真实配置或真实数据库。
 
 通过项（`ACCEPTANCE_EXIT=0`）：
 
@@ -129,12 +129,11 @@ pwsh -NoProfile -File D:\project\grok\tools3000\.tools3000-test-cache\build-qian
 8. **任务栏 pill 激活回调**：通过门控测试消息调用同一激活回调，启动器隐藏并再次显示（`15-taskbar-activate-show.png`）；真实桌面 pill 实测 `rect=1834,1392 212×40`、`exStyle=0x8080088`（`WS_EX_NOACTIVATE|LAYERED|TOOLWINDOW`），前台窗口未变化（`13-taskbar-pill.png`）。
 9. **品牌证据**：可执行文件元数据 `ProductName='Qiankun'`、`FileDescription='Qiankun Desktop Search & Productivity Toolkit'`；私有桌面打开设置窗口标题 `Qiankun 设置`，截图 `16-settings-qiankun.png`。
 
-## 生产完整性与未部署说明
+## 生产部署状态（后续记录）
 
-- 生产进程 PID **9876** 仍运行 `D:\project\grok\tools3000\deploy_dist\Tools3000.exe --silent`（启动于 2026-12-26 02:12:54），未停止、未重启、未触碰。
-- `deploy_dist` 仍为 **52** 个文件；`Tools3000.exe` SHA-256 仍为 `E62D8C0154310D9B87E3351AA6D1642563D61BF053E84BDB16DF7C2B6311CAEF`，`Tools3000Core.dll` SHA-256 仍为 `00462B427E71F92E2C860D73BFCB7F65500E21784ED69D41A18FE29D83698D99`，与既有部署一致。
-- 未修改真实配置、真实用户数据库或计划任务；未执行部署脚本。
-- **重新部署到生产需要用户明确授权**。
+- 本批次验收阶段未触碰当时生产 PID 9876；随后用户授权“测完，性能优化完毕就可以部署了”，在完成 PR #81 性能修复、回归与隔离验收后已部署。
+- 当前生产为 PID **30256**（2026-12-27 13:29:40 启动，`--silent`），`deploy_dist` 52 个文件，`Tools3000.exe` SHA-256 `33D939A0B0CD6E6800551C2B60CEE9A600A315C14A7A1A2400FA7ACFCB1057A8`；完整哈希、配置迁移与备份见 [34-qiankun-perf-deploy.md](34-qiankun-perf-deploy.md)。
+- 旧生产 PID 9876 已通过 `WM_CLOSE` 优雅停止；部署前备份位于 `.tools3000-test-cache\deploy-backups\qiankun-20261227-132909`。
 
 ## 未验证项 / 限制（NOT RUN）
 
@@ -148,5 +147,5 @@ pwsh -NoProfile -File D:\project\grok\tools3000\.tools3000-test-cache\build-qian
 
 ## 回退
 
-- 本批次仅在分支/PR 中，未部署生产；回退只需在合并前关闭 PR，或在合并后 revert PR #80 的合并提交。
+- 本批次已随 PR #80 合并并经 PR #81 性能收尾后部署；回退代码可 revert PR #81 与 PR #80 的合并提交，生产回退按 [34-qiankun-perf-deploy.md](34-qiankun-perf-deploy.md) 使用 `qiankun-20261227-132909` 备份覆盖 `deploy_dist`（必要时同时恢复 `config.before.json`）。
 - 隔离验收产物全部位于 `.tools3000-test-cache\qiankun-acceptance`、构建日志位于 `C:\Users\Admin\AppData\Local\Temp\qiankun-build`，未提交到仓库。
