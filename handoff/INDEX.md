@@ -64,24 +64,24 @@
 
 ## 当前正在跑什么
 
-核对时间：2026-12-27 14:24（Asia/Shanghai）。生产已部署 **乾坤（PR #83 可用性修复 + 本机 Office 预览）**，以 `--silent` 运行。完整修复与部署核对见 [35-qiankun-usability-office.md](35-qiankun-usability-office.md)。
+核对时间：2026-12-27 16:41（Asia/Shanghai）。生产已部署 **乾坤（PR #83 可用性修复 + 本机 Office 预览 + PR #85 截图文件名编码修复）**，以 `--silent` 运行。完整修复与部署核对见 [35-qiankun-usability-office.md](35-qiankun-usability-office.md)。
 
-- 进程：PID **31000**
+- 进程：PID **2388**
 - 命令行：`D:\project\grok\tools3000\deploy_dist\Tools3000.exe --silent`
-- 启动时间：2026-12-27 **14:22:16**（UTC+8）
+- 启动时间：2026-12-27 **16:40:50**（UTC+8）
 - 启动方式：部署后手动 `Start-Process --silent`；计划任务 `\Tools3000\Autorun for Admin` 保持 `Ready`，指向同一路径与参数
 - GPUI 日志：`GPUI host runtime starting: mode=auto, generation=1`；`GPUI ready: capabilities=0x7`
 - 热键：`Toggle Search = Alt+Space`（`RegisterHotKey` id=1）、`Toggle Search Double Ctrl = Double+Ctrl`（独立别名）、`Toggle Spotlight = Double+Alt`、`Toggle Clipboard = Win+V`
 - 任务栏 pill：默认禁用，`Tools3000_TaskbarSearchBox` 窗口数量 0（仅显式设置 `/search/taskbarSearchBox=true` 才创建）
 - 部署包：`deploy_dist` 共 **52 个文件**；仅保留 `capture` / `search` / `dialogenhancer` 3 个插件，无 Keycast / WindowKit 残留
-- 部署二进制：`Tools3000.exe` SHA-256 `72995ABE8D7E5C9887452241C1490E4381B2BAE552C39D6A0F2C3EE9B38EF9F4`（`ProductName='乾坤'`）；`Tools3000Core.dll` `18D45B099BBC0FAEB0BFA4730C146182C8FE698509390BCDD511AB553D5BA940`；`Tools3000_Service.exe` `842440795DC2037DF65AB3E4CC5E4DEB179DF2873B16AC1A83CEEA9791F38F0A`
-- 部署备份：`D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\qiankun-20261227-142208\deploy_dist`（52 个文件）及 `config.before.json`
-- 真实配置：部署后 SHA-256 `7BEF9DFB34D73606F4682809B29546718080620CBBBD1CAA2B7E80F411EE78AF`；部署前 `2D89C65D…15CE`；逐键比对仅 `hotkeys/Toggle Search` 恢复 `Alt+Space` 并新增 `hotkeys/qiankunAltSpaceRestoreMigration=true`，其余未变
-- 已合并 PR：**#59–#65、#77、#78、#80、#81、#83**；当前 `integration/gpui@5d8ea18daac4706ec15b98c6a6a04808208ccc72`；可用性修复与部署见 [35-qiankun-usability-office.md](35-qiankun-usability-office.md)。
-- 本机验证：CMake Release（GPUI ON）构建；`Tools3000Tests_Search` 144/144；Core 预览 24/24；Rust `ui_gpui` 221 passed / 1 ignored、host_smoke 36、clipboard_model 18、launcher_model 25、settings_model 19、theme 23；CLI 13、Viewer 58；隔离实机验收通过（含 DOCX 本机 Office 渲染、Alt+Space 与 Double+Ctrl 呼出、默认无 pill、乾坤品牌）。
-- 仍未验证：生产实例（PID 31000，`--silent`）未在生产桌面合成按键/弹出窗口；MS Office COM 路径（本机仅装 LibreOffice 与 GenOffice）；长截图/截图工具栏“贴图/另存为”、`launcher.action` UAC 与 `?query` 网页搜索、托盘右键“检查更新”、新 960px 预览布局多显示器混合 DPI、旧版 Office 真实 IFilter 样本、加密压缩包、音视频真实播放、24h 长稳、安装器/签名/ARM64/干净 CI。
+- 部署二进制：`Tools3000.exe` SHA-256 `72995ABE8D7E5C9887452241C1490E4381B2BAE552C39D6A0F2C3EE9B38EF9F4`（`ProductName='乾坤'`）；`Tools3000Core.dll` `18D45B099BBC0FAEB0BFA4730C146182C8FE698509390BCDD511AB553D5BA940`；`Tools3000_Service.exe` `842440795DC2037DF65AB3E4CC5E4DEB179DF2873B16AC1A83CEEA9791F38F0A`；`plugins\Plugin_Capture.dll` `0EA103FDA6AFF90C7552B8E2FCCBCC8F91EE987E37F6D5BC4F1EA1D933EF2CDD`
+- 部署备份：`D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\qiankun-20261227-164042\deploy_dist`（52 个文件）及 `config.before.json`
+- 真实配置：SHA-256 `1C1BCA974E5A6BE886A5C929044AAD87C13FC3D8653F996459EE690FC8B7A267`（本次重启未改配置；`Toggle Search=Alt+Space` 与 `qiankunAltSpaceRestoreMigration=true` 保持生效）
+- 已合并 PR：**#59–#65、#77、#78、#80、#81、#83、#85**；当前 `integration/gpui@1b9349c1e8909859fa341ef65b84dacc8bb23059`；可用性修复、截图文件名修复与部署见 [35-qiankun-usability-office.md](35-qiankun-usability-office.md)。
+- 本机验证：CMake Release（GPUI ON）全量重建；`Tools3000Tests_Search` 144/144；Core 211 passed / 4 skipped；Capture 334 passed / 3 skipped；Dialog 31/31；Ui 108 passed / 6 skipped；Gesture 254/260（6 个已舍去手势功能的既有环境失败）；Rust `ui_gpui` 221 passed / 1 ignored、host_smoke 36、clipboard_model 18、launcher_model 25、settings_model 19、theme 23；CLI 13、Viewer 58；viewer/cli release 构建成功；隔离实机验收通过（含 DOCX 本机 Office 渲染、Alt+Space 与 Double+Ctrl 呼出、默认无 pill、乾坤品牌）。
+- 仍未验证：生产实例（PID 2388，`--silent`）未在生产桌面合成按键/弹出窗口；MS Office COM 路径（本机仅装 LibreOffice 与 GenOffice）；长截图/截图工具栏“贴图/另存为”、`launcher.action` UAC 与 `?query` 网页搜索、托盘右键“检查更新”、新 960px 预览布局多显示器混合 DPI、旧版 Office 真实 IFilter 样本、加密压缩包、音视频真实播放、24h 长稳、安装器/签名/ARM64/干净 CI。
 
-除非已获授权并要求重新部署，**不要关掉生产 PID 31000，也不要弹出生产设置**。交互式动态验证使用隔离数据根（如 `TOOLS3000_DATA_ROOT` staging），不要拿生产实例当验收环境。
+除非已获授权并要求重新部署，**不要关掉生产 PID 2388，也不要弹出生产设置**。交互式动态验证使用隔离数据根（如 `TOOLS3000_DATA_ROOT` staging），不要拿生产实例当验收环境。
 
 ## 构建 / 部署 / 启动（最短路径）
 

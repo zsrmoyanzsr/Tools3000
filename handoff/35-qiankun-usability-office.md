@@ -151,3 +151,40 @@
 - 未在生产桌面合成按键（避免抢占用户前台）；生产热键证据为 `RegisterHotKey` 成功日志 + 隔离私有桌面真实窗口 `WM_HOTKEY` / 双击 Ctrl 端到端测试。
 - 未做 24 小时长稳、多显示器混合 DPI 新预览布局逐屏走查、安装器/签名/ARM64/干净 CI；历史证据见 [31-gpui-physical-acceptance.md](31-gpui-physical-acceptance.md) 与 [34-qiankun-perf-deploy.md](34-qiankun-perf-deploy.md)。
 - 旧版 `.doc/.xls/.ppt/.wps/.et/.dps` 的真实 IFilter 样本、加密压缩包、音视频真实播放仍未做专项样本验证。
+## 后续修复（PR #85）：截图/录屏中文文件名编码与过期测试断言
+
+写于 2026-12-27 16:40（Asia/Shanghai）。PR [#85](https://github.com/zsrmoyanzsr/Tools3000/pull/85)，合并提交 `1b9349c1e8909859fa341ef65b84dacc8bb23059`，本地提交 `9b2bb1ef3bbc7b248e0d7b8066e4288fba753c80`，远端提交 `6bdf1d395d5a0e4cb91f7a8697ddf962b15aa417`。
+
+### 问题
+
+生产实测发现截图实际落盘文件名为 `涔惧潳_20261227_142551_460.png` 等乱码：
+
+- 根因：`ScreenCapture::generateSavePath`、`ScreenRecorder::generateOutputPath` 与 `PluginEntry.cpp::timestampedPath` 把含“乾坤_”的 **UTF-8 窄字符串**直接传给 `std::filesystem::path` 拼接；Windows 下 `path` 的窄字符构造按系统 ANSI 代码页（GBK）解释，UTF-8 字节 `E4 B9 BE E5 9D A4` 被误解成“涔惧潳”。
+- 上一版品牌改名只更新了可见文案，`Tools3000Tests_Capture` 未重建导致未及时发现；`ClipboardUtilsTest` 与 `TrayIconTest` 也仍保留旧品牌断言。
+
+### 修复
+
+- `src/capture/CaptureInteractionPolicy.h` 新增 `joinUtf8FileName(directory, utf8FileName)`：统一先 `utf8ToWstring` 再拼接，避免窄字符路径编码歧义。
+- `ScreenCapture.cpp`、`ScreenRecorder.cpp`、`PluginEntry.cpp::timestampedPath` 全部改用该 helper。
+- `tests/unit/test_capture.inc`：`ClipboardUtilsTest` 前缀断言 `Qiankun_` → `乾坤_`；新增 `joinUtf8FileName` 中文文件名断言。
+- `tests/unit/test_core.inc`：`TrayIconTest` 托盘 tooltip 断言 `Tools3000` → `乾坤`。
+- 已将 `C:\Users\Admin\AppData\Local\Tools3000\Screenshots` 下 3 个乱码文件重命名为正确的 `乾坤_20261227_*.png`（未删除用户截图）。
+
+### 全量回归结果
+
+- CMake Release（GPUI ON）构建：`Tools3000`、`Tools3000Core`、`Tools3000_Service`、3 插件与 Core / Search / Capture / Dialog / Ui / Gesture 测试目标全部构建成功。
+- `Tools3000Tests_Search`：**144 / 144 passed**。
+- `Tools3000Tests_Core`（将 deploy_dist 运行库复制到构建输出目录后）：**211 passed / 4 skipped / 0 failed**。
+- `Tools3000Tests_Capture`：**334 passed / 3 skipped / 0 failed**（`ClipboardUtilsTest.*` 6/6、`CaptureQuickSaveRegressionTest.*` 3/3）。
+- `Tools3000Tests_Dialog`：**31 / 31 passed**；`Tools3000Tests_Ui`：**108 passed / 6 skipped / 0 failed**。
+- `Tools3000Tests_Gesture`：254/260 passed，6 个失败为已舍去手势功能的环境/配置类既有失败，与本次改动无关；Gesture 不部署、不启用。
+- `Tools3000Tests_Ocr` 重型 OCR 模型套件未单独运行（Capture 套件内已运行 `Win10OpenCvDnnOcr` 路径）。
+- Rust：`ui_gpui` lib **221 passed / 1 ignored**、host_smoke 36、clipboard_model 18、launcher_model 25、settings_model 19、theme 23；`viewer` **58 / 58**；`cli` **13 / 13**。
+- `cargo +nightly build --release --offline`：`tools3000-cli.exe`（361,472 字节）与 `Tools3000_Picasa_Viewer.exe`（2,205,184 字节，`ProductName='乾坤图片查看器'`）构建成功；二者为独立组件，不进入 `deploy_dist`（Viewer 属已舍去功能，未部署）。
+
+### 重新部署（PID 2388）
+
+- 部署前生产 PID 31000 已不在运行（未强杀），`deploy_dist` 备份至 `D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\qiankun-20261227-164042`（52 文件 + `config.before.json`）。
+- 仅 `plugins\Plugin_Capture.dll` 哈希变化并已复制：`0EA103FDA6AFF90C7552B8E2FCCBCC8F91EE987E37F6D5BC4F1EA1D933EF2CDD`；其余 5 个生产二进制哈希与 PR #83 部署一致。
+- 2026-12-27 16:40:50 以 `--silent` 启动，新 PID **2388**；日志确认 `乾坤 v1.6.27 启动`、`Toggle Search=Alt+Space`（id=1）、`Toggle Search Double Ctrl=Double+Ctrl`（钩子）、`任务栏搜索框已禁用`、`GPUI ready: capabilities=0x7`，新增日志无 error / warning；窗口仅隐藏的 `Zed::PlatformWindow`，无任务栏 pill；空闲 WS 2.4 MB / Private 70.8 MB / CPU 0.27s。
+- 配置未因重启改变（`config.before.json` 与部署后 SHA-256 均为 `1C1BCA974E5A6BE886A5C929044AAD87C13FC3D8653F996459EE690FC8B7A267`；14:30 的差异仅为用户截图产生的 `capture/regionHistoryItems` 正常更新）。

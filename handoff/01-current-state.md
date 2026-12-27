@@ -1,6 +1,6 @@
 # 当前状态
 
-核对时间：2026-12-27 14:24（Asia/Shanghai）。生产已部署 **乾坤（PR #83 可用性修复 + 本机 Office 预览）**，以 `--silent` 运行。本轮修复、测试、隔离验收与部署核对见 [35-qiankun-usability-office.md](35-qiankun-usability-office.md)；上一轮性能优化与部署见 [34-qiankun-perf-deploy.md](34-qiankun-perf-deploy.md)；功能批次见 [33-qiankun-feature-batch.md](33-qiankun-feature-batch.md)。
+核对时间：2026-12-27 16:41（Asia/Shanghai）。生产已部署 **乾坤（PR #83 可用性修复 + 本机 Office 预览 + PR #85 截图文件名编码修复）**，以 `--silent` 运行。修复、全量测试与部署核对见 [35-qiankun-usability-office.md](35-qiankun-usability-office.md)；上一轮性能优化与部署见 [34-qiankun-perf-deploy.md](34-qiankun-perf-deploy.md)；功能批次见 [33-qiankun-feature-batch.md](33-qiankun-feature-batch.md)。
 
 > 本文记录当前生产部署与代码状态。生产实例仍以 `--silent` 运行，没有逐项打开生产窗口做人工操作；动态交互证据来自与生产 exe 同 tree 构建的隔离 staging。
 
@@ -10,8 +10,8 @@
 | --- | --- |
 | 可执行文件 | `D:\project\grok\tools3000\deploy_dist\Tools3000.exe` |
 | 参数 | `--silent` |
-| PID | **31000** |
-| 启动时间 | 2026-12-27 14:22:16（UTC+8） |
+| PID | **2388** |
+| 启动时间 | 2026-12-27 16:40:50（UTC+8） |
 | 启动方式 | 部署后手动 `Start-Process --silent`；计划任务 `\Tools3000\Autorun for Admin` 保持 `Ready`，指向同一路径与参数 |
 | GPUI 模式 | 日志 `GPUI host runtime starting: mode=auto, generation=1` |
 | GPUI 就绪 | 日志 `GPUI ready: capabilities=0x7` |
@@ -22,10 +22,10 @@
 | 部署包 | `deploy_dist` 共 **52 个文件** |
 | 插件 | 仅 `capture` / `search` / `dialogenhancer` 3 个插件；无 Keycast / WindowKit / Gesture 残留 |
 | 任务栏 pill | 默认禁用；`Tools3000_TaskbarSearchBox` 窗口数量 0（仅显式设置 `/search/taskbarSearchBox=true` 才创建） |
-| 真实配置 SHA-256 | `7BEF9DFB34D73606F4682809B29546718080620CBBBD1CAA2B7E80F411EE78AF`（部署前 `2D89C65D…15CE`；仅 `Toggle Search` 恢复 `Alt+Space` 并新增 `hotkeys/qiankunAltSpaceRestoreMigration=true`） |
-| 本次部署前备份 | `D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\qiankun-20261227-142208\deploy_dist`（52 个文件）及 `config.before.json` |
+| 真实配置 SHA-256 | `1C1BCA974E5A6BE886A5C929044AAD87C13FC3D8653F996459EE690FC8B7A267`（本次重启未改配置；相对 14:22 仅 14:30 用户截图产生的 `capture/regionHistoryItems` 正常更新） |
+| 本次部署前备份 | `D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\qiankun-20261227-164042\deploy_dist`（52 个文件）及 `config.before.json` |
 
-上一轮生产 PID 30256 在本次部署前已不在运行（日志最后一条为 13:56:50 的截图记录），未强杀任何进程。新版本启动后仅 `Tools3000.exe` 一个生产进程；未触发搜索服务（`Tools3000_Service` 进程数 0）。空闲采样 WS 2.8 MB、Private 70.8 MB、累计 CPU 0.25s。
+PR #85 部署前生产 PID 31000 已不在运行（用户使用后退出，未强杀）。新版本 16:40:50 启动后仅 `Tools3000.exe` 一个生产进程；未触发搜索服务（`Tools3000_Service` 进程数 0）。空闲采样 WS 2.4 MB、Private 70.8 MB、累计 CPU 0.27s。
 
 
 ## `--silent`
@@ -83,16 +83,16 @@
 
 - 真实配置：`C:\Users\Admin\AppData\Local\Tools3000\config\config.json`。
 - 日志目录：`C:\Users\Admin\AppData\Local\Tools3000\logs\`（文件 `tools3000.log`）。
-- 本次启动按设计仅变更 2 个配置键：`hotkeys/Toggle Search` 从 `Double+Ctrl` 恢复为 `Alt+Space`，新增 `hotkeys/qiankunAltSpaceRestoreMigration=true`；`Toggle Spotlight=Double+Alt` 及其余用户设置逐键比对未变；迁移前副本为备份目录内 `config.before.json`。
+- 本次重启未修改配置（部署前后 SHA-256 均为 `1C1BCA974E5A6BE886A5C929044AAD87C13FC3D8653F996459EE690FC8B7A267`）；`hotkeys/Toggle Search=Alt+Space`、`qiankunAltSpaceRestoreMigration=true` 保持生效。
 - 生产启动日志确认：`乾坤 v1.6.27 启动`、`[Hotkey] 已恢复默认呼出键 Toggle Search=Alt+Space；双击 Ctrl 由 Toggle Search Double Ctrl 独立提供`、`注册快捷键成功: name=Toggle Search, def=Alt+Space, id=1`、`快捷键由底层键盘钩子引擎接管注册成功: name=Toggle Search Double Ctrl, def=Double+Ctrl`、`任务栏搜索框已禁用（默认不创建任务栏悬浮窗）`、`GPUI ready: capabilities=0x7`；新增日志无 error / warning。
 
 ## 当前验证边界
 
-本机已验证：CMake Release（GPUI ON）构建；`Tools3000Tests_Search` 144/144、`Tools3000Tests_Core` 预览定向 24/24（含 LibreOffice 与强制 GenOffice 路径）；Rust `ui_gpui` 221 passed / 1 ignored、host_smoke 36、clipboard_model 18、launcher_model 25、settings_model 19、theme 23；CLI 13、Viewer 58；隔离实机验收（搜索/拼音/同音字/全文、920×650 面板、960×620 预览、DOCX 本机 Office 渲染缓存、Double+Ctrl 与 Alt+Space 呼出/隐藏、默认无任务栏 pill、`ProductName='乾坤'`、`乾坤设置` 标题）通过；生产部署已核对哈希、52 文件、3 插件、启动日志、窗口列表、配置差异与进程状态。
+本机已验证：CMake Release（GPUI ON）全量重建；`Tools3000Tests_Search` 144/144、`Tools3000Tests_Core` 211 passed / 4 skipped / 0 failed、`Tools3000Tests_Capture` 334 passed / 3 skipped / 0 failed、`Tools3000Tests_Dialog` 31/31、`Tools3000Tests_Ui` 108 passed / 6 skipped / 0 failed；`Tools3000Tests_Gesture` 254/260（6 个为已舍去手势功能的环境类既有失败）；Rust `ui_gpui` 221 passed / 1 ignored、host_smoke 36、clipboard_model 18、launcher_model 25、settings_model 19、theme 23；CLI 13、Viewer 58；viewer/cli release 构建成功；隔离实机验收通过；生产部署已核对哈希、52 文件、3 插件、启动日志、窗口列表、配置与进程状态。
 
 仍未验证（NOT RUN）：
 
-- 生产实例（PID 31000，`--silent`）未在生产桌面合成按键或弹出窗口；生产热键证据为 `RegisterHotKey` 成功日志与隔离私有桌面端到端测试。
+- 生产实例（PID 2388，`--silent`）未在生产桌面合成按键或弹出窗口；生产热键证据为 `RegisterHotKey` 成功日志与隔离私有桌面端到端测试。
 - Microsoft Office / WPS 未安装，因此未实现 MS Office COM 路径；GenOffice 默认选择路径通过环境变量强制单测覆盖，默认实际走 LibreOffice。
 - 长截图多帧拼接端到端、截图工具栏“贴图/另存为”按钮；`launcher.action` 的 UAC 提权与 `?query` 网页搜索；托盘右键“检查更新”点击。
 - 新 960px 预览布局未重新做多显示器/混合 DPI 逐屏走查；历史 GPUI 三窗混合 DPI 证据见 [31-gpui-physical-acceptance.md](31-gpui-physical-acceptance.md)。
@@ -103,4 +103,4 @@
 
 ## 源码与部署是否一致
 
-部署的 `Tools3000.exe`、`Tools3000Core.dll`、`Tools3000_Service.exe` 与 3 个插件 DLL 均与最终构建逐一比对一致；最终构建对应 `integration/gpui@5d8ea18daac4706ec15b98c6a6a04808208ccc72`（PR #83 合并后，tree `f2d3488e6f058c9ea89787d086e3b41b81998df7`），部署的 `Tools3000.exe` SHA-256 为 `72995ABE8D7E5C9887452241C1490E4381B2BAE552C39D6A0F2C3EE9B38EF9F4`。后续若改源码但未重新构建/部署，以部署文件哈希与实际日志为准。
+部署的 `Tools3000.exe`、`Tools3000Core.dll`、`Tools3000_Service.exe` 与 3 个插件 DLL 均与最终构建逐一比对一致；最终构建对应 `integration/gpui@1b9349c1e8909859fa341ef65b84dacc8bb23059`（PR #85 合并后）。相对 PR #83 仅 `plugins\Plugin_Capture.dll` 变化为 `0EA103FDA6AFF90C7552B8E2FCCBCC8F91EE987E37F6D5BC4F1EA1D933EF2CDD`；`Tools3000.exe` 仍为 `72995ABE8D7E5C9887452241C1490E4381B2BAE552C39D6A0F2C3EE9B38EF9F4`。后续若改源码但未重新构建/部署，以部署文件哈希与实际日志为准。
