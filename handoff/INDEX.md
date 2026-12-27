@@ -2,10 +2,10 @@
 
 > **Qiankun 是 Tools3000 的新显示名**（中文语境可用「Qiankun（袖里乾坤）」/「袖里乾坤」作副标题）。内部文件名、兼容路径、配置键、命名管道、互斥体、AUMID、计划任务、插件 DLL 名、CLI 名与仓库名保持不变；见 [32-qiankun-brand.md](32-qiankun-brand.md)。
 
-写于 2026-12-21 21:40（UTC+8），2026-12-27 更新到 Qiankun 性能优化 PR #81 合并并部署生产之后。下一任先读本文件，再按任务打开对应分册。旧的单文件 `HANDOFF.md` 只保留入口，内容以本套文档为准。
+写于 2026-12-21 21:40（UTC+8），2026-12-27 更新到对照 Win顺打磨批次 PR #87–#91 合并并部署生产之后。下一任先读本文件，再按任务打开对应分册。旧的单文件 `HANDOFF.md` 只保留入口，内容以本套文档为准。
 
 项目目录：`D:\project\grok\tools3000`  
-本地基线：上游 **v1.6.27**，提交 `baa2704`。Qiankun 功能批次 PR #80 的基线为 `f07a7e23b20a16ff016f7ce92bdcc19f9f247507`；性能优化 PR #81 合并后 `integration/gpui` 为 `e7da6d036818846ddda0ee53711999feb257e640`（tree `3ba7b2ca0eef1843fc5b16ba700085e35d7906a7`）。按 [PR_WORKFLOW.md](PR_WORKFLOW.md) 在 fork `zsrmoyanzsr/Tools3000` 走分支/PR/审查/合并；`vendor/`、`target/`、`.cargo/config.toml` 本地忽略不提交。
+本地基线：上游 **v1.6.27**，提交 `baa2704`。Qiankun 功能批次 PR #80 的基线为 `f07a7e23b20a16ff016f7ce92bdcc19f9f247507`；性能优化 PR #81 合并后 `integration/gpui` 为 `e7da6d036818846ddda0ee53711999feb257e640`（tree `3ba7b2ca0eef1843fc5b16ba700085e35d7906a7`）；2026-12-27 晚对照 Win顺批次 PR #87–#91 合并后 `integration/gpui` 为 `88c43633a6b993ac21713b51f63b241aa31cb7c3`（tree `ac749410f0f0be184b8ad478b20db653cd846087`）。按 [PR_WORKFLOW.md](PR_WORKFLOW.md) 在 fork `zsrmoyanzsr/Tools3000` 走分支/PR/审查/合并；`vendor/`、`target/`、`.cargo/config.toml` 本地忽略不提交。
 用户用中文沟通，直接改，不要反复问。产物放在本项目目录内。
 
 ## 先读什么
@@ -59,29 +59,30 @@
 | [33-qiankun-feature-batch.md](33-qiankun-feature-batch.md) | 2026-12-27 Qiankun 功能批次：内置 NTFS 索引/拼音与同音字、全文搜索、搜索面板与预览、任务栏搜索框、双击 Ctrl、完整可见品牌清理、构建测试与隔离实机验收；已随 PR #80 合并并部署 |
 | [34-qiankun-perf-deploy.md](34-qiankun-perf-deploy.md) | 2026-12-27 Qiankun 性能优化（冷扫描水合、任务栏 pill 缓存、隐藏工作集修剪）、回归测试、性能前后数据、生产部署 PID 30256、配置迁移与回退 |
 | [35-qiankun-usability-office.md](35-qiankun-usability-office.md) | 2026-12-27 乾坤可用性修复：恢复 Alt+Space 呼出与独立双击 Ctrl 别名、默认禁用任务栏 pill、显示品牌改为乾坤、本机 LibreOffice/GenOffice 渲染 Office 预览、剪贴板浮窗守卫、生产部署 PID 31000 与回退 |
+| [36-qiankun-vs-winshun.md](36-qiankun-vs-winshun.md) | 2026-12-27 对照 Win顺打磨：剪贴板拼音搜索、176 条系统命令与安全开关、Markdown 代码高亮、搜索历史与快捷操作、通用查询混排与命令标题修复、全量测试/隔离验收、生产部署 PID 23096 与回退 |
 | [PR_WORKFLOW.md](PR_WORKFLOW.md) | 集成 fork/分支拓扑、API 推送脚本、PR 审查合并流程 |
 | [HANDOFF.md](HANDOFF.md) | 指向本索引的旧入口 |
 
 ## 当前正在跑什么
 
-核对时间：2026-12-27 16:41（Asia/Shanghai）。生产已部署 **乾坤（PR #83 可用性修复 + 本机 Office 预览 + PR #85 截图文件名编码修复）**，以 `--silent` 运行。完整修复与部署核对见 [35-qiankun-usability-office.md](35-qiankun-usability-office.md)。
+核对时间：2026-12-27 23:56（Asia/Shanghai）。生产已部署 **乾坤（对照 Win顺打磨批次 PR #87–#91）**，以 `--silent` 运行。完整改动、测试与部署核对见 [36-qiankun-vs-winshun.md](36-qiankun-vs-winshun.md)。
 
-- 进程：PID **2388**
+- 进程：PID **23096**
 - 命令行：`D:\project\grok\tools3000\deploy_dist\Tools3000.exe --silent`
-- 启动时间：2026-12-27 **16:40:50**（UTC+8）
-- 启动方式：部署后手动 `Start-Process --silent`；计划任务 `\Tools3000\Autorun for Admin` 保持 `Ready`，指向同一路径与参数
-- GPUI 日志：`GPUI host runtime starting: mode=auto, generation=1`；`GPUI ready: capabilities=0x7`
-- 热键：`Toggle Search = Alt+Space`（`RegisterHotKey` id=1）、`Toggle Search Double Ctrl = Double+Ctrl`（独立别名）、`Toggle Spotlight = Double+Alt`、`Toggle Clipboard = Win+V`
+- 启动时间：2026-12-27 **23:55:21**（UTC+8）
+- 启动方式：执行计划任务 `\Tools3000\Autorun for Admin`（动作 `deploy_dist\Tools3000.exe --silent`，工作目录 `deploy_dist`）
+- GPUI 日志：`GPUI host runtime starting: mode=auto, generation=1`；`GPUI ready: capabilities=0x7`；启动新增日志 74 行，0 error / 0 warning
+- 热键：`Toggle Search = Alt+Space`（`RegisterHotKey` id=1）、`Toggle Search Double Ctrl = Double+Ctrl`（独立别名）、`Toggle Spotlight = Double+Alt`
 - 任务栏 pill：默认禁用，`Tools3000_TaskbarSearchBox` 窗口数量 0（仅显式设置 `/search/taskbarSearchBox=true` 才创建）
 - 部署包：`deploy_dist` 共 **52 个文件**；仅保留 `capture` / `search` / `dialogenhancer` 3 个插件，无 Keycast / WindowKit 残留
-- 部署二进制：`Tools3000.exe` SHA-256 `72995ABE8D7E5C9887452241C1490E4381B2BAE552C39D6A0F2C3EE9B38EF9F4`（`ProductName='乾坤'`）；`Tools3000Core.dll` `18D45B099BBC0FAEB0BFA4730C146182C8FE698509390BCDD511AB553D5BA940`；`Tools3000_Service.exe` `842440795DC2037DF65AB3E4CC5E4DEB179DF2873B16AC1A83CEEA9791F38F0A`；`plugins\Plugin_Capture.dll` `0EA103FDA6AFF90C7552B8E2FCCBCC8F91EE987E37F6D5BC4F1EA1D933EF2CDD`
-- 部署备份：`D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\qiankun-20261227-164042\deploy_dist`（52 个文件）及 `config.before.json`
-- 真实配置：SHA-256 `1C1BCA974E5A6BE886A5C929044AAD87C13FC3D8653F996459EE690FC8B7A267`（本次重启未改配置；`Toggle Search=Alt+Space` 与 `qiankunAltSpaceRestoreMigration=true` 保持生效）
-- 已合并 PR：**#59–#65、#77、#78、#80、#81、#83、#85**；当前 `integration/gpui@1b9349c1e8909859fa341ef65b84dacc8bb23059`；可用性修复、截图文件名修复与部署见 [35-qiankun-usability-office.md](35-qiankun-usability-office.md)。
-- 本机验证：CMake Release（GPUI ON）全量重建；`Tools3000Tests_Search` 144/144；Core 211 passed / 4 skipped；Capture 334 passed / 3 skipped；Dialog 31/31；Ui 108 passed / 6 skipped；Gesture 254/260（6 个已舍去手势功能的既有环境失败）；Rust `ui_gpui` 221 passed / 1 ignored、host_smoke 36、clipboard_model 18、launcher_model 25、settings_model 19、theme 23；CLI 13、Viewer 58；viewer/cli release 构建成功；隔离实机验收通过（含 DOCX 本机 Office 渲染、Alt+Space 与 Double+Ctrl 呼出、默认无 pill、乾坤品牌）。
-- 仍未验证：生产实例（PID 2388，`--silent`）未在生产桌面合成按键/弹出窗口；MS Office COM 路径（本机仅装 LibreOffice 与 GenOffice）；长截图/截图工具栏“贴图/另存为”、`launcher.action` UAC 与 `?query` 网页搜索、托盘右键“检查更新”、新 960px 预览布局多显示器混合 DPI、旧版 Office 真实 IFilter 样本、加密压缩包、音视频真实播放、24h 长稳、安装器/签名/ARM64/干净 CI。
+- 部署二进制：`Tools3000.exe` SHA-256 `AF5672DFC73AD33A5D2346C4B7D67AB77CB0C3DD344D5BBCDB183AA0BD20E79A`（`ProductName='乾坤'`，`FileDescription='乾坤 Desktop Search & Productivity Toolkit'`）；`Tools3000Core.dll` `1E57060A1891D800D2D4DBE9D46ED8D6563C3A8A4EEDDA5F0C41CA4DC15E78F0`；`Tools3000_Service.exe` `6A08B663FA9D6A61F77E9B66E52BD0A4301EA0D0EAA6C6321952216D70F02FEE`；`plugins\Plugin_Capture.dll` `80C197EF7A6930D57D325AD5DC31A03400B5F48A1C47540861D15B0412F77C5B`；`plugins\Plugin_Search.dll` `3FD981DCFE597DAE6293D5DFB3A8623B87EADEC95BC93BD83D6A1DD22AA1D21B`；`plugins\Plugin_DialogEnhancer.dll` `EFE9FB0C0B9314D191D8D08DA4D1DE6193F6F853F03433F8221048E992F30AA1`
+- 部署备份：`D:\project\grok\tools3000\.tools3000-test-cache\deploy-backups\qiankun-20261227-232322\deploy_dist`（52 个文件，旧版 `Tools3000.exe` `72995ABE…`、`Tools3000Core.dll` `18D45B09…`）及 `config.before.json`
+- 真实配置：SHA-256 `27B6D8F9098F37A21C313EE3261229A64940A888C4D46D1E630DB56EB2A9FD85`（部署前后与 `config.before.json` 一致；`Toggle Search=Alt+Space`、`Toggle Spotlight=Double+Alt`、`qiankunDoubleCtrlMigration=true`、`qiankunAltSpaceRestoreMigration=true`）
+- 已合并 PR：**#59–#65、#77、#78、#80、#81、#83、#85、#87–#91**；当前 `integration/gpui@88c43633a6b993ac21713b51f63b241aa31cb7c3`；本轮见 [36-qiankun-vs-winshun.md](36-qiankun-vs-winshun.md)。
+- 本机验证：CMake Release（GPUI ON）构建全部目标成功；`Tools3000Tests_Search` 147/147；Core 211 passed / 4 skipped；Capture 334 passed / 3 skipped；Dialog 31/31；Ui 108 passed / 6 skipped；Rust `ui_gpui` 237 passed / 1 ignored、host_smoke 41、clipboard_model 24、launcher_model 29、settings_model 19、theme 23；隔离私有桌面验收通过（13 项搜索、920/960 布局、本机 Office 缓存、Alt+Space 与 Double+Ctrl 呼出、无任务栏 pill、乾坤品牌；新功能：蓝牙/静音系统命令、历史下拉与 CSV 记录、Markdown 代码高亮）。
+- 仍未验证：生产实例（PID 23096，`--silent`）未在生产桌面合成按键/弹出窗口；真实前台人工走查与 24h 长稳；全部 104 个 `ms-settings:` URI 未逐页打开；7 个安全动作未真实触发；剪贴板拼音搜索未手动输入实测；CF_HDROP 粘贴到资源管理器与真实搜索服务下历史读写未实测；MS Office COM 路径（本机仅装 LibreOffice 与 GenOffice）；旧版 Office 真实 IFilter 样本、加密压缩包、音视频真实播放、安装器/签名/ARM64/干净 CI。
 
-除非已获授权并要求重新部署，**不要关掉生产 PID 2388，也不要弹出生产设置**。交互式动态验证使用隔离数据根（如 `TOOLS3000_DATA_ROOT` staging），不要拿生产实例当验收环境。
+除非已获授权并要求重新部署，**不要关掉生产 PID 23096，也不要弹出生产设置**。交互式动态验证使用隔离数据根（如 `TOOLS3000_DATA_ROOT` staging），不要拿生产实例当验收环境。
 
 ## 构建 / 部署 / 启动（最短路径）
 
