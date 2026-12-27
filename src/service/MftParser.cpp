@@ -905,6 +905,9 @@ void MftParser::BackgroundHydrateLoop() {
     {
         std::shared_lock readLock(m_MapMutex);
         const bool mappedActive = m_Store.isMappedBaselineActive();
+        if (!mappedActive) {
+            return;
+        }
         if (mappedActive &&
             m_Store.deltaRecordCount() >= tools3000::service::ServiceStoragePolicy::kMaxMappedDeltaHydrationRecords) {
             return;
@@ -1045,13 +1048,22 @@ void MftParser::StartListening() {
     m_StopHydration.store(false, std::memory_order_release);
     m_IsListening.store(true, std::memory_order_release);
     m_ListenerThread = std::make_unique<std::thread>(&MftParser::UsnListenerLoop, this);
+    bool mappedBaselineActive = false;
+    {
+        std::shared_lock readLock(m_MapMutex);
+        mappedBaselineActive = m_Store.isMappedBaselineActive();
+    }
     // 机械硬盘（HDD）随机寻道仅 ~100 IOPS：跳过全盘数十万目录的后台随机预水合，
     // 搜索结果页已具备按需实时元数据水合，彻底杜绝机械盘持续 100% 磁盘占用与系统卡顿。
     if (m_IsRotationalDisk) {
         spdlog::info("Drive {}: rotational HDD detected (disk #{}); skipping background random directory hydration to protect disk I/O",
                      m_DriveLetter, m_PhysicalDiskNumber);
-    } else {
+    } else if (tools3000::service::ServiceStoragePolicy::shouldRunBackgroundHydration(
+                   m_IsRotationalDisk, mappedBaselineActive)) {
         m_HydrationThread = std::make_unique<std::thread>(&MftParser::BackgroundHydrateLoop, this);
+    } else {
+        spdlog::info("Drive {}: skipping full-scan background hydration; search results hydrate metadata on demand",
+                     m_DriveLetter);
     }
 }
 

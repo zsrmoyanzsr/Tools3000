@@ -32,6 +32,15 @@ struct ServiceStoragePolicy {
     // 后台水合单卷 Delta 上限：防止 BackgroundHydrateLoop 将数百万条只读 mmap 记录 CoW 抄回堆内存
     static constexpr size_t kMaxMappedDeltaHydrationRecords = 16384u;
 
+    /// 后台目录水合只用于 mmap 基线之上的少量 Delta 记录。
+    /// 全量 MFT 扫描后的未映射索引由搜索视口按需水合，避免冷启动后对全盘目录做数分钟随机 I/O
+    /// 与数 GB 级元数据回写（曾导致服务空闲时持续占用约一个 CPU 核心）。
+    static constexpr bool shouldRunBackgroundHydration(
+        bool isRotationalDisk,
+        bool mappedBaselineActive) noexcept {
+        return !isRotationalDisk && mappedBaselineActive;
+    }
+
     static constexpr uint64_t maxIncrementalUsnSpanBytes(bool isRotationalDisk) noexcept {
         return isRotationalDisk ? kHddMaxIncrementalUsnSpanBytes : kSsdMaxIncrementalUsnSpanBytes;
     }

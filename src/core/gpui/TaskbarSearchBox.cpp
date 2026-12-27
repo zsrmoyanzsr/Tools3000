@@ -33,8 +33,11 @@ constexpr UINT kTaskbarBoxTestActivateMsg = WM_APP + 191;
 
 constexpr UINT_PTR kTimerReposition = 1;
 constexpr UINT_PTR kTimerAnimation = 2;
-constexpr UINT kRepositionIntervalMs = 1000;
+constexpr UINT kRepositionIntervalMs = 2000;
 constexpr UINT kAnimationIntervalMs = 16;
+// Theme / TaskbarAl registry values are event-driven; keep a low-frequency
+// fallback for Explorer versions that do not broadcast a settings change.
+constexpr uint32_t kRegistryRefreshEveryTicks = 15;
 
 struct GdiplusProcessGuard {
     ULONG_PTR token = 0;
@@ -422,7 +425,8 @@ bool TaskbarSearchBox::start(HWND owner, ActivateCallback onActivate) {
 
     m_hwnd = hwnd;
     m_showing = false;
-    m_lightTheme = readLightTheme();
+    m_repositionTickCount = 0;
+    reloadSystemSettings();
     SetTimer(m_hwnd, kTimerReposition, kRepositionIntervalMs, nullptr);
     if (m_enabled) {
         reposition();
@@ -459,6 +463,10 @@ void TaskbarSearchBox::stop() {
     m_pillHeight = 0;
     m_shadowPad = 0;
     m_compact = false;
+    m_lightTheme = false;
+    m_centeredTaskbar = false;
+    m_centeredTaskbarAvailable = false;
+    m_repositionTickCount = 0;
 }
 
 bool TaskbarSearchBox::isVisible() const noexcept {
@@ -504,8 +512,12 @@ bool TaskbarSearchBox::readCenteredTaskbar(bool& available) const {
     return false;
 }
 
-void TaskbarSearchBox::refreshTheme() {
+void TaskbarSearchBox::reloadSystemSettings() {
     const bool light = readLightTheme();
+    bool centeredAvailable = false;
+    const bool centered = readCenteredTaskbar(centeredAvailable);
+    m_centeredTaskbar = centered;
+    m_centeredTaskbarAvailable = centeredAvailable;
     if (light == m_lightTheme) return;
     m_lightTheme = light;
     if (m_showing) {
@@ -519,8 +531,6 @@ void TaskbarSearchBox::reposition() {
         hideWindow();
         return;
     }
-
-    refreshTheme();
 
     HWND trayHwnd = FindWindowW(L"Shell_TrayWnd", nullptr);
     if (!trayHwnd || !IsWindowVisible(trayHwnd)) {
@@ -562,9 +572,8 @@ void TaskbarSearchBox::reposition() {
     }
     input.tray = probeChildRect(trayHwnd, L"TrayNotifyWnd");
 
-    bool taskbarAlAvailable = false;
-    input.centered = readCenteredTaskbar(taskbarAlAvailable);
-    if (!taskbarAlAvailable) {
+    input.centered = m_centeredTaskbar;
+    if (!m_centeredTaskbarAvailable) {
         const TaskbarBoxRect probe = input.startButton.empty() ? input.taskList : input.startButton;
         if (!probe.empty() && !input.monitor.empty()) {
             const int probeCenter = probe.left + probe.width() / 2;
@@ -670,6 +679,10 @@ void TaskbarSearchBox::handleTimer(UINT_PTR timerId) {
     if (timerId == kTimerAnimation) {
         updateAnimation();
     } else if (timerId == kTimerReposition) {
+        ++m_repositionTickCount;
+        if ((m_repositionTickCount % kRegistryRefreshEveryTicks) == 0u) {
+            reloadSystemSettings();
+        }
         reposition();
     }
 }
@@ -1034,7 +1047,7 @@ LRESULT CALLBACK TaskbarSearchBox::windowProc(HWND hwnd, UINT msg, WPARAM wParam
             case WM_DPICHANGED:
             case WM_SETTINGCHANGE:
             case WM_THEMECHANGED:
-                self->refreshTheme();
+                self->reloadSystemSettings();
                 self->reposition();
                 return 0;
             case WM_NCDESTROY:
@@ -1044,7 +1057,7 @@ LRESULT CALLBACK TaskbarSearchBox::windowProc(HWND hwnd, UINT msg, WPARAM wParam
             default:
                 if (self->m_taskbarCreatedMsg != 0 && msg == self->m_taskbarCreatedMsg) {
                     LOG_INFO("任务栏搜索框检测到 TaskbarCreated，重新定位");
-                    self->refreshTheme();
+                    self->reloadSystemSettings();
                     self->reposition();
                     return 0;
                 }

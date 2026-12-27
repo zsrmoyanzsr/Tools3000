@@ -7850,6 +7850,12 @@ TEST(SearchServiceStoragePolicyTest, MediaAwareHddVsSsdThresholdsAndTrimGuard) {
     EXPECT_TRUE(ServiceStoragePolicy::shouldCompactDeltaSnapshot(
         ServiceStoragePolicy::kAutoDeltaCompactRecordThreshold, false));
     EXPECT_TRUE(ServiceStoragePolicy::shouldCompactDeltaSnapshot(0u, true));
+
+    // 全量 MFT 扫描（非 mmap 基线）不做全盘后台目录水合，仅对 mmap 基线上的 Delta 记录做后台水合。
+    EXPECT_FALSE(ServiceStoragePolicy::shouldRunBackgroundHydration(false, false));
+    EXPECT_TRUE(ServiceStoragePolicy::shouldRunBackgroundHydration(false, true));
+    EXPECT_FALSE(ServiceStoragePolicy::shouldRunBackgroundHydration(true, false));
+    EXPECT_FALSE(ServiceStoragePolicy::shouldRunBackgroundHydration(true, true));
 }
 
 TEST(SearchPluginAsyncRegistrationContractTest, GetIndexGenerationMarkedAsyncAndBatchIconsHasBudgetGuard) {
