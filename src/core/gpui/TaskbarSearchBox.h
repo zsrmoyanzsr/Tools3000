@@ -124,7 +124,7 @@ private:
     void handleLeftButtonDown();
     void handleLeftButtonUp();
     void triggerActivate();
-    void refreshTheme();
+    void reloadSystemSettings();
     void startAnimation();
     void stopAnimation();
     void updateAnimation();
@@ -149,7 +149,10 @@ private:
     bool m_trackingMouse = false;
     bool m_animating = false;
     bool m_lightTheme = false;
+    bool m_centeredTaskbar = false;
+    bool m_centeredTaskbarAvailable = false;
     bool m_compact = false;
+    uint32_t m_repositionTickCount = 0;
 
     float m_hoverT = 0.0f;
     float m_pressT = 0.0f;

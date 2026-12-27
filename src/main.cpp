@@ -139,6 +139,10 @@ static constexpr UINT_PTR TIMER_ID_QUIET_IDLE_CLEANUP = 0x4558;
 static constexpr UINT_PTR TIMER_ID_PERIODIC_UPDATE_CHECK = 0x4559;
 static constexpr UINT_PTR TIMER_ID_UPDATE_DOWNLOAD_RETRY = 0x455A;
 static bool g_pendingUpdateCheckFromResume = false;
+// Tracks visible GPUI surfaces (bit 0 launcher, bit 1 clipboard, bit 2 settings)
+// reported through window.visibility so idle working-set trimming never evicts
+// pages while the user is looking at a GPUI window.
+static std::atomic<std::uint32_t> g_gpuiVisibleMask{0};
 
 // ── 前向声明 ─────────────────────────────────────────────────────────────────
 LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -5433,9 +5437,29 @@ static nlohmann::json handleGpuiHostRequest(
         GpuiHostAdapter::instance().requestQuit();
         return {{"success", true}};
     }
-    if (method == "window.visibility" || method == "app.ready" || method == "app.stopped") {
+    if (method == "window.visibility") {
+        const bool visible = jsonBoolOr(params, "visible", true);
+        const int kind = jsonIntOr(params, "kind", -1);
+        if (kind >= 0 && kind < 32) {
+            const std::uint32_t bit = 1u << static_cast<unsigned>(kind);
+            if (visible) {
+                g_gpuiVisibleMask.fetch_or(bit, std::memory_order_acq_rel);
+            } else {
+                g_gpuiVisibleMask.fetch_and(~bit, std::memory_order_acq_rel);
+                if (g_gpuiVisibleMask.load(std::memory_order_acquire) == 0) {
+                    // Give the hidden window one short beat to release transient
+                    // paint resources, then compact heaps and trim its working set.
+                    tools3000::core::WinUtils::scheduleQuietIdleTrim(1200);
+                }
+            }
+        }
+        return {{"success", true}};
+    }
+    if (method == "app.ready" || method == "app.stopped") {
         if (method == "app.ready") {
             gpuiBroadcastAppearanceEvent();
+        } else {
+            g_gpuiVisibleMask.store(0, std::memory_order_release);
         }
         return {{"success", true}};
     }
@@ -6069,6 +6093,7 @@ static bool isAnyHostSurfaceActive() noexcept {
     if (mousePressed) return true;
     return tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible() ||
            tools3000::core::KeyboardHook::instance().isRecordingMode() ||
+           g_gpuiVisibleMask.load(std::memory_order_acquire) != 0 ||
            tools3000::ui::SpotlightOverlay::instance().isActive() ||
            tools3000::ui::SettingsWindow::instance().isVisible() ||
            tools3000::ui::SearchWindow::instance().isVisible() ||
