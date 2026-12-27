@@ -3288,8 +3288,14 @@ std::vector<LauncherRow> launcherRowsFromJson(
         if (tools3000::search::InstalledAppIndex::shouldHideAppFromLauncher(nameLower, queryLower)) continue;
 
         LauncherRow row;
-        row.title = launcher_backend_detail::wideToUtf8(launcher_backend_detail::displayTitle(
-            launcher_backend_detail::utf8ToWide(item.value("name", std::string{}))));
+        row.resultType = item.value("resultType", std::string{});
+        const std::string rawName = item.value("name", std::string{});
+        // System command titles such as "静音 / 取消静音" are labels, not
+        // paths; keep the full label instead of applying file-leaf stripping.
+        row.title = row.resultType == "command"
+            ? rawName
+            : launcher_backend_detail::wideToUtf8(launcher_backend_detail::displayTitle(
+                  launcher_backend_detail::utf8ToWide(rawName)));
         if (row.title.empty()) continue;
         row.iconPath = item.value("iconPath", path);
         row.path = path;
@@ -3576,6 +3582,16 @@ LauncherQueryResult LauncherBackend::query(std::string_view rawQuery, std::strin
                 if (result.category == "all" && !appParsed.isExplicitAppQuery) {
                     append(BrowserBookmarkIndex::instance().searchLocalBookmarks(
                         query, sourceLimit, 1), "open", false);
+                }
+                // Mix whitelisted system commands / safe toggles into general
+                // launcher queries (e.g. 蓝牙 / 静音 / 音量 / 锁屏), matching the
+                // native search path so the GPUI launcher can reach them without
+                // typing the explicit `cmd:` prefix.
+                if ((result.category == "all" || result.category == "app") &&
+                    !appParsed.isExplicitAppQuery &&
+                    SystemCommandCatalog::shouldMixLauncherInGeneralQuery(query)) {
+                    append(SystemCommandCatalog::searchCommandsToJson(
+                        query, sourceLimit, /*allowEmptyQuery=*/false, chinese), "open", false);
                 }
                 const std::string queryLower = lowerAscii(query);
                 if (!result.rows.empty() && InstalledAppIndex::queryRequestsUninstall(queryLower)) {
