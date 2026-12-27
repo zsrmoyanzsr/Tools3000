@@ -120,7 +120,11 @@ New request methods (all called through `invoke_host`; unknown methods return
 | `config.createBackup` | `{}` | `{success,name,error?}` copies the current in-memory config to a timestamped JSON file under the config `backups/` directory. |
 | `config.restoreBackup` | `{name}` | `{success,restartRequired,error?}`. `name` must be a plain `.json` file name with no path separators or `..`. The host keeps a `pre-restore-<timestamp>.json` safety backup before restoring. Runtime settings are fully refreshed after restart; the response reports `restartRequired:true`. |
 | `launcher.pin` | `{row?,rowId?,pinned}` | `{success,pinned,error?}`; persists `/search/launcherPins` as row snapshots `{path,id,title,subtitle,iconPath,action,ruleId,resultType,actionData}`. Pin identity prefers the normalized path, then id, then title. |
-| `launcher.action` | `{action,row?,rowId?,query?,url?}` | Asynchronous; see below. Actions: `runAsAdmin`, `openLocation`, `properties`, `webSearch`, `openUrl`. Copy path/name stays on the GPUI side via `cx.write_to_clipboard`. |
+| `launcher.getHistory` | `{limit?}` | Asynchronous; forwards `search.getSearchHistory` on a worker thread (default/limit 30, clamped to 1..200) and returns `{success,history:[{search,searchCount?,lastSearchDate?}]}`. Entries are normalized: empty terms are dropped, duplicates are removed case-insensitively, and missing optional fields are omitted. When the search service is unavailable it resolves to `{success:false,history:[]}` without blocking the UI. |
+| `launcher.recordHistory` | `{query}` | Asynchronous; forwards `search.recordSearch` on a worker thread and returns `{success,error?}`. Fire-and-forget from the launcher; failures never show UI notices. |
+| `launcher.removeHistory` | `{search}` | Asynchronous; forwards `search.removeSearchHistory` on a worker thread and returns `{success,error?}`. |
+| `launcher.clearHistory` | `{}` | Asynchronous; forwards `search.clearSearchHistory` on a worker thread and returns `{success,error?}`. |
+| `launcher.action` | `{action,row?,rowId?,query?,url?}` | Asynchronous; see below. Actions: `runAsAdmin`, `openLocation`, `properties`, `webSearch`, `openUrl`, `copyFile`. Copy path/name stays on the GPUI side via `cx.write_to_clipboard`. |
 | `clipboard.ocr` | `{id}` | Asynchronous; only `kind=="image"` items with a validated PNG blob inside `blobs/`. Returns `{success:true,text}` or `{success:false,error}`. |
 | `clipboard.pinImage` | `{id, autoOcr?, autoTranslate?}` (`autoOcr` / `autoTranslate` default `false`, item `id` required and `> 0`) | Pins the clipboard image as a transient always-on-top desktop pin reusing the capture PinWindow toolbar. The host resolves the item through `ClipboardManager::resolveImageBlobPath`, requires a non-empty absolute path to an existing regular file, publishes `ActionPinImageFileEvent{path, autoOcr, autoTranslate, transientDismiss:true}`, hides the GPUI clipboard window, and returns `{success:true}`. Invalid id / missing file returns `{success:false,error}`. The pin window is created asynchronously; image decode failure creates no window. The transient pin closes on double-click or after losing foreground focus to another process (normal screenshot/F3 pins are unchanged). |
 | `clipboard.exportHistory` | `{path?}` | `{success,path?,count?,cancelled?,error?}`. Without `path`, opens a native save dialog. Writes validated JSON atomically (full text plus base64 PNG blobs for images). |
@@ -213,10 +217,26 @@ extended fields.
 - `openLocation`: a file opens `explorer.exe /select,"<path>"`; a directory opens
   directly; missing paths fail with an error.
 - `properties`: `SHObjectProperties`.
+- `copyFile`: copies the row path to the system clipboard as `CF_HDROP`
+  (`WinUtils::copyFileToClipboard`). Empty paths, paths containing `"`, and
+  missing paths fail with `{success:false,error}`.
 - `webSearch`: builds the existing web-search URL from `query` (Bing fallback),
   accepts only `http`/`https`, and opens the default browser.
 - `openUrl`: accepts only `http://` or `https://` and opens the default browser;
   all other schemes are rejected.
+
+Search history (`launcher.getHistory` / `launcher.recordHistory` /
+`launcher.removeHistory` / `launcher.clearHistory`) is a normalized pass-through
+to the service's `search.*` handlers. The launcher UI exposes a history button
+next to the search input with a dropdown (mouse click, Up/Down, Enter, Esc,
+wheel, per-item delete, and clear all), records the current non-empty query
+when a result is actually activated, and cycles through history with
+`Ctrl+Up` / `Ctrl+Down` while restoring the original uncommitted input
+(IME `marked_range` disables cycling). Quick actions: `Ctrl+Shift+Enter` runs
+the selected row as administrator when supported, `Ctrl+Shift+C` copies the
+selected path, `Ctrl+C` with no input text selection copies the selected file
+to the clipboard, `Ctrl+1..9` activates the Nth visible row, and `Ctrl+S`
+cycles sort order relevance → modified desc → modified asc.
 
 ### Built-in preview (`preview.get`)
 

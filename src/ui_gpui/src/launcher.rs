@@ -28,14 +28,16 @@ use crate::bridge::{Bridge, HostMessage, HostResponse};
 use crate::launcher_model::{
     current_unix_ms, effective_file_kind, evaluate_local_query, format_duration_ms,
     format_file_size, format_modified_date, highlight_ranges, is_file_like_row, is_url_path,
-    launcher_row_identity, merge_search_rows, parse_activation_result, row_has_content_match,
-    search_files_params, should_hide_after_activation, should_search_files,
-    snippet_highlight_ranges, LauncherActivationResult, LauncherCategory, LauncherEmptyHint,
-    LauncherFileKind, LauncherFileSearchState, LauncherFileSearchStatus, LauncherQueryResult,
-    LauncherQueryState, LauncherRow, LauncherSearchFilesResponse, LauncherSearchFilters,
-    LauncherSizeFilter, LauncherSort, LauncherSortDir, LauncherTab, LauncherTimeFilter,
-    LauncherViewMode, FILE_SEARCH_DEBOUNCE_MS, LOCAL_CALC_ACTION, LOCAL_WEB_ACTION,
-    PREVIEW_DEFAULT_MAX_CHARS, SEARCH_FILES_DEFAULT_LIMIT,
+    launcher_row_identity, merge_search_rows, next_quick_sort, parse_activation_result,
+    parse_history_response, quick_switch_index, row_has_content_match, search_files_params,
+    should_hide_after_activation, should_search_files, snippet_highlight_ranges, HistoryCycleState,
+    HistoryDirection, LauncherActivationResult, LauncherCategory, LauncherEmptyHint,
+    LauncherFileKind, LauncherFileSearchState, LauncherFileSearchStatus, LauncherHistoryItem,
+    LauncherQueryResult, LauncherQueryState, LauncherRow, LauncherSearchFilesResponse,
+    LauncherSearchFilters, LauncherSizeFilter, LauncherSort, LauncherSortDir, LauncherTab,
+    LauncherTimeFilter, LauncherViewMode, FILE_SEARCH_DEBOUNCE_MS, LOCAL_CALC_ACTION,
+    LOCAL_WEB_ACTION, PREVIEW_DEFAULT_MAX_CHARS, SEARCH_FILES_DEFAULT_LIMIT,
+    SEARCH_HISTORY_DEFAULT_LIMIT,
 };
 use crate::theme::{
     density_row_height, density_space, effective_density, layout as geometry,
@@ -67,6 +69,9 @@ const LAUNCHER_MENU_WIDTH: f32 = 224.0;
 const LAUNCHER_MENU_ITEM_HEIGHT: f32 = 30.0;
 const LAUNCHER_MENU_PADDING: f32 = 4.0;
 const LAUNCHER_MENU_MAX_HEIGHT: f32 = 240.0;
+const LAUNCHER_HISTORY_MENU_WIDTH: f32 = 360.0;
+const LAUNCHER_HISTORY_MENU_MAX_HEIGHT: f32 = 300.0;
+const LAUNCHER_HISTORY_EMPTY_HEIGHT: f32 = 84.0;
 const LAUNCHER_MENU_MARGIN: f32 = 8.0;
 const LAUNCHER_WINDOW_MARGIN: f32 = 8.0;
 const LAUNCHER_PREVIEW_PADDING: f32 = 12.0;
@@ -555,6 +560,15 @@ fn context_menu_actions(row: &LauncherRow) -> Vec<LauncherContextMenuAction> {
 
 fn row_action_params(action: &str, row: &LauncherRow) -> Value {
     json!({ "action": action, "row": row })
+}
+
+/// Ctrl+C copies the selected file (CF_HDROP) only when the row has a path.
+fn copy_file_params(row: &LauncherRow) -> Option<Value> {
+    if row.path.trim().is_empty() {
+        None
+    } else {
+        Some(row_action_params("copyFile", row))
+    }
 }
 
 fn web_search_params(query: &str) -> Value {
@@ -1252,6 +1266,27 @@ fn menu_height_for(density: Density, option_count: usize) -> f32 {
     content.min(density_space(density, LAUNCHER_MENU_MAX_HEIGHT))
 }
 
+/// Returns `(total_height, list_height, visible_items)` for the history
+/// dropdown. Non-empty lists keep a pinned footer row for "清空历史".
+fn history_menu_metrics(density: Density, item_count: usize) -> (f32, f32, usize) {
+    let item_height = density_row_height(density, LAUNCHER_MENU_ITEM_HEIGHT);
+    let padding = density_space(density, LAUNCHER_MENU_PADDING);
+    if item_count == 0 {
+        let empty_height = density_space(density, LAUNCHER_HISTORY_EMPTY_HEIGHT);
+        return (padding * 2.0 + empty_height, empty_height, 0);
+    }
+    let footer_height = item_height;
+    let max_height = density_space(density, LAUNCHER_HISTORY_MENU_MAX_HEIGHT);
+    let max_list_height = (max_height - padding * 2.0 - footer_height).max(item_height);
+    let visible = ((max_list_height / item_height).floor() as usize).max(1);
+    let list_height = item_count.min(visible) as f32 * item_height;
+    (
+        padding * 2.0 + list_height + footer_height,
+        list_height,
+        visible,
+    )
+}
+
 fn menu_visible_range(option_count: usize, scroll: usize, visible: usize) -> Range<usize> {
     if option_count == 0 {
         return 0..0;
@@ -1391,6 +1426,14 @@ struct Launcher {
     view_mode: LauncherViewMode,
     open_menu: Option<LauncherMenu>,
     menu_scroll: usize,
+    history: Vec<LauncherHistoryItem>,
+    history_loading: bool,
+    history_error: Option<String>,
+    history_open: bool,
+    history_selected: usize,
+    history_scroll: usize,
+    history_generation: u64,
+    history_cycle: HistoryCycleState,
     local_result: Option<LauncherQueryResult>,
     file_search: LauncherFileSearchState,
     search_generation: u64,
@@ -1449,6 +1492,14 @@ impl Launcher {
             view_mode: LauncherViewMode::default(),
             open_menu: None,
             menu_scroll: 0,
+            history: Vec::new(),
+            history_loading: false,
+            history_error: None,
+            history_open: false,
+            history_selected: 0,
+            history_scroll: 0,
+            history_generation: 0,
+            history_cycle: HistoryCycleState::new(),
             local_result: None,
             file_search: LauncherFileSearchState::default(),
             search_generation: 0,
@@ -1483,6 +1534,10 @@ impl Launcher {
         self.view_mode = LauncherViewMode::default();
         self.open_menu = None;
         self.menu_scroll = 0;
+        self.history_open = false;
+        self.history_selected = 0;
+        self.history_scroll = 0;
+        self.history_cycle.reset();
         self.local_result = None;
         self.file_search.reset_idle();
         self.search_generation = self.search_generation.wrapping_add(1);
@@ -1526,6 +1581,7 @@ impl Launcher {
             json!({ "kind": 0, "windowId": WINDOW_ID, "visible": true }),
         );
         self.load_settings(window, cx);
+        self.refresh_history(cx);
         if let Some(window_handle) = LAUNCHER_WINDOW.with(|slot| *slot.borrow()) {
             cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(SHOW_GRACE_PERIOD).await;
@@ -1555,6 +1611,12 @@ impl Launcher {
         self.notice = None;
         self.context_menu = None;
         self.open_menu = None;
+        self.history_open = false;
+        self.history_selected = 0;
+        self.history_scroll = 0;
+        self.history_cycle.reset();
+        self.history_generation = self.history_generation.wrapping_add(1);
+        self.history_loading = false;
         self.local_query = false;
         self.search_generation = self.search_generation.wrapping_add(1);
         hide_window(window);
@@ -1722,6 +1784,308 @@ impl Launcher {
         self.start_query_with(window, cx, &query, category);
     }
 
+    fn refresh_history(&mut self, cx: &mut Context<Self>) {
+        self.history_generation = self.history_generation.wrapping_add(1);
+        let generation = self.history_generation;
+        let Ok((_, receiver)) = self.bridge.request(
+            "launcher.getHistory",
+            json!({ "limit": SEARCH_HISTORY_DEFAULT_LIMIT }),
+        ) else {
+            self.history_loading = false;
+            if self.history.is_empty() {
+                self.history_error = Some("无法连接搜索服务".to_owned());
+            }
+            cx.notify();
+            return;
+        };
+        self.history_loading = true;
+        let window_handle = LAUNCHER_WINDOW.with(|slot| *slot.borrow());
+        cx.spawn(async move |_, cx| {
+            let response = receiver.recv().await.ok();
+            let Some(window_handle) = window_handle else {
+                return;
+            };
+            let _ = window_handle.update(cx, |view, _window, cx| {
+                if view.history_generation != generation {
+                    return;
+                }
+                view.history_loading = false;
+                let mut failure = None;
+                match response {
+                    Some(response) if response.status == 0 => {
+                        let parsed = parse_history_response(&response.body);
+                        if parsed.success {
+                            view.history = parsed.history;
+                            view.history_error = None;
+                        } else {
+                            failure = Some("搜索历史暂时不可用".to_owned());
+                        }
+                    }
+                    Some(_) => failure = Some("搜索历史暂时不可用".to_owned()),
+                    None => failure = Some("与搜索服务的连接已断开".to_owned()),
+                }
+                if let Some(message) = failure {
+                    if view.history.is_empty() {
+                        view.history_error = Some(message);
+                    }
+                }
+                view.clamp_history_state();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn clamp_history_state(&mut self) {
+        self.history_cycle.clamp(self.history.len());
+        if self.history.is_empty() {
+            self.history_selected = 0;
+            self.history_scroll = 0;
+            return;
+        }
+        self.history_selected = self.history_selected.min(self.history.len() - 1);
+        let visible = history_menu_metrics(effective_density(), self.history.len()).2;
+        let max_scroll = self.history.len().saturating_sub(visible);
+        self.history_scroll = self.history_scroll.min(max_scroll);
+    }
+
+    fn record_history(&mut self, query: &str) {
+        let query = query.trim();
+        if query.is_empty() {
+            return;
+        }
+        let _ = self
+            .bridge
+            .request("launcher.recordHistory", json!({ "query": query }));
+    }
+
+    fn ensure_history_selected_visible(&mut self) {
+        let visible = history_menu_metrics(effective_density(), self.history.len())
+            .2
+            .max(1);
+        if self.history_selected < self.history_scroll {
+            self.history_scroll = self.history_selected;
+        } else if self.history_selected >= self.history_scroll + visible {
+            self.history_scroll = self.history_selected + 1 - visible;
+        }
+        let max_scroll = self.history.len().saturating_sub(visible);
+        self.history_scroll = self.history_scroll.min(max_scroll);
+    }
+
+    fn toggle_history_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_open = !self.history_open;
+        if self.history_open {
+            self.open_menu = None;
+            self.menu_scroll = 0;
+            self.context_menu = None;
+            self.history_selected = 0;
+            self.history_scroll = 0;
+            self.history_error = None;
+            self.refresh_history(cx);
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn close_history_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_open {
+            self.history_open = false;
+            self.history_scroll = 0;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn handle_history_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.history_open {
+            return false;
+        }
+        match key {
+            "escape" => {
+                self.close_history_menu(window, cx);
+                true
+            }
+            "up" | "down" | "home" | "end" => {
+                let count = self.history.len();
+                if count == 0 {
+                    return true;
+                }
+                let current = self.history_selected.min(count - 1);
+                self.history_selected = match key {
+                    "up" => {
+                        if current == 0 {
+                            count - 1
+                        } else {
+                            current - 1
+                        }
+                    }
+                    "down" => (current + 1) % count,
+                    "home" => 0,
+                    _ => count - 1,
+                };
+                self.ensure_history_selected_visible();
+                cx.notify();
+                true
+            }
+            "enter" | "space" => {
+                if let Some(item) = self.history.get(self.history_selected).cloned() {
+                    self.apply_history_query(&item.search, window, cx);
+                } else {
+                    self.close_history_menu(window, cx);
+                }
+                true
+            }
+            "delete" => {
+                if let Some(item) = self.history.get(self.history_selected).cloned() {
+                    self.remove_history_item(&item.search, cx);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn set_query_text(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        let caret = query.len();
+        let changed = self.query_state.query() != query;
+        if changed {
+            self.record_undo();
+            self.query_state.set_query(query);
+        }
+        self.selection = caret..caret;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        if changed {
+            self.start_query(window, cx);
+            window.notify_text_input_changed(&self.focus_handle);
+        }
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn apply_history_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_open = false;
+        self.history_scroll = 0;
+        self.history_cycle.reset();
+        window.focus(&self.focus_handle, cx);
+        self.set_query_text(query.to_owned(), window, cx);
+    }
+
+    fn remove_history_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(item) = self.history.get(index) {
+            let search = item.search.clone();
+            self.remove_history_item(&search, cx);
+        }
+    }
+
+    fn remove_history_item(&mut self, search: &str, cx: &mut Context<Self>) {
+        let search = search.trim().to_owned();
+        if search.is_empty() {
+            return;
+        }
+        let Ok((_, receiver)) = self
+            .bridge
+            .request("launcher.removeHistory", json!({ "search": search }))
+        else {
+            self.set_notice("无法连接搜索服务，请重试", true, cx);
+            return;
+        };
+        let window_handle = LAUNCHER_WINDOW.with(|slot| *slot.borrow());
+        cx.spawn(async move |_, cx| {
+            let ok = receiver
+                .recv()
+                .await
+                .ok()
+                .map(|response| {
+                    response.status == 0
+                        && response.body.get("success").and_then(Value::as_bool) == Some(true)
+                })
+                .unwrap_or(false);
+            let Some(window_handle) = window_handle else {
+                return;
+            };
+            let _ = window_handle.update(cx, |view, _window, cx| {
+                if !view.visible {
+                    return;
+                }
+                if ok {
+                    view.history
+                        .retain(|item| !item.search.eq_ignore_ascii_case(&search));
+                    view.clamp_history_state();
+                    cx.notify();
+                } else {
+                    view.set_notice("删除搜索历史失败", true, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn clear_history(&mut self, cx: &mut Context<Self>) {
+        let Ok((_, receiver)) = self.bridge.request("launcher.clearHistory", json!({})) else {
+            self.set_notice("无法连接搜索服务，请重试", true, cx);
+            return;
+        };
+        let window_handle = LAUNCHER_WINDOW.with(|slot| *slot.borrow());
+        cx.spawn(async move |_, cx| {
+            let ok = receiver
+                .recv()
+                .await
+                .ok()
+                .map(|response| {
+                    response.status == 0
+                        && response.body.get("success").and_then(Value::as_bool) == Some(true)
+                })
+                .unwrap_or(false);
+            let Some(window_handle) = window_handle else {
+                return;
+            };
+            let _ = window_handle.update(cx, |view, _window, cx| {
+                if !view.visible {
+                    return;
+                }
+                if ok {
+                    view.history.clear();
+                    view.history_cycle.reset();
+                    view.clamp_history_state();
+                    view.set_notice("已清空搜索历史", false, cx);
+                } else {
+                    view.set_notice("清空搜索历史失败", true, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn copy_path(&mut self, row: &LauncherRow, cx: &mut Context<Self>) {
+        if row.path.trim().is_empty() {
+            self.set_notice("该结果没有可复制的路径", true, cx);
+        } else {
+            cx.write_to_clipboard(ClipboardItem::new_string(row.path.clone()));
+            self.set_notice("已复制路径", false, cx);
+        }
+    }
+
+    fn cycle_quick_sort(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (sort, sort_dir) = next_quick_sort(self.sort, self.sort_dir);
+        self.sort = sort;
+        self.sort_dir = sort_dir;
+        self.open_menu = None;
+        self.menu_scroll = 0;
+        self.history_open = false;
+        self.restart_file_search(true, window, cx);
+        self.set_notice(
+            format!("排序：{} {}", sort.label(), sort_dir.label()),
+            false,
+            cx,
+        );
+    }
+
     fn start_query_with(
         &mut self,
         window: &mut Window,
@@ -1739,6 +2103,7 @@ impl Launcher {
         self.notice = None;
         self.context_menu = None;
         self.open_menu = None;
+        self.history_open = false;
         self.local_query = false;
         self.reset_hover_gate();
         // Invalidate any in-flight file search for the previous query.
@@ -1970,6 +2335,7 @@ impl Launcher {
         self.query_status = LauncherQueryStatus::Error(error);
         self.context_menu = None;
         self.open_menu = None;
+        self.history_open = false;
         self.local_result = None;
         self.search_generation = self.search_generation.wrapping_add(1);
         self.file_search.reset_idle();
@@ -2038,6 +2404,10 @@ impl Launcher {
         let Some(row) = self.query_state.list().rows().get(index).cloned() else {
             return;
         };
+        let query = self.query_state.query().trim().to_owned();
+        if !query.is_empty() {
+            self.record_history(&query);
+        }
         match row.action.as_str() {
             LOCAL_CALC_ACTION => {
                 let value = row
@@ -2076,6 +2446,7 @@ impl Launcher {
 
     fn activate_everything(&mut self, cx: &mut Context<Self>) {
         let query = self.query_state.query().to_owned();
+        self.record_history(&query);
         self.request_activation(everything_activation_params(&query), cx);
     }
 
@@ -2147,6 +2518,7 @@ impl Launcher {
         self.query_state.set_category(tab.host_category());
         self.context_menu = None;
         self.open_menu = None;
+        self.history_open = false;
         self.menu_scroll = 0;
         window.focus(&self.focus_handle, cx);
         self.start_query(window, cx);
@@ -2209,6 +2581,9 @@ impl Launcher {
         } else {
             Some(menu)
         };
+        if self.open_menu.is_some() {
+            self.history_open = false;
+        }
         self.menu_scroll = 0;
         self.context_menu = None;
         window.focus(&self.focus_handle, cx);
@@ -2725,12 +3100,7 @@ impl Launcher {
                 cx,
             ),
             LauncherContextMenuAction::CopyPath => {
-                if row.path.trim().is_empty() {
-                    self.set_notice("该结果没有可复制的路径", true, cx);
-                } else {
-                    cx.write_to_clipboard(ClipboardItem::new_string(row.path.clone()));
-                    self.set_notice("已复制路径", false, cx);
-                }
+                self.copy_path(row, cx);
             }
             LauncherContextMenuAction::CopyName => {
                 let name = if row.title.trim().is_empty() {
@@ -2754,6 +3124,23 @@ impl Launcher {
 
     fn scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.notice = None;
+        if self.history_open {
+            let density = effective_density();
+            let item_height = density_row_height(density, LAUNCHER_MENU_ITEM_HEIGHT);
+            let visible = history_menu_metrics(density, self.history.len()).2;
+            let max_scroll = self.history.len().saturating_sub(visible);
+            let steps = match event.delta {
+                ScrollDelta::Lines(lines) => lines.y.round() as isize,
+                ScrollDelta::Pixels(pixels) => (f32::from(pixels.y) / item_height).round() as isize,
+            };
+            let next =
+                (self.history_scroll as isize - steps).clamp(0, max_scroll as isize) as usize;
+            if next != self.history_scroll {
+                self.history_scroll = next;
+                cx.notify();
+            }
+            return;
+        }
         if let Some(menu) = self.open_menu {
             let options = menu_options(menu, &self.filters);
             let density = effective_density();
@@ -2902,6 +3289,7 @@ impl Launcher {
         self.selection = caret..caret;
         self.selection_reversed = false;
         self.marked_range = None;
+        self.history_cycle.reset();
     }
 
     fn record_undo(&mut self) {
@@ -2923,6 +3311,7 @@ impl Launcher {
         self.selection = normalized_range(self.query_state.query(), entry.selection);
         self.selection_reversed = entry.selection_reversed;
         self.marked_range = None;
+        self.history_cycle.reset();
         self.start_query(window, cx);
         window.notify_text_input_changed(&self.focus_handle);
         window.notify_text_selection_changed(&self.focus_handle);
@@ -3662,6 +4051,45 @@ impl Launcher {
                         entity: cx.weak_entity(),
                     }),
             )
+            .child({
+                let active = self.history_open;
+                let button = div()
+                    .id("launcher-history-toggle")
+                    .h(px(sp(24.0)))
+                    .w(px(sp(28.0)))
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(if active {
+                        rgba(pal.accent.with_alpha(0x66))
+                    } else {
+                        rgb(pal.hairline.to_rgb_u32())
+                    })
+                    .bg(if active {
+                        rgb(pal.accent_soft.to_rgb_u32())
+                    } else {
+                        rgb(pal.field.to_rgb_u32())
+                    })
+                    .cursor(CursorStyle::PointingHand)
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        cx.stop_propagation();
+                        view.toggle_history_menu(window, cx);
+                    }))
+                    .child(ui_kit::icon(
+                        icons::HISTORY,
+                        15.0,
+                        rgb(if active { pal.accent_text } else { pal.muted }.to_rgb_u32()).into(),
+                    ));
+                if active {
+                    button
+                } else {
+                    button.hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
+                }
+            })
             .child(
                 div()
                     .flex()
@@ -4764,6 +5192,215 @@ impl Launcher {
                     }),
             )
             .into_any_element()
+    }
+
+    fn render_history_menu(
+        &self,
+        window_width: f32,
+        window_height: f32,
+        pal: &crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let density = effective_density();
+        let item_height = density_row_height(density, LAUNCHER_MENU_ITEM_HEIGHT);
+        let padding = density_space(density, LAUNCHER_MENU_PADDING);
+        let (height, list_height, visible) = history_menu_metrics(density, self.history.len());
+        let width =
+            LAUNCHER_HISTORY_MENU_WIDTH.min((window_width - LAUNCHER_MENU_MARGIN * 2.0).max(200.0));
+        let x = (window_width - width - sp(16.0)).max(LAUNCHER_MENU_MARGIN);
+        let mut y = query_height() + 4.0;
+        if y + height > window_height - LAUNCHER_MENU_MARGIN {
+            y = (window_height - height - LAUNCHER_MENU_MARGIN).max(LAUNCHER_MENU_MARGIN);
+        }
+        let mut menu = div()
+            .id("launcher-history-dropdown")
+            .occlude()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(width))
+            .h(px(height))
+            .p(px(padding))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(geometry::RADIUS_MEDIUM))
+            .bg(rgb(pal.sidebar.to_rgb_u32()))
+            .border_1()
+            .border_color(rgb(pal.hairline_strong.to_rgb_u32()))
+            .shadow(vec![gpui::BoxShadow {
+                color: rgba(0x00000066).into(),
+                offset: point(px(0.0), px(8.0)),
+                blur_radius: px(24.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        if self.history.is_empty() {
+            let (glyph, message, hint) = if self.history_loading {
+                (icons::HISTORY, "正在加载搜索历史…", "请稍候")
+            } else if let Some(error) = self.history_error.as_deref() {
+                (icons::WARNING, error, "完成搜索后会自动记录")
+            } else {
+                (icons::HISTORY, "暂无搜索历史", "完成搜索后会自动记录")
+            };
+            menu = menu.child(
+                div()
+                    .w_full()
+                    .h(px(list_height))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(sp(4.0)))
+                    .child(ui_kit::icon(
+                        glyph,
+                        18.0,
+                        rgb(pal.muted.to_rgb_u32()).into(),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .line_height(px(16.0))
+                            .text_color(rgb(pal.text.to_rgb_u32()))
+                            .child(message.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .line_height(px(14.0))
+                            .text_color(rgb(pal.muted.to_rgb_u32()))
+                            .child(hint),
+                    ),
+            );
+            return menu.into_any_element();
+        }
+
+        let range = menu_visible_range(self.history.len(), self.history_scroll, visible);
+        let list = div()
+            .w_full()
+            .h(px(list_height))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .children(
+                self.history[range.clone()]
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, item)| {
+                        let index = range.start + offset;
+                        let selected = index == self.history_selected;
+                        let search = item.search.clone();
+                        let count_label = item
+                            .search_count
+                            .filter(|count| *count > 1)
+                            .map(|count| format!("{count} 次"))
+                            .unwrap_or_default();
+                        div()
+                            .id(ElementId::named_usize("launcher-history-item", index))
+                            .h(px(item_height))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(sp(6.0)))
+                            .px(px(sp(8.0)))
+                            .rounded(px(5.0))
+                            .when(selected, |row| row.bg(rgb(pal.selected.to_rgb_u32())))
+                            .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
+                            .cursor(CursorStyle::PointingHand)
+                            .text_size(px(12.0))
+                            .line_height(px(16.0))
+                            .text_color(rgb(pal.text.to_rgb_u32()))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                cx.stop_propagation();
+                                view.apply_history_query(&search, window, cx);
+                            }))
+                            .child(ui_kit::icon(
+                                icons::HISTORY,
+                                12.0,
+                                rgb(pal.muted.to_rgb_u32()).into(),
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(item.search.clone()),
+                            )
+                            .when(!count_label.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(10.0))
+                                        .line_height(px(14.0))
+                                        .text_color(rgb(pal.muted.to_rgb_u32()))
+                                        .child(count_label.clone()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(ElementId::named_usize("launcher-history-remove", index))
+                                    .size(px(20.0))
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.0))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(|style| style.bg(rgb(pal.track.to_rgb_u32())))
+                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        cx.stop_propagation();
+                                        view.remove_history_index(index, cx);
+                                    }))
+                                    .child(ui_kit::icon(
+                                        icons::CLOSE,
+                                        10.0,
+                                        rgb(pal.muted.to_rgb_u32()).into(),
+                                    )),
+                            )
+                    }),
+            );
+        menu = menu.child(list);
+
+        let footer = div()
+            .h(px(item_height))
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(sp(8.0)))
+            .border_t_1()
+            .border_color(rgb(pal.hairline.to_rgb_u32()))
+            .text_size(px(10.5))
+            .line_height(px(14.0))
+            .text_color(rgb(pal.muted.to_rgb_u32()))
+            .child(format!("搜索历史 · {} 条", self.history.len()))
+            .child(
+                div()
+                    .id("launcher-history-clear")
+                    .h(px(sp(20.0)))
+                    .px(px(sp(6.0)))
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(rgb(pal.danger_text.to_rgb_u32()))
+                    .hover(|style| style.bg(rgb(pal.hover.to_rgb_u32())))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        cx.stop_propagation();
+                        view.clear_history(cx);
+                    }))
+                    .child("清空历史"),
+            );
+        menu = menu.child(footer);
+        menu.into_any_element()
     }
 
     fn preview_title(&self) -> String {
@@ -5963,6 +6600,14 @@ impl Render for Launcher {
                     }
                     view.close_menu(window, cx);
                 }
+                if view.history_open {
+                    if view.handle_history_key(key, window, cx) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    view.close_history_menu(window, cx);
+                }
                 if view.context_menu.is_some() {
                     view.handle_context_menu_key(key, window, cx);
                     window.prevent_default();
@@ -6012,6 +6657,76 @@ impl Render for Launcher {
                     cx.stop_propagation();
                     return;
                 }
+                if modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.shift
+                    && view.marked_range.is_none()
+                    && matches!(key, "up" | "down")
+                {
+                    if view.history.is_empty() && !view.history_loading {
+                        view.refresh_history(cx);
+                    }
+                    let direction = if key == "up" {
+                        HistoryDirection::Older
+                    } else {
+                        HistoryDirection::Newer
+                    };
+                    let current = view.query_state.query().to_owned();
+                    if let Some(next) = view.history_cycle.step(direction, &current, &view.history)
+                    {
+                        view.set_query_text(next, window, cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                if modifiers.control
+                    && !modifiers.shift
+                    && !modifiers.alt
+                    && view.marked_range.is_none()
+                    && key.eq_ignore_ascii_case("s")
+                {
+                    view.cycle_quick_sort(window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                if modifiers.control
+                    && modifiers.shift
+                    && !modifiers.alt
+                    && key.eq_ignore_ascii_case("c")
+                {
+                    if !view.query_status.is_error() {
+                        if let Some(row) = view.query_state.list().selected_row().cloned() {
+                            view.copy_path(&row, cx);
+                        }
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                if modifiers.control
+                    && !modifiers.shift
+                    && !modifiers.alt
+                    && key.eq_ignore_ascii_case("c")
+                {
+                    let (start, end) = view.ordered_selection();
+                    if start == end {
+                        if !view.query_status.is_error() {
+                            if let Some(params) = view
+                                .query_state
+                                .list()
+                                .selected_row()
+                                .and_then(copy_file_params)
+                            {
+                                view.request_launcher_action(params, Some("已复制文件"), cx);
+                            }
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 if (key.eq_ignore_ascii_case("f10") && modifiers.shift)
                     || matches!(
                         key,
@@ -6036,17 +6751,57 @@ impl Render for Launcher {
                     return;
                 }
                 if modifiers.control && key == "enter" {
+                    if modifiers.shift {
+                        if !view.query_status.is_error() {
+                            if let Some(row) = view.query_state.list().selected_row().cloned() {
+                                if can_run_as_admin(&row) {
+                                    view.request_launcher_action(
+                                        row_action_params("runAsAdmin", &row),
+                                        Some("已请求以管理员身份运行"),
+                                        cx,
+                                    );
+                                } else {
+                                    view.set_notice("该结果不支持以管理员身份运行", true, cx);
+                                }
+                            }
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        return;
+                    }
                     view.activate_selected_location_or_everything(cx);
                     return;
                 }
+                if modifiers.control
+                    && !modifiers.alt
+                    && view.marked_range.is_none()
+                    && key.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+                {
+                    if let Some(index) =
+                        key.chars()
+                            .next()
+                            .and_then(|ch| ch.to_digit(10))
+                            .and_then(|digit| {
+                                quick_switch_index(view.query_state.list().scroll_offset(), digit)
+                            })
+                    {
+                        view.activate_index(index, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 if modifiers.alt {
-                    if let Some(digit) = key.chars().next().and_then(|ch| ch.to_digit(10)) {
-                        if (1..=9).contains(&digit) {
-                            let index =
-                                view.query_state.list().scroll_offset() + digit as usize - 1;
-                            view.activate_index(index, cx);
-                            return;
-                        }
+                    if let Some(index) =
+                        key.chars()
+                            .next()
+                            .and_then(|ch| ch.to_digit(10))
+                            .and_then(|digit| {
+                                quick_switch_index(view.query_state.list().scroll_offset(), digit)
+                            })
+                    {
+                        view.activate_index(index, cx);
+                        return;
                     }
                 }
                 if key == "enter" && !modifiers.control && !modifiers.alt {
@@ -6246,6 +7001,28 @@ impl Render for Launcher {
             );
             root =
                 root.child(self.render_launcher_menu(menu, window_width, window_height, &pal, cx));
+        }
+
+        if self.history_open {
+            root = root.child(
+                div()
+                    .id("launcher-history-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.close_history_menu(window, cx);
+                        window.focus(&view.focus_handle, cx);
+                    }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(|view, _, window, cx| {
+                            view.close_history_menu(window, cx);
+                            window.focus(&view.focus_handle, cx);
+                        }),
+                    ),
+            );
+            root = root.child(self.render_history_menu(window_width, window_height, &pal, cx));
         }
 
         if let Some(menu) = self.context_menu.clone() {
@@ -7752,5 +8529,42 @@ mod tests {
         let _ = styled;
         let text = highlighted_text("Hello", highlight_ranges("Hello", "ell"), &pal);
         let _ = text;
+    }
+
+    #[test]
+    fn quick_action_helpers_match_launcher_contract() {
+        let exe = LauncherRow {
+            path: r"C:\Tools\App.exe".into(),
+            ..Default::default()
+        };
+        assert!(can_run_as_admin(&exe));
+        assert!(!can_run_as_admin(&LauncherRow {
+            path: r"C:\Docs\readme.txt".into(),
+            ..Default::default()
+        }));
+        assert!(!can_run_as_admin(&LauncherRow::default()));
+
+        let params = copy_file_params(&exe).unwrap();
+        assert_eq!(params["action"], "copyFile");
+        assert_eq!(params["row"]["path"], r"C:\Tools\App.exe");
+        assert!(copy_file_params(&LauncherRow::default()).is_none());
+        assert!(copy_file_params(&LauncherRow {
+            path: "   ".into(),
+            ..Default::default()
+        })
+        .is_none());
+
+        let density = Density::Comfortable;
+        let (height, list_height, visible) = history_menu_metrics(density, 0);
+        assert!(height > list_height);
+        assert_eq!(visible, 0);
+        let (height, list_height, visible) = history_menu_metrics(density, 3);
+        assert_eq!(visible, 8);
+        assert!(list_height < height);
+        let (height, list_height, visible) = history_menu_metrics(density, 50);
+        assert_eq!(visible, 8);
+        assert!(list_height < height && height <= LAUNCHER_HISTORY_MENU_MAX_HEIGHT);
+        let (compact_height, _, _) = history_menu_metrics(Density::Compact, 3);
+        assert!(compact_height < history_menu_metrics(density, 3).0);
     }
 }

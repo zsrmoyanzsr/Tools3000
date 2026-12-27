@@ -2,9 +2,12 @@
 mod launcher_model;
 
 use launcher_model::{
-    parse_activation_result, should_hide_after_activation, LauncherActivationResult,
-    LauncherActivationStatus, LauncherCategory, LauncherEmptyHint, LauncherListState,
-    LauncherQueryRequest, LauncherQueryResult, LauncherQueryState, LauncherRow,
+    next_quick_sort, normalize_history_items, parse_activation_result, parse_history_response,
+    quick_switch_index, should_hide_after_activation, HistoryCycleState, HistoryDirection,
+    LauncherActivationResult, LauncherActivationStatus, LauncherCategory, LauncherEmptyHint,
+    LauncherHistoryItem, LauncherHistoryResponse, LauncherListState, LauncherQueryRequest,
+    LauncherQueryResult, LauncherQueryState, LauncherRow, LauncherSort, LauncherSortDir,
+    SEARCH_HISTORY_MAX_ITEMS,
 };
 use serde_json::json;
 
@@ -296,4 +299,219 @@ fn dto_uses_camel_case_and_defaults() {
         LauncherActivationResult::default().status,
         LauncherActivationStatus::NoOp
     );
+}
+
+#[test]
+fn history_response_parses_normal_failed_empty_and_partial_entries() {
+    let parsed = parse_history_response(&json!({
+        "success": true,
+        "history": [
+            { "search": "  readme  ", "searchCount": 4, "lastSearchDate": 1700000000u64 },
+            { "search": "report" },
+            { "search": "README", "searchCount": 2 },
+            { "search": "   " },
+            { "searchCount": 3 },
+            { "query": "legacy" },
+            { "search": 42 },
+            "plain",
+            null
+        ]
+    }));
+    assert!(parsed.success);
+    assert_eq!(
+        parsed.history,
+        vec![
+            LauncherHistoryItem {
+                search: "readme".into(),
+                search_count: Some(4),
+                last_search_date: Some(1_700_000_000),
+            },
+            LauncherHistoryItem {
+                search: "report".into(),
+                ..Default::default()
+            },
+            LauncherHistoryItem {
+                search: "legacy".into(),
+                ..Default::default()
+            },
+            LauncherHistoryItem {
+                search: "plain".into(),
+                ..Default::default()
+            },
+        ]
+    );
+
+    let failed = parse_history_response(&json!({
+        "success": false,
+        "history": [{ "search": "x" }]
+    }));
+    assert!(!failed.success);
+    assert!(failed.history.is_empty());
+
+    let empty = parse_history_response(&json!({ "success": true, "history": [] }));
+    assert!(empty.success);
+    assert!(empty.history.is_empty());
+
+    let missing = parse_history_response(&json!({ "success": true }));
+    assert!(missing.success);
+    assert!(missing.history.is_empty());
+
+    assert_eq!(
+        parse_history_response(&json!(null)),
+        LauncherHistoryResponse::default()
+    );
+    assert_eq!(
+        parse_history_response(&json!([])),
+        LauncherHistoryResponse::default()
+    );
+    assert!(!parse_history_response(&json!({ "history": [{ "search": "x" }] })).success);
+}
+
+#[test]
+fn history_normalization_drops_empty_terms_dedups_and_caps_page_size() {
+    let items = (0..40).map(|index| LauncherHistoryItem {
+        search: format!("term-{index}"),
+        ..Default::default()
+    });
+    assert_eq!(
+        normalize_history_items(items).len(),
+        SEARCH_HISTORY_MAX_ITEMS
+    );
+
+    let normalized = normalize_history_items(vec![
+        LauncherHistoryItem {
+            search: "  Rust ".into(),
+            search_count: Some(0),
+            ..Default::default()
+        },
+        LauncherHistoryItem {
+            search: "rust".into(),
+            ..Default::default()
+        },
+        LauncherHistoryItem {
+            search: String::new(),
+            ..Default::default()
+        },
+        LauncherHistoryItem {
+            search: "   ".into(),
+            ..Default::default()
+        },
+        LauncherHistoryItem {
+            search: "GPUI".into(),
+            ..Default::default()
+        },
+    ]);
+    assert_eq!(normalized.len(), 2);
+    assert_eq!(normalized[0].search, "Rust");
+    assert_eq!(normalized[0].search_count, None);
+    assert_eq!(normalized[1].search, "GPUI");
+}
+
+#[test]
+fn history_cycle_walks_older_newer_and_restores_original_input() {
+    let history: Vec<LauncherHistoryItem> = ["newest", "middle", "oldest"]
+        .into_iter()
+        .map(|search| LauncherHistoryItem {
+            search: search.into(),
+            ..Default::default()
+        })
+        .collect();
+    let mut state = HistoryCycleState::new();
+    assert_eq!(state.step(HistoryDirection::Newer, "draft", &history), None);
+    assert!(!state.is_browsing());
+
+    assert_eq!(
+        state
+            .step(HistoryDirection::Older, "draft", &history)
+            .as_deref(),
+        Some("newest")
+    );
+    assert!(state.is_browsing());
+    assert_eq!(
+        state
+            .step(HistoryDirection::Older, "newest", &history)
+            .as_deref(),
+        Some("middle")
+    );
+    assert_eq!(
+        state
+            .step(HistoryDirection::Older, "middle", &history)
+            .as_deref(),
+        Some("oldest")
+    );
+    assert_eq!(
+        state
+            .step(HistoryDirection::Older, "oldest", &history)
+            .as_deref(),
+        Some("oldest")
+    );
+    assert_eq!(
+        state
+            .step(HistoryDirection::Newer, "oldest", &history)
+            .as_deref(),
+        Some("middle")
+    );
+    assert_eq!(
+        state
+            .step(HistoryDirection::Newer, "middle", &history)
+            .as_deref(),
+        Some("newest")
+    );
+    assert_eq!(
+        state
+            .step(HistoryDirection::Newer, "newest", &history)
+            .as_deref(),
+        Some("draft")
+    );
+    assert!(!state.is_browsing());
+    assert_eq!(state.step(HistoryDirection::Newer, "draft", &history), None);
+
+    let mut empty_state = HistoryCycleState::new();
+    assert_eq!(
+        empty_state.step(HistoryDirection::Older, "draft", &[]),
+        None
+    );
+    assert!(!empty_state.is_browsing());
+    assert_eq!(
+        empty_state.step(HistoryDirection::Newer, "draft", &[]),
+        None
+    );
+
+    let mut shrinking = HistoryCycleState::new();
+    shrinking.step(HistoryDirection::Older, "draft", &history);
+    shrinking.step(HistoryDirection::Older, "newest", &history);
+    shrinking.clamp(1);
+    assert_eq!(
+        shrinking
+            .step(HistoryDirection::Newer, "middle", &history[..1])
+            .as_deref(),
+        Some("draft")
+    );
+    shrinking.step(HistoryDirection::Older, "draft", &history);
+    shrinking.clamp(0);
+    assert!(!shrinking.is_browsing());
+}
+
+#[test]
+fn quick_sort_cycle_and_ctrl_digit_indexes() {
+    assert_eq!(
+        next_quick_sort(LauncherSort::Relevance, LauncherSortDir::Desc),
+        (LauncherSort::Date, LauncherSortDir::Desc)
+    );
+    assert_eq!(
+        next_quick_sort(LauncherSort::Date, LauncherSortDir::Desc),
+        (LauncherSort::Date, LauncherSortDir::Asc)
+    );
+    assert_eq!(
+        next_quick_sort(LauncherSort::Date, LauncherSortDir::Asc),
+        (LauncherSort::Relevance, LauncherSortDir::Desc)
+    );
+    assert_eq!(
+        next_quick_sort(LauncherSort::Name, LauncherSortDir::Asc),
+        (LauncherSort::Relevance, LauncherSortDir::Desc)
+    );
+    assert_eq!(quick_switch_index(0, 1), Some(0));
+    assert_eq!(quick_switch_index(4, 9), Some(12));
+    assert_eq!(quick_switch_index(0, 0), None);
+    assert_eq!(quick_switch_index(0, 10), None);
 }

@@ -1354,6 +1354,28 @@ impl LauncherSortDir {
     }
 }
 
+/// Ctrl+S sort cycle: relevance → modified (newest first) → modified (oldest
+/// first) → relevance. Any other active sort returns to relevance.
+pub fn next_quick_sort(
+    sort: LauncherSort,
+    sort_dir: LauncherSortDir,
+) -> (LauncherSort, LauncherSortDir) {
+    match (sort, sort_dir) {
+        (LauncherSort::Relevance, _) => (LauncherSort::Date, LauncherSortDir::Desc),
+        (LauncherSort::Date, LauncherSortDir::Desc) => (LauncherSort::Date, LauncherSortDir::Asc),
+        _ => (LauncherSort::Relevance, LauncherSortDir::Desc),
+    }
+}
+
+/// Alt/Ctrl+1..9 target relative to the first visible row.
+pub fn quick_switch_index(scroll_offset: usize, digit: u32) -> Option<usize> {
+    if (1..=9).contains(&digit) {
+        Some(scroll_offset + digit as usize - 1)
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LauncherViewMode {
     #[default]
@@ -1393,6 +1415,197 @@ impl LauncherSearchFilters {
             && self.size == LauncherSizeFilter::Any
             && self.location.trim().is_empty()
             && self.ext.trim().is_empty()
+    }
+}
+
+pub const SEARCH_HISTORY_DEFAULT_LIMIT: u32 = 30;
+pub const SEARCH_HISTORY_MAX_ITEMS: usize = 30;
+
+/// One persisted launcher search-history entry returned by the host.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherHistoryItem {
+    #[serde(default)]
+    pub search: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_search_date: Option<i64>,
+}
+
+/// Normalized `launcher.getHistory` response. Failures and malformed bodies
+/// degrade to `success:false` with an empty list so the UI never blocks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LauncherHistoryResponse {
+    pub success: bool,
+    pub history: Vec<LauncherHistoryItem>,
+}
+
+fn history_integer(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_u64().and_then(|value| i64::try_from(value).ok()))
+            .or_else(|| number.as_f64().filter(|v| v.is_finite()).map(|v| v as i64)),
+        Value::String(text) => text.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+/// Trim terms, drop empty ones and de-duplicate case-insensitively while
+/// keeping the host's recency order. The list is capped at the history page.
+pub fn normalize_history_items(
+    items: impl IntoIterator<Item = LauncherHistoryItem>,
+) -> Vec<LauncherHistoryItem> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for mut item in items {
+        item.search = item.search.trim().to_owned();
+        if item.search.is_empty() {
+            continue;
+        }
+        let key = item.search.to_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        if item.search_count == Some(0) {
+            item.search_count = None;
+        }
+        out.push(item);
+        if out.len() >= SEARCH_HISTORY_MAX_ITEMS {
+            break;
+        }
+    }
+    out
+}
+
+/// Parse `launcher.getHistory` JSON leniently. `searchCount` and
+/// `lastSearchDate` are optional; malformed entries are skipped.
+pub fn parse_history_response(body: &Value) -> LauncherHistoryResponse {
+    let Some(object) = body.as_object() else {
+        return LauncherHistoryResponse::default();
+    };
+    let success = object
+        .get("success")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !success {
+        return LauncherHistoryResponse {
+            success: false,
+            history: Vec::new(),
+        };
+    }
+    let mut items = Vec::new();
+    if let Some(history) = object.get("history").and_then(Value::as_array) {
+        for entry in history {
+            let item = match entry {
+                Value::String(search) => LauncherHistoryItem {
+                    search: search.clone(),
+                    ..Default::default()
+                },
+                Value::Object(map) => {
+                    let search = map
+                        .get("search")
+                        .and_then(Value::as_str)
+                        .or_else(|| map.get("query").and_then(Value::as_str))
+                        .unwrap_or_default()
+                        .to_owned();
+                    LauncherHistoryItem {
+                        search,
+                        search_count: map
+                            .get("searchCount")
+                            .and_then(history_integer)
+                            .and_then(|value| u64::try_from(value).ok()),
+                        last_search_date: map.get("lastSearchDate").and_then(history_integer),
+                    }
+                }
+                _ => continue,
+            };
+            items.push(item);
+        }
+    }
+    LauncherHistoryResponse {
+        success: true,
+        history: normalize_history_items(items),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryDirection {
+    /// Ctrl+Up: move to an older history entry.
+    Older,
+    /// Ctrl+Down: move back toward newer entries, then the original input.
+    Newer,
+}
+
+/// Cycle state for Ctrl+Up/Ctrl+Down over the search history. The original
+/// uncommitted input is captured on the first `Older` step and restored after
+/// walking past the newest entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryCycleState {
+    original_input: Option<String>,
+    index: Option<usize>,
+}
+
+impl HistoryCycleState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.original_input = None;
+        self.index = None;
+    }
+
+    pub fn is_browsing(&self) -> bool {
+        self.index.is_some()
+    }
+
+    /// Clamp the cursor after the history list shrinks or is cleared.
+    pub fn clamp(&mut self, history_len: usize) {
+        if history_len == 0 {
+            self.reset();
+            return;
+        }
+        if let Some(index) = self.index {
+            self.index = Some(index.min(history_len - 1));
+        }
+    }
+
+    /// Apply one Ctrl+Up (`Older`) or Ctrl+Down (`Newer`) step. Returns the
+    /// text to place in the input, or `None` when nothing should change.
+    pub fn step(
+        &mut self,
+        direction: HistoryDirection,
+        current_input: &str,
+        history: &[LauncherHistoryItem],
+    ) -> Option<String> {
+        if history.is_empty() {
+            return None;
+        }
+        match direction {
+            HistoryDirection::Older => {
+                let next = match self.index {
+                    None => {
+                        self.original_input = Some(current_input.to_owned());
+                        0
+                    }
+                    Some(index) => (index + 1).min(history.len() - 1),
+                };
+                self.index = Some(next);
+                Some(history[next].search.clone())
+            }
+            HistoryDirection::Newer => {
+                let index = self.index?.min(history.len() - 1);
+                if index == 0 {
+                    self.index = None;
+                    Some(self.original_input.take().unwrap_or_default())
+                } else {
+                    self.index = Some(index - 1);
+                    Some(history[index - 1].search.clone())
+                }
+            }
+        }
     }
 }
 

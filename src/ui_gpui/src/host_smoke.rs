@@ -270,6 +270,10 @@ fn respond(everything_failure: bool, method: &str, params: &str) -> Result<Value
         "clipboard.togglePin" => json!({ "success": true, "pinned": true }),
         "clipboard.deleteItem" => json!({ "success": true }),
         "clipboard.openLocation" => json!({ "success": true }),
+        "launcher.getHistory" => json!({ "success": true, "history": [] }),
+        "launcher.recordHistory" | "launcher.removeHistory" | "launcher.clearHistory" => {
+            json!({ "success": true })
+        }
         "window.visibility" | "app.ready" | "app.stopped" | "app.quitRequested" => Value::Null,
         _ => return Err(format!("Unhandled mock host method: {method}")),
     };
