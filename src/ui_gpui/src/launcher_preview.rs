@@ -631,6 +631,1986 @@ pub struct InlineSpan {
     pub code: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeSpanKind {
+    Plain,
+    Keyword,
+    String,
+    Comment,
+    Number,
+    Type,
+    Function,
+    Punctuation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeSpan {
+    pub text: String,
+    pub kind: CodeSpanKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodeLanguage {
+    Rust,
+    Python,
+    JavaScript,
+    TypeScript,
+    Json,
+    C,
+    Cpp,
+    CSharp,
+    Java,
+    Go,
+    Sql,
+    PowerShell,
+    Bash,
+    Html,
+    Css,
+    Semicolon,
+    Generic,
+}
+
+/// Canonicalize a fenced-code language label so aliases such as `rs` or `py`
+/// display and highlight consistently. Unknown labels are trimmed and
+/// lowercased but otherwise preserved.
+pub fn normalize_code_language(language: &str) -> String {
+    let lower = language.trim().to_ascii_lowercase();
+    let token = lower
+        .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | ':'))
+        .next()
+        .unwrap_or("")
+        .trim_matches(|ch| matches!(ch, '{' | '}' | '.' | '!'));
+    match token {
+        "rust" | "rs" => "rust",
+        "python" | "py" | "py3" | "python3" => "python",
+        "javascript" | "js" | "jsx" | "mjs" | "cjs" | "node" => "javascript",
+        "typescript" | "ts" | "tsx" | "mts" | "cts" => "typescript",
+        "json" | "jsonc" | "json5" | "geojson" => "json",
+        "c" | "h" => "c",
+        "cpp" | "c++" | "cc" | "cxx" | "hpp" | "hxx" | "hh" => "cpp",
+        "csharp" | "cs" | "c#" | "dotnet" => "csharp",
+        "java" => "java",
+        "go" | "golang" => "go",
+        "sql" | "mysql" | "postgres" | "postgresql" | "sqlite" | "plsql" => "sql",
+        "powershell" | "ps" | "ps1" | "pwsh" | "posh" => "powershell",
+        "bash" | "sh" | "zsh" | "shell" | "shellscript" | "console" => "bash",
+        "html" | "htm" | "xml" | "xhtml" | "svg" | "vue" => "html",
+        "css" | "scss" | "sass" | "less" => "css",
+        "" => "",
+        other => other,
+    }
+    .to_owned()
+}
+
+fn code_language(language: &str) -> CodeLanguage {
+    match normalize_code_language(language).as_str() {
+        "rust" => CodeLanguage::Rust,
+        "python" => CodeLanguage::Python,
+        "javascript" => CodeLanguage::JavaScript,
+        "typescript" => CodeLanguage::TypeScript,
+        "json" => CodeLanguage::Json,
+        "c" => CodeLanguage::C,
+        "cpp" => CodeLanguage::Cpp,
+        "csharp" => CodeLanguage::CSharp,
+        "java" => CodeLanguage::Java,
+        "go" => CodeLanguage::Go,
+        "sql" => CodeLanguage::Sql,
+        "powershell" => CodeLanguage::PowerShell,
+        "bash" => CodeLanguage::Bash,
+        "html" => CodeLanguage::Html,
+        "css" => CodeLanguage::Css,
+        "ini" | "toml" | "lisp" | "elisp" | "clojure" | "asm" | "nasm" => CodeLanguage::Semicolon,
+        _ => CodeLanguage::Generic,
+    }
+}
+
+/// Highlight a single line of code into lossless, ordered spans.
+///
+/// Concatenating every `span.text` in order always reproduces `line` exactly.
+pub fn highlight_code_line(language: &str, line: &str) -> Vec<CodeSpan> {
+    let mut spans = Vec::new();
+    if line.is_empty() {
+        return spans;
+    }
+    let lang = code_language(language);
+    if lang == CodeLanguage::Html {
+        lex_html_line(line, &mut spans);
+    } else {
+        lex_code_line(lang, line, &mut spans);
+    }
+    spans
+}
+
+fn push_code_span(spans: &mut Vec<CodeSpan>, text: &str, kind: CodeSpanKind) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = spans.last_mut() {
+        if last.kind == kind {
+            last.text.push_str(text);
+            return;
+        }
+    }
+    spans.push(CodeSpan {
+        text: text.to_owned(),
+        kind,
+    });
+}
+
+fn line_comment_prefix(lang: CodeLanguage) -> Option<&'static str> {
+    match lang {
+        CodeLanguage::Rust
+        | CodeLanguage::JavaScript
+        | CodeLanguage::TypeScript
+        | CodeLanguage::C
+        | CodeLanguage::Cpp
+        | CodeLanguage::CSharp
+        | CodeLanguage::Java
+        | CodeLanguage::Go
+        | CodeLanguage::Generic => Some("//"),
+        CodeLanguage::Python | CodeLanguage::PowerShell | CodeLanguage::Bash => Some("#"),
+        CodeLanguage::Sql => Some("--"),
+        CodeLanguage::Semicolon => Some(";"),
+        CodeLanguage::Json | CodeLanguage::Html | CodeLanguage::Css => None,
+    }
+}
+
+fn line_comment_allowed(lang: CodeLanguage, line: &str, index: usize) -> bool {
+    match lang {
+        CodeLanguage::Bash | CodeLanguage::PowerShell => {
+            if index == 0 {
+                return true;
+            }
+            let prev = line[..index].chars().next_back().unwrap_or(' ');
+            prev.is_whitespace() || matches!(prev, ';' | '|' | '&' | '(' | ')' | '}')
+        }
+        _ => true,
+    }
+}
+
+fn block_comment_markers(lang: CodeLanguage) -> Option<(&'static str, &'static str)> {
+    match lang {
+        CodeLanguage::Rust
+        | CodeLanguage::JavaScript
+        | CodeLanguage::TypeScript
+        | CodeLanguage::C
+        | CodeLanguage::Cpp
+        | CodeLanguage::CSharp
+        | CodeLanguage::Java
+        | CodeLanguage::Go
+        | CodeLanguage::Sql
+        | CodeLanguage::Css
+        | CodeLanguage::Generic => Some(("/*", "*/")),
+        CodeLanguage::PowerShell => Some(("<#", "#>")),
+        _ => None,
+    }
+}
+
+fn lex_code_line(lang: CodeLanguage, line: &str, spans: &mut Vec<CodeSpan>) {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    while i < len {
+        let ch = line[i..].chars().next().unwrap_or(' ');
+        if ch.is_whitespace() {
+            let start = i;
+            i += ch.len_utf8();
+            while i < len {
+                let next = line[i..].chars().next().unwrap_or(' ');
+                if next.is_whitespace() {
+                    i += next.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            push_code_span(spans, &line[start..i], CodeSpanKind::Plain);
+            continue;
+        }
+
+        if let Some(prefix) = line_comment_prefix(lang) {
+            if line[i..].starts_with(prefix) && line_comment_allowed(lang, line, i) {
+                push_code_span(spans, &line[i..], CodeSpanKind::Comment);
+                break;
+            }
+        }
+
+        if let Some((open, close)) = block_comment_markers(lang) {
+            if line[i..].starts_with(open) {
+                let end = line[i + open.len()..]
+                    .find(close)
+                    .map(|offset| i + open.len() + offset + close.len())
+                    .unwrap_or(len);
+                push_code_span(spans, &line[i..end], CodeSpanKind::Comment);
+                i = end;
+                continue;
+            }
+        }
+
+        if let Some(end) = scan_code_string(lang, line, i) {
+            let kind = if lang == CodeLanguage::Json && next_non_space_is_colon(line, end) {
+                CodeSpanKind::Type
+            } else {
+                CodeSpanKind::String
+            };
+            push_code_span(spans, &line[i..end], kind);
+            i = end;
+            continue;
+        }
+
+        if lang == CodeLanguage::Css && ch == '#' {
+            if let Some(end) = scan_css_hex_color(line, i) {
+                push_code_span(spans, &line[i..end], CodeSpanKind::Number);
+                i = end;
+                continue;
+            }
+        }
+
+        if lang == CodeLanguage::Rust && ch == '\'' {
+            // Char literals are handled by `scan_code_string`; anything left
+            // that looks like `'a` / `'static` is a lifetime.
+            let end = scan_identifier(line, i + 1);
+            if end > i + 1 {
+                push_code_span(spans, &line[i..end], CodeSpanKind::Type);
+                i = end;
+                continue;
+            }
+        }
+
+        if ch.is_ascii_digit() || (ch == '.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)) {
+            let end = scan_number(line, i);
+            push_code_span(spans, &line[i..end], CodeSpanKind::Number);
+            i = end;
+            continue;
+        }
+
+        if ch.is_alphabetic() || ch == '_' || ch == '$' {
+            let end = scan_identifier(line, i);
+            if end > i {
+                let kind = classify_identifier(lang, line, i, end);
+                push_code_span(spans, &line[i..end], kind);
+                i = end;
+                continue;
+            }
+        }
+
+        if lang == CodeLanguage::Css && ch == '@' {
+            let end = scan_identifier(line, i + 1);
+            if end > i + 1 {
+                push_code_span(spans, &line[i..end], CodeSpanKind::Keyword);
+                i = end;
+                continue;
+            }
+        }
+
+        if ch.is_ascii_punctuation() {
+            push_code_span(spans, &line[i..i + 1], CodeSpanKind::Punctuation);
+        } else {
+            push_code_span(spans, &line[i..i + ch.len_utf8()], CodeSpanKind::Plain);
+        }
+        i += ch.len_utf8();
+    }
+}
+
+fn next_non_space_is_colon(line: &str, end: usize) -> bool {
+    line[end..].trim_start().starts_with(':')
+}
+
+fn css_property_ahead(line: &str, end: usize) -> bool {
+    let rest = line[end..].trim_start();
+    rest.starts_with(':') && !rest.starts_with("::")
+}
+
+fn looks_like_call(line: &str, end: usize) -> bool {
+    let rest = line[end..].trim_start();
+    if rest.starts_with('(') {
+        return true;
+    }
+    if let Some(after_bang) = rest.strip_prefix('!') {
+        let after_bang = after_bang.trim_start();
+        return after_bang.starts_with('(')
+            || after_bang.starts_with('[')
+            || after_bang.starts_with('{');
+    }
+    false
+}
+
+fn is_pascal_type(word: &str) -> bool {
+    let mut chars = word.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_uppercase() {
+        return false;
+    }
+    let mut has_lower = false;
+    for ch in chars {
+        if ch.is_lowercase() {
+            has_lower = true;
+        } else if !(ch.is_uppercase() || ch.is_ascii_digit() || ch == '_') {
+            return false;
+        }
+    }
+    has_lower
+}
+
+fn classify_identifier(lang: CodeLanguage, line: &str, start: usize, end: usize) -> CodeSpanKind {
+    let word = &line[start..end];
+    let lower = word.to_ascii_lowercase();
+    if is_code_keyword(lang, word, &lower) {
+        return CodeSpanKind::Keyword;
+    }
+    if is_code_type(lang, word, &lower) {
+        return CodeSpanKind::Type;
+    }
+    if lang == CodeLanguage::Css && css_property_ahead(line, end) {
+        return CodeSpanKind::Type;
+    }
+    if matches!(lang, CodeLanguage::PowerShell | CodeLanguage::Bash)
+        && word.starts_with('$')
+        && word.len() > 1
+    {
+        return CodeSpanKind::Type;
+    }
+    if looks_like_call(line, end) {
+        return CodeSpanKind::Function;
+    }
+    if is_pascal_type(word) {
+        return CodeSpanKind::Type;
+    }
+    CodeSpanKind::Plain
+}
+
+fn scan_identifier(line: &str, start: usize) -> usize {
+    let mut end = start;
+    for (offset, ch) in line[start..].char_indices() {
+        let valid = if offset == 0 {
+            ch.is_alphabetic() || ch == '_' || ch == '$'
+        } else {
+            ch.is_alphanumeric() || ch == '_' || ch == '$'
+        };
+        if valid {
+            end = start + offset + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+fn scan_number(line: &str, start: usize) -> usize {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = start;
+    if bytes[i] == b'0' && i + 1 < len {
+        let next = bytes[i + 1];
+        if matches!(next, b'x' | b'X' | b'b' | b'B' | b'o' | b'O') {
+            i += 2;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            return i;
+        }
+    }
+    while i < len && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+        i += 1;
+    }
+    if i < len && bytes[i] == b'.' && i + 1 < len && bytes[i + 1].is_ascii_digit() {
+        i += 1;
+        while i < len && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+            i += 1;
+        }
+    }
+    if i < len && matches!(bytes[i], b'e' | b'E') {
+        let mut j = i + 1;
+        if j < len && matches!(bytes[j], b'+' | b'-') {
+            j += 1;
+        }
+        if j < len && bytes[j].is_ascii_digit() {
+            i = j;
+            while i < len && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                i += 1;
+            }
+        }
+    }
+    while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+        i += 1;
+    }
+    i
+}
+
+fn scan_css_hex_color(line: &str, start: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = start + 1;
+    while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
+        i += 1;
+    }
+    let digits = i - start - 1;
+    if !matches!(digits, 3 | 4 | 6 | 8) {
+        return None;
+    }
+    if let Some(next) = line[i..].chars().next() {
+        if next.is_alphanumeric() || next == '_' || next == '-' {
+            return None;
+        }
+    }
+    Some(i)
+}
+
+fn scan_quoted(
+    bytes: &[u8],
+    start: usize,
+    quote: u8,
+    escape: Option<u8>,
+    double_escape: bool,
+) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escape == Some(b) {
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if b == quote {
+            if double_escape && bytes.get(i + 1) == Some(&quote) {
+                i += 2;
+                continue;
+            }
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn scan_python_string(bytes: &[u8], start: usize, quote: u8) -> usize {
+    let len = bytes.len();
+    if start + 2 < len && bytes[start + 1] == quote && bytes[start + 2] == quote {
+        let mut i = start + 3;
+        while i < len {
+            if bytes[i] == b'\\' {
+                i = (i + 2).min(len);
+                continue;
+            }
+            if i + 2 < len && bytes[i] == quote && bytes[i + 1] == quote && bytes[i + 2] == quote {
+                return i + 3;
+            }
+            i += 1;
+        }
+        return len;
+    }
+    scan_quoted(bytes, start, quote, Some(b'\\'), false)
+}
+
+fn scan_rust_char(line: &str, start: usize) -> Option<usize> {
+    let rest = &line[start + 1..];
+    let first = rest.chars().next()?;
+    if first == '\'' {
+        return None;
+    }
+    if first == '\\' {
+        let after = &rest[1..];
+        let escaped = after.chars().next()?;
+        let mut end = 1 + escaped.len_utf8();
+        if escaped == 'x' {
+            let hex_len = after[1..]
+                .chars()
+                .take(2)
+                .map(char::len_utf8)
+                .sum::<usize>();
+            end = 2 + hex_len;
+        } else if escaped == 'u' {
+            let close = after.find('}')?;
+            end = 2 + close;
+        }
+        let tail = &rest[end..];
+        if tail.starts_with('\'') {
+            return Some(start + 1 + end + 1);
+        }
+        return None;
+    }
+    let after = &rest[first.len_utf8()..];
+    if after.starts_with('\'') {
+        Some(start + 1 + first.len_utf8() + 1)
+    } else {
+        None
+    }
+}
+
+fn scan_rust_string(line: &str, start: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let first = *bytes.get(start)?;
+    if first == b'r' || (first == b'b' && bytes.get(start + 1) == Some(&b'r')) {
+        let mut j = if first == b'r' { start + 1 } else { start + 2 };
+        let mut hashes = 0;
+        while j < len && bytes[j] == b'#' {
+            hashes += 1;
+            j += 1;
+        }
+        if j < len && bytes[j] == b'"' {
+            let mut k = j + 1;
+            while k < len {
+                if bytes[k] == b'"' {
+                    let mut closing = 0;
+                    while closing < hashes
+                        && k + 1 + closing < len
+                        && bytes[k + 1 + closing] == b'#'
+                    {
+                        closing += 1;
+                    }
+                    if closing == hashes {
+                        return Some(k + 1 + hashes);
+                    }
+                }
+                k += 1;
+            }
+            return Some(len);
+        }
+    }
+    if first == b'"' {
+        return Some(scan_quoted(bytes, start, b'"', Some(b'\\'), false));
+    }
+    if first == b'\'' {
+        return scan_rust_char(line, start);
+    }
+    if first == b'b' {
+        if bytes.get(start + 1) == Some(&b'"') {
+            return Some(scan_quoted(bytes, start + 1, b'"', Some(b'\\'), false));
+        }
+        if bytes.get(start + 1) == Some(&b'\'') {
+            return scan_rust_char(line, start + 1);
+        }
+    }
+    None
+}
+
+fn scan_code_string(lang: CodeLanguage, line: &str, start: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let first = *bytes.get(start)?;
+    match lang {
+        CodeLanguage::Rust => scan_rust_string(line, start),
+        CodeLanguage::Python => {
+            if first == b'"' || first == b'\'' {
+                Some(scan_python_string(bytes, start, first))
+            } else {
+                None
+            }
+        }
+        CodeLanguage::JavaScript | CodeLanguage::TypeScript => {
+            if first == b'"' || first == b'\'' || first == b'`' {
+                Some(scan_quoted(bytes, start, first, Some(b'\\'), false))
+            } else {
+                None
+            }
+        }
+        CodeLanguage::Json => {
+            if first == b'"' {
+                Some(scan_quoted(bytes, start, b'"', Some(b'\\'), false))
+            } else {
+                None
+            }
+        }
+        CodeLanguage::C | CodeLanguage::Cpp | CodeLanguage::Java => {
+            if first == b'"' || first == b'\'' {
+                Some(scan_quoted(bytes, start, first, Some(b'\\'), false))
+            } else {
+                None
+            }
+        }
+        CodeLanguage::CSharp => {
+            if first == b'"' {
+                if start > 0 && bytes[start - 1] == b'@' {
+                    Some(scan_quoted(bytes, start, b'"', None, true))
+                } else {
+                    Some(scan_quoted(bytes, start, b'"', Some(b'\\'), false))
+                }
+            } else if first == b'\'' {
+                Some(scan_quoted(bytes, start, b'\'', Some(b'\\'), false))
+            } else {
+                None
+            }
+        }
+        CodeLanguage::Go => {
+            if first == b'`' {
+                Some(scan_quoted(bytes, start, b'`', None, false))
+            } else if first == b'"' || first == b'\'' {
+                Some(scan_quoted(bytes, start, first, Some(b'\\'), false))
+            } else {
+                None
+            }
+        }
+        CodeLanguage::Sql => {
+            if first == b'\'' || first == b'"' {
+                Some(scan_quoted(bytes, start, first, None, true))
+            } else {
+                None
+            }
+        }
+        CodeLanguage::PowerShell => {
+            if first == b'\'' {
+                Some(scan_quoted(bytes, start, b'\'', None, true))
+            } else if first == b'"' {
+                Some(scan_quoted(bytes, start, b'"', Some(b'`'), true))
+            } else {
+                None
+            }
+        }
+        CodeLanguage::Bash => {
+            if first == b'\'' {
+                Some(scan_quoted(bytes, start, b'\'', None, false))
+            } else if first == b'"' {
+                Some(scan_quoted(bytes, start, b'"', Some(b'\\'), false))
+            } else if first == b'`' {
+                Some(scan_quoted(bytes, start, b'`', Some(b'\\'), false))
+            } else {
+                None
+            }
+        }
+        CodeLanguage::Css => {
+            if first == b'"' || first == b'\'' {
+                Some(scan_quoted(bytes, start, first, Some(b'\\'), false))
+            } else {
+                None
+            }
+        }
+        CodeLanguage::Semicolon | CodeLanguage::Generic => {
+            if first == b'"' || first == b'\'' {
+                Some(scan_quoted(bytes, start, first, Some(b'\\'), false))
+            } else {
+                None
+            }
+        }
+        CodeLanguage::Html => None,
+    }
+}
+
+fn scan_html_name(line: &str, start: usize) -> usize {
+    let mut end = start;
+    for (offset, ch) in line[start..].char_indices() {
+        let valid = if offset == 0 {
+            ch.is_alphabetic() || ch == '_'
+        } else {
+            ch.is_alphanumeric() || matches!(ch, '_' | '-' | ':' | '.')
+        };
+        if valid {
+            end = start + offset + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+fn lex_html_line(line: &str, spans: &mut Vec<CodeSpan>) {
+    let len = line.len();
+    let mut i = 0;
+    let mut in_tag = false;
+    while i < len {
+        if in_tag {
+            let ch = line[i..].chars().next().unwrap_or(' ');
+            if ch.is_whitespace() {
+                let start = i;
+                i += ch.len_utf8();
+                while i < len {
+                    let next = line[i..].chars().next().unwrap_or(' ');
+                    if next.is_whitespace() {
+                        i += next.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                push_code_span(spans, &line[start..i], CodeSpanKind::Plain);
+                continue;
+            }
+            if line[i..].starts_with("/>") {
+                push_code_span(spans, "/>", CodeSpanKind::Punctuation);
+                i += 2;
+                in_tag = false;
+                continue;
+            }
+            if line[i..].starts_with("?>") {
+                push_code_span(spans, "?>", CodeSpanKind::Punctuation);
+                i += 2;
+                in_tag = false;
+                continue;
+            }
+            if ch == '>' {
+                push_code_span(spans, ">", CodeSpanKind::Punctuation);
+                i += 1;
+                in_tag = false;
+                continue;
+            }
+            if ch == '=' {
+                push_code_span(spans, "=", CodeSpanKind::Punctuation);
+                i += 1;
+                continue;
+            }
+            if ch == '"' || ch == '\'' {
+                let end = scan_quoted(line.as_bytes(), i, ch as u8, None, false);
+                push_code_span(spans, &line[i..end], CodeSpanKind::String);
+                i = end;
+                continue;
+            }
+            let start = i;
+            while i < len {
+                let c = line[i..].chars().next().unwrap_or(' ');
+                if c.is_whitespace() || matches!(c, '=' | '>' | '/' | '"' | '\'' | '?') {
+                    break;
+                }
+                i += c.len_utf8();
+            }
+            if i == start {
+                let advance = ch.len_utf8();
+                push_code_span(
+                    spans,
+                    &line[start..start + advance],
+                    CodeSpanKind::Punctuation,
+                );
+                i = start + advance;
+            } else {
+                push_code_span(spans, &line[start..i], CodeSpanKind::Type);
+            }
+            continue;
+        }
+
+        if line[i..].starts_with("<!--") {
+            let end = line[i + 4..]
+                .find("-->")
+                .map(|offset| i + 4 + offset + 3)
+                .unwrap_or(len);
+            push_code_span(spans, &line[i..end], CodeSpanKind::Comment);
+            i = end;
+            continue;
+        }
+        if line[i..].starts_with("</") {
+            push_code_span(spans, "</", CodeSpanKind::Punctuation);
+            i += 2;
+            let end = scan_html_name(line, i);
+            if end > i {
+                push_code_span(spans, &line[i..end], CodeSpanKind::Keyword);
+                i = end;
+            }
+            in_tag = true;
+            continue;
+        }
+        if line[i..].starts_with("<!") || line[i..].starts_with("<?") {
+            push_code_span(spans, &line[i..i + 2], CodeSpanKind::Punctuation);
+            i += 2;
+            let end = scan_html_name(line, i);
+            if end > i {
+                push_code_span(spans, &line[i..end], CodeSpanKind::Keyword);
+                i = end;
+            }
+            in_tag = true;
+            continue;
+        }
+        if line[i..].starts_with('<')
+            && line[i + 1..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphabetic)
+        {
+            push_code_span(spans, "<", CodeSpanKind::Punctuation);
+            i += 1;
+            let end = scan_html_name(line, i);
+            push_code_span(spans, &line[i..end], CodeSpanKind::Keyword);
+            i = end;
+            in_tag = true;
+            continue;
+        }
+        if line[i..].starts_with('&') {
+            if let Some(semi) = line[i..].find(';') {
+                let entity = &line[i + 1..i + semi];
+                if !entity.is_empty()
+                    && entity.len() <= 10
+                    && entity
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '#')
+                {
+                    push_code_span(spans, &line[i..i + semi + 1], CodeSpanKind::Number);
+                    i += semi + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = line[i..].chars().next().unwrap_or(' ');
+        let advance = ch.len_utf8();
+        push_code_span(spans, &line[i..i + advance], CodeSpanKind::Plain);
+        i += advance;
+    }
+}
+
+fn is_code_keyword(lang: CodeLanguage, word: &str, lower: &str) -> bool {
+    match lang {
+        CodeLanguage::Rust => matches!(
+            word,
+            "as" | "async"
+                | "await"
+                | "break"
+                | "const"
+                | "continue"
+                | "crate"
+                | "dyn"
+                | "else"
+                | "enum"
+                | "extern"
+                | "false"
+                | "fn"
+                | "for"
+                | "if"
+                | "impl"
+                | "in"
+                | "let"
+                | "loop"
+                | "macro_rules"
+                | "match"
+                | "mod"
+                | "move"
+                | "mut"
+                | "pub"
+                | "ref"
+                | "return"
+                | "self"
+                | "Self"
+                | "static"
+                | "struct"
+                | "super"
+                | "trait"
+                | "true"
+                | "type"
+                | "union"
+                | "unsafe"
+                | "use"
+                | "where"
+                | "while"
+                | "yield"
+        ),
+        CodeLanguage::Python => matches!(
+            word,
+            "False"
+                | "None"
+                | "True"
+                | "and"
+                | "as"
+                | "assert"
+                | "async"
+                | "await"
+                | "break"
+                | "case"
+                | "class"
+                | "continue"
+                | "def"
+                | "del"
+                | "elif"
+                | "else"
+                | "except"
+                | "finally"
+                | "for"
+                | "from"
+                | "global"
+                | "if"
+                | "import"
+                | "in"
+                | "is"
+                | "lambda"
+                | "match"
+                | "nonlocal"
+                | "not"
+                | "or"
+                | "pass"
+                | "raise"
+                | "return"
+                | "try"
+                | "while"
+                | "with"
+                | "yield"
+        ),
+        CodeLanguage::JavaScript => matches!(
+            word,
+            "async"
+                | "await"
+                | "break"
+                | "case"
+                | "catch"
+                | "class"
+                | "const"
+                | "continue"
+                | "debugger"
+                | "default"
+                | "delete"
+                | "do"
+                | "else"
+                | "export"
+                | "extends"
+                | "false"
+                | "finally"
+                | "for"
+                | "from"
+                | "function"
+                | "get"
+                | "if"
+                | "import"
+                | "in"
+                | "instanceof"
+                | "let"
+                | "new"
+                | "null"
+                | "of"
+                | "return"
+                | "set"
+                | "static"
+                | "super"
+                | "switch"
+                | "this"
+                | "throw"
+                | "true"
+                | "try"
+                | "typeof"
+                | "undefined"
+                | "var"
+                | "void"
+                | "while"
+                | "with"
+                | "yield"
+        ),
+        CodeLanguage::TypeScript => matches!(
+            word,
+            "abstract"
+                | "as"
+                | "asserts"
+                | "async"
+                | "await"
+                | "break"
+                | "case"
+                | "catch"
+                | "class"
+                | "const"
+                | "continue"
+                | "debugger"
+                | "declare"
+                | "default"
+                | "delete"
+                | "do"
+                | "else"
+                | "enum"
+                | "export"
+                | "extends"
+                | "false"
+                | "finally"
+                | "for"
+                | "from"
+                | "function"
+                | "get"
+                | "if"
+                | "implements"
+                | "import"
+                | "in"
+                | "infer"
+                | "instanceof"
+                | "interface"
+                | "is"
+                | "keyof"
+                | "let"
+                | "module"
+                | "namespace"
+                | "new"
+                | "null"
+                | "of"
+                | "private"
+                | "protected"
+                | "public"
+                | "readonly"
+                | "require"
+                | "return"
+                | "satisfies"
+                | "set"
+                | "static"
+                | "super"
+                | "switch"
+                | "this"
+                | "throw"
+                | "true"
+                | "try"
+                | "type"
+                | "typeof"
+                | "undefined"
+                | "var"
+                | "void"
+                | "while"
+                | "with"
+                | "yield"
+        ),
+        CodeLanguage::Json => matches!(word, "true" | "false" | "null"),
+        CodeLanguage::C => matches!(
+            word,
+            "NULL"
+                | "_Alignas"
+                | "_Alignof"
+                | "_Atomic"
+                | "_Bool"
+                | "_Generic"
+                | "_Noreturn"
+                | "_Static_assert"
+                | "_Thread_local"
+                | "auto"
+                | "break"
+                | "case"
+                | "const"
+                | "continue"
+                | "default"
+                | "do"
+                | "else"
+                | "enum"
+                | "extern"
+                | "for"
+                | "goto"
+                | "if"
+                | "inline"
+                | "register"
+                | "restrict"
+                | "return"
+                | "sizeof"
+                | "static"
+                | "struct"
+                | "switch"
+                | "typedef"
+                | "union"
+                | "volatile"
+                | "while"
+        ),
+        CodeLanguage::Cpp => matches!(
+            word,
+            "NULL"
+                | "alignas"
+                | "alignof"
+                | "and"
+                | "and_eq"
+                | "asm"
+                | "auto"
+                | "bitand"
+                | "bitor"
+                | "bool"
+                | "break"
+                | "case"
+                | "catch"
+                | "char"
+                | "char8_t"
+                | "char16_t"
+                | "char32_t"
+                | "class"
+                | "compl"
+                | "concept"
+                | "const"
+                | "const_cast"
+                | "consteval"
+                | "constexpr"
+                | "constinit"
+                | "continue"
+                | "co_await"
+                | "co_return"
+                | "co_yield"
+                | "decltype"
+                | "default"
+                | "delete"
+                | "do"
+                | "double"
+                | "dynamic_cast"
+                | "else"
+                | "enum"
+                | "explicit"
+                | "export"
+                | "extern"
+                | "false"
+                | "float"
+                | "for"
+                | "friend"
+                | "goto"
+                | "if"
+                | "inline"
+                | "int"
+                | "long"
+                | "mutable"
+                | "namespace"
+                | "new"
+                | "noexcept"
+                | "not"
+                | "not_eq"
+                | "nullptr"
+                | "operator"
+                | "or"
+                | "or_eq"
+                | "private"
+                | "protected"
+                | "public"
+                | "register"
+                | "reinterpret_cast"
+                | "requires"
+                | "return"
+                | "short"
+                | "signed"
+                | "sizeof"
+                | "static"
+                | "static_assert"
+                | "static_cast"
+                | "struct"
+                | "switch"
+                | "template"
+                | "this"
+                | "thread_local"
+                | "throw"
+                | "true"
+                | "try"
+                | "typedef"
+                | "typeid"
+                | "typename"
+                | "union"
+                | "unsigned"
+                | "using"
+                | "virtual"
+                | "void"
+                | "volatile"
+                | "wchar_t"
+                | "while"
+                | "xor"
+                | "xor_eq"
+        ),
+        CodeLanguage::CSharp => matches!(
+            word,
+            "abstract"
+                | "as"
+                | "async"
+                | "await"
+                | "base"
+                | "bool"
+                | "break"
+                | "byte"
+                | "case"
+                | "catch"
+                | "char"
+                | "checked"
+                | "class"
+                | "const"
+                | "continue"
+                | "decimal"
+                | "default"
+                | "delegate"
+                | "do"
+                | "double"
+                | "else"
+                | "enum"
+                | "event"
+                | "explicit"
+                | "extern"
+                | "false"
+                | "finally"
+                | "fixed"
+                | "float"
+                | "for"
+                | "foreach"
+                | "get"
+                | "goto"
+                | "if"
+                | "implicit"
+                | "in"
+                | "init"
+                | "int"
+                | "interface"
+                | "internal"
+                | "is"
+                | "lock"
+                | "long"
+                | "nameof"
+                | "namespace"
+                | "new"
+                | "null"
+                | "object"
+                | "operator"
+                | "out"
+                | "override"
+                | "params"
+                | "partial"
+                | "private"
+                | "protected"
+                | "public"
+                | "readonly"
+                | "record"
+                | "ref"
+                | "required"
+                | "return"
+                | "sbyte"
+                | "sealed"
+                | "set"
+                | "short"
+                | "sizeof"
+                | "stackalloc"
+                | "static"
+                | "string"
+                | "struct"
+                | "switch"
+                | "this"
+                | "throw"
+                | "true"
+                | "try"
+                | "typeof"
+                | "uint"
+                | "ulong"
+                | "unchecked"
+                | "unsafe"
+                | "ushort"
+                | "using"
+                | "var"
+                | "virtual"
+                | "void"
+                | "volatile"
+                | "when"
+                | "where"
+                | "while"
+                | "with"
+                | "yield"
+        ),
+        CodeLanguage::Java => matches!(
+            word,
+            "abstract"
+                | "assert"
+                | "boolean"
+                | "break"
+                | "byte"
+                | "case"
+                | "catch"
+                | "char"
+                | "class"
+                | "const"
+                | "continue"
+                | "default"
+                | "do"
+                | "double"
+                | "else"
+                | "enum"
+                | "extends"
+                | "false"
+                | "final"
+                | "finally"
+                | "float"
+                | "for"
+                | "goto"
+                | "if"
+                | "implements"
+                | "import"
+                | "instanceof"
+                | "int"
+                | "interface"
+                | "long"
+                | "native"
+                | "new"
+                | "null"
+                | "package"
+                | "permits"
+                | "private"
+                | "protected"
+                | "public"
+                | "record"
+                | "return"
+                | "sealed"
+                | "short"
+                | "static"
+                | "strictfp"
+                | "super"
+                | "switch"
+                | "synchronized"
+                | "this"
+                | "throw"
+                | "throws"
+                | "transient"
+                | "true"
+                | "try"
+                | "var"
+                | "void"
+                | "volatile"
+                | "while"
+                | "yield"
+        ),
+        CodeLanguage::Go => matches!(
+            word,
+            "break"
+                | "case"
+                | "chan"
+                | "const"
+                | "continue"
+                | "default"
+                | "defer"
+                | "else"
+                | "fallthrough"
+                | "for"
+                | "func"
+                | "go"
+                | "goto"
+                | "if"
+                | "import"
+                | "interface"
+                | "map"
+                | "package"
+                | "range"
+                | "return"
+                | "select"
+                | "struct"
+                | "switch"
+                | "type"
+                | "var"
+        ),
+        CodeLanguage::Sql => matches!(
+            lower,
+            "all"
+                | "alter"
+                | "and"
+                | "as"
+                | "asc"
+                | "begin"
+                | "between"
+                | "by"
+                | "cascade"
+                | "case"
+                | "check"
+                | "commit"
+                | "constraint"
+                | "create"
+                | "cross"
+                | "database"
+                | "default"
+                | "delete"
+                | "desc"
+                | "distinct"
+                | "drop"
+                | "else"
+                | "end"
+                | "exists"
+                | "false"
+                | "foreign"
+                | "from"
+                | "full"
+                | "grant"
+                | "group"
+                | "having"
+                | "if"
+                | "ignore"
+                | "in"
+                | "index"
+                | "inner"
+                | "insert"
+                | "into"
+                | "is"
+                | "join"
+                | "key"
+                | "left"
+                | "like"
+                | "limit"
+                | "not"
+                | "null"
+                | "offset"
+                | "on"
+                | "or"
+                | "order"
+                | "outer"
+                | "over"
+                | "partition"
+                | "primary"
+                | "references"
+                | "replace"
+                | "returning"
+                | "revoke"
+                | "right"
+                | "rollback"
+                | "schema"
+                | "select"
+                | "set"
+                | "table"
+                | "then"
+                | "top"
+                | "transaction"
+                | "true"
+                | "truncate"
+                | "union"
+                | "unique"
+                | "update"
+                | "use"
+                | "values"
+                | "view"
+                | "when"
+                | "where"
+                | "window"
+                | "with"
+        ),
+        CodeLanguage::PowerShell => matches!(
+            lower,
+            "begin"
+                | "break"
+                | "catch"
+                | "class"
+                | "continue"
+                | "data"
+                | "define"
+                | "do"
+                | "dynamicparam"
+                | "else"
+                | "elseif"
+                | "end"
+                | "enum"
+                | "exit"
+                | "false"
+                | "filter"
+                | "finally"
+                | "for"
+                | "foreach"
+                | "from"
+                | "function"
+                | "hidden"
+                | "if"
+                | "in"
+                | "null"
+                | "param"
+                | "process"
+                | "return"
+                | "static"
+                | "switch"
+                | "throw"
+                | "trap"
+                | "true"
+                | "try"
+                | "until"
+                | "using"
+                | "var"
+                | "while"
+                | "workflow"
+        ),
+        CodeLanguage::Bash => matches!(
+            word,
+            "alias"
+                | "break"
+                | "case"
+                | "continue"
+                | "coproc"
+                | "declare"
+                | "do"
+                | "done"
+                | "elif"
+                | "else"
+                | "esac"
+                | "eval"
+                | "exec"
+                | "exit"
+                | "export"
+                | "false"
+                | "fi"
+                | "for"
+                | "function"
+                | "if"
+                | "in"
+                | "local"
+                | "readonly"
+                | "return"
+                | "select"
+                | "set"
+                | "shift"
+                | "source"
+                | "then"
+                | "time"
+                | "trap"
+                | "true"
+                | "typeset"
+                | "unalias"
+                | "unset"
+                | "until"
+                | "while"
+        ),
+        CodeLanguage::Css => matches!(
+            lower,
+            "absolute"
+                | "auto"
+                | "black"
+                | "block"
+                | "blue"
+                | "bold"
+                | "border-box"
+                | "bottom"
+                | "calc"
+                | "center"
+                | "column"
+                | "contain"
+                | "content-box"
+                | "cover"
+                | "currentcolor"
+                | "dashed"
+                | "default"
+                | "dotted"
+                | "double"
+                | "fill"
+                | "fixed"
+                | "flex"
+                | "gray"
+                | "green"
+                | "grey"
+                | "grid"
+                | "hidden"
+                | "hsl"
+                | "hsla"
+                | "important"
+                | "inherit"
+                | "initial"
+                | "inline"
+                | "inline-block"
+                | "inline-flex"
+                | "inline-grid"
+                | "italic"
+                | "left"
+                | "linear-gradient"
+                | "none"
+                | "normal"
+                | "nowrap"
+                | "pointer"
+                | "radial-gradient"
+                | "red"
+                | "relative"
+                | "revert"
+                | "rgb"
+                | "rgba"
+                | "right"
+                | "row"
+                | "scroll"
+                | "solid"
+                | "space-around"
+                | "space-between"
+                | "space-evenly"
+                | "static"
+                | "sticky"
+                | "stroke"
+                | "top"
+                | "transparent"
+                | "unset"
+                | "url"
+                | "var"
+                | "visible"
+                | "white"
+                | "wrap"
+        ),
+        CodeLanguage::Semicolon | CodeLanguage::Generic => {
+            matches!(lower, "true" | "false" | "null")
+        }
+        CodeLanguage::Html => false,
+    }
+}
+
+fn is_code_type(lang: CodeLanguage, word: &str, lower: &str) -> bool {
+    match lang {
+        CodeLanguage::Rust => matches!(
+            word,
+            "Arc"
+                | "AsMut"
+                | "AsRef"
+                | "BTreeMap"
+                | "BTreeSet"
+                | "Box"
+                | "Cell"
+                | "Clone"
+                | "Copy"
+                | "Cow"
+                | "Debug"
+                | "Default"
+                | "Display"
+                | "Duration"
+                | "Eq"
+                | "Err"
+                | "From"
+                | "HashMap"
+                | "HashSet"
+                | "Hash"
+                | "Instant"
+                | "Into"
+                | "Iterator"
+                | "Mutex"
+                | "None"
+                | "Ok"
+                | "Option"
+                | "Ord"
+                | "Ordering"
+                | "PartialEq"
+                | "PartialOrd"
+                | "Path"
+                | "PathBuf"
+                | "Rc"
+                | "RefCell"
+                | "Result"
+                | "RwLock"
+                | "Send"
+                | "Sized"
+                | "Some"
+                | "String"
+                | "Sync"
+                | "Vec"
+                | "VecDeque"
+                | "bool"
+                | "char"
+                | "f32"
+                | "f64"
+                | "i128"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "i8"
+                | "isize"
+                | "str"
+                | "u128"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "u8"
+                | "usize"
+        ),
+        CodeLanguage::Python => matches!(
+            word,
+            "Exception"
+                | "IndexError"
+                | "KeyError"
+                | "OSError"
+                | "RuntimeError"
+                | "StopIteration"
+                | "TypeError"
+                | "ValueError"
+                | "bool"
+                | "bytearray"
+                | "bytes"
+                | "complex"
+                | "dict"
+                | "float"
+                | "frozenset"
+                | "int"
+                | "list"
+                | "memoryview"
+                | "object"
+                | "range"
+                | "set"
+                | "slice"
+                | "str"
+                | "tuple"
+                | "type"
+        ),
+        CodeLanguage::JavaScript => matches!(
+            word,
+            "Array"
+                | "ArrayBuffer"
+                | "BigInt"
+                | "Boolean"
+                | "DataView"
+                | "Date"
+                | "Error"
+                | "Float64Array"
+                | "Function"
+                | "Int32Array"
+                | "JSON"
+                | "Map"
+                | "Math"
+                | "Number"
+                | "Object"
+                | "Promise"
+                | "Proxy"
+                | "RangeError"
+                | "Reflect"
+                | "RegExp"
+                | "Set"
+                | "String"
+                | "Symbol"
+                | "TypeError"
+                | "Uint8Array"
+                | "WeakMap"
+                | "WeakSet"
+        ),
+        CodeLanguage::TypeScript => matches!(
+            word,
+            "Array"
+                | "ArrayBuffer"
+                | "Awaited"
+                | "BigInt"
+                | "Boolean"
+                | "DataView"
+                | "Date"
+                | "Error"
+                | "Exclude"
+                | "Extract"
+                | "Float64Array"
+                | "Function"
+                | "Int32Array"
+                | "JSON"
+                | "Map"
+                | "Math"
+                | "NonNullable"
+                | "Number"
+                | "Object"
+                | "Omit"
+                | "Parameters"
+                | "Partial"
+                | "Pick"
+                | "Promise"
+                | "Proxy"
+                | "RangeError"
+                | "Readonly"
+                | "Record"
+                | "Reflect"
+                | "RegExp"
+                | "Required"
+                | "ReturnType"
+                | "Set"
+                | "String"
+                | "Symbol"
+                | "TypeError"
+                | "Uint8Array"
+                | "WeakMap"
+                | "WeakSet"
+                | "any"
+                | "bigint"
+                | "boolean"
+                | "never"
+                | "number"
+                | "object"
+                | "string"
+                | "symbol"
+                | "unknown"
+        ),
+        CodeLanguage::Json => false,
+        CodeLanguage::C => matches!(
+            word,
+            "FILE"
+                | "bool"
+                | "double"
+                | "float"
+                | "int"
+                | "int16_t"
+                | "int32_t"
+                | "int64_t"
+                | "int8_t"
+                | "intptr_t"
+                | "long"
+                | "ptrdiff_t"
+                | "short"
+                | "signed"
+                | "size_t"
+                | "ssize_t"
+                | "uint16_t"
+                | "uint32_t"
+                | "uint64_t"
+                | "uint8_t"
+                | "uintptr_t"
+                | "unsigned"
+                | "void"
+                | "wchar_t"
+        ),
+        CodeLanguage::Cpp => matches!(
+            word,
+            "FILE"
+                | "array"
+                | "deque"
+                | "double"
+                | "float"
+                | "int"
+                | "int16_t"
+                | "int32_t"
+                | "int64_t"
+                | "int8_t"
+                | "intptr_t"
+                | "istream"
+                | "list"
+                | "long"
+                | "map"
+                | "optional"
+                | "ostream"
+                | "pair"
+                | "priority_queue"
+                | "ptrdiff_t"
+                | "queue"
+                | "set"
+                | "shared_ptr"
+                | "short"
+                | "signed"
+                | "size_t"
+                | "ssize_t"
+                | "stack"
+                | "string"
+                | "string_view"
+                | "stringstream"
+                | "tuple"
+                | "uint16_t"
+                | "uint32_t"
+                | "uint64_t"
+                | "uint8_t"
+                | "uintptr_t"
+                | "unique_ptr"
+                | "unordered_map"
+                | "unordered_set"
+                | "unsigned"
+                | "variant"
+                | "vector"
+                | "void"
+                | "wchar_t"
+                | "weak_ptr"
+                | "wstring"
+        ),
+        CodeLanguage::CSharp => matches!(
+            word,
+            "Action"
+                | "Array"
+                | "Boolean"
+                | "Byte"
+                | "CancellationToken"
+                | "Char"
+                | "Console"
+                | "Convert"
+                | "DateTime"
+                | "Decimal"
+                | "Dictionary"
+                | "Double"
+                | "Exception"
+                | "Func"
+                | "Guid"
+                | "HashSet"
+                | "ICollection"
+                | "IDictionary"
+                | "IEnumerable"
+                | "IList"
+                | "Int32"
+                | "Int64"
+                | "List"
+                | "Math"
+                | "Memory"
+                | "Nullable"
+                | "Object"
+                | "Span"
+                | "Stream"
+                | "String"
+                | "StringBuilder"
+                | "Task"
+                | "TimeSpan"
+                | "ValueTask"
+        ),
+        CodeLanguage::Java => matches!(
+            word,
+            "ArrayList"
+                | "Arrays"
+                | "Boolean"
+                | "Byte"
+                | "Character"
+                | "Collection"
+                | "Collections"
+                | "Double"
+                | "Duration"
+                | "Exception"
+                | "Float"
+                | "HashMap"
+                | "HashSet"
+                | "Instant"
+                | "Integer"
+                | "Iterable"
+                | "LinkedList"
+                | "List"
+                | "LocalDate"
+                | "LocalDateTime"
+                | "Long"
+                | "Map"
+                | "Math"
+                | "Object"
+                | "Objects"
+                | "Optional"
+                | "RuntimeException"
+                | "Set"
+                | "Short"
+                | "Stream"
+                | "String"
+                | "StringBuilder"
+                | "System"
+                | "Thread"
+                | "TreeMap"
+        ),
+        CodeLanguage::Go => matches!(
+            word,
+            "any"
+                | "bool"
+                | "byte"
+                | "complex128"
+                | "complex64"
+                | "error"
+                | "float32"
+                | "float64"
+                | "int"
+                | "int16"
+                | "int32"
+                | "int64"
+                | "int8"
+                | "rune"
+                | "string"
+                | "uint"
+                | "uint16"
+                | "uint32"
+                | "uint64"
+                | "uint8"
+                | "uintptr"
+        ),
+        CodeLanguage::Sql => matches!(
+            lower,
+            "bigint"
+                | "bigserial"
+                | "blob"
+                | "bool"
+                | "boolean"
+                | "bytea"
+                | "char"
+                | "date"
+                | "datetime"
+                | "decimal"
+                | "double"
+                | "float"
+                | "int"
+                | "integer"
+                | "json"
+                | "nchar"
+                | "numeric"
+                | "nvarchar"
+                | "real"
+                | "serial"
+                | "smallint"
+                | "text"
+                | "time"
+                | "timestamp"
+                | "tinyint"
+                | "uuid"
+                | "varchar"
+        ),
+        CodeLanguage::PowerShell => matches!(
+            lower,
+            "array"
+                | "bool"
+                | "boolean"
+                | "datetime"
+                | "decimal"
+                | "double"
+                | "float"
+                | "guid"
+                | "hashtable"
+                | "int"
+                | "int32"
+                | "int64"
+                | "long"
+                | "object"
+                | "psobject"
+                | "pscustomobject"
+                | "scriptblock"
+                | "string"
+                | "timespan"
+                | "void"
+        ),
+        CodeLanguage::Bash
+        | CodeLanguage::Html
+        | CodeLanguage::Css
+        | CodeLanguage::Semicolon
+        | CodeLanguage::Generic => false,
+    }
+}
+
 fn parse_heading(trimmed: &str) -> Option<(u8, String)> {
     let hashes = trimmed.chars().take_while(|ch| *ch == '#').count();
     if hashes == 0 || hashes > 6 {
@@ -1266,5 +3246,312 @@ mod tests {
         assert_eq!(visible_line_range(100, 95, 20), 80..100);
         assert_eq!(visible_line_range(5, 0, 20), 0..5);
         assert_eq!(visible_line_range(0, 0, 20), 0..0);
+    }
+
+    fn assert_code_lossless(language: &str, line: &str) -> Vec<CodeSpan> {
+        let spans = highlight_code_line(language, line);
+        let rebuilt: String = spans.iter().map(|span| span.text.as_str()).collect();
+        assert_eq!(rebuilt, line, "language={language} line={line:?}");
+        spans
+    }
+
+    fn has_code_span(spans: &[CodeSpan], text: &str, kind: CodeSpanKind) -> bool {
+        spans
+            .iter()
+            .any(|span| span.text == text && span.kind == kind)
+    }
+
+    fn has_code_kind(spans: &[CodeSpan], kind: CodeSpanKind) -> bool {
+        spans.iter().any(|span| span.kind == kind)
+    }
+
+    #[test]
+    fn code_language_aliases_normalize_to_canonical_names() {
+        assert_eq!(normalize_code_language("rs"), "rust");
+        assert_eq!(normalize_code_language("Rust"), "rust");
+        assert_eq!(normalize_code_language("py"), "python");
+        assert_eq!(normalize_code_language("py3"), "python");
+        assert_eq!(normalize_code_language("js"), "javascript");
+        assert_eq!(normalize_code_language("JSX"), "javascript");
+        assert_eq!(normalize_code_language("ts"), "typescript");
+        assert_eq!(normalize_code_language("tsx"), "typescript");
+        assert_eq!(normalize_code_language("sh"), "bash");
+        assert_eq!(normalize_code_language("shell"), "bash");
+        assert_eq!(normalize_code_language("ps1"), "powershell");
+        assert_eq!(normalize_code_language("pwsh"), "powershell");
+        assert_eq!(normalize_code_language("c++"), "cpp");
+        assert_eq!(normalize_code_language("cc"), "cpp");
+        assert_eq!(normalize_code_language("cs"), "csharp");
+        assert_eq!(normalize_code_language("c#"), "csharp");
+        assert_eq!(normalize_code_language("htm"), "html");
+        assert_eq!(normalize_code_language("xml"), "html");
+        assert_eq!(normalize_code_language("scss"), "css");
+        assert_eq!(normalize_code_language("rust,no_run"), "rust");
+        assert_eq!(normalize_code_language("  py  "), "python");
+        assert_eq!(normalize_code_language(""), "");
+        assert_eq!(normalize_code_language("CustomLang"), "customlang");
+    }
+
+    #[test]
+    fn code_highlight_rust_handles_keywords_strings_comments_and_numbers() {
+        let line = r#"let mut count: u32 = 42; // count items"#;
+        let spans = assert_code_lossless("rust", line);
+        assert!(has_code_span(&spans, "let", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "mut", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "u32", CodeSpanKind::Type));
+        assert!(has_code_span(&spans, "42", CodeSpanKind::Number));
+        assert!(has_code_span(
+            &spans,
+            "// count items",
+            CodeSpanKind::Comment
+        ));
+
+        let spans = assert_code_lossless("rs", "fn main() { println!(\"hi\"); }");
+        assert!(has_code_span(&spans, "fn", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "main", CodeSpanKind::Function));
+        assert!(has_code_span(&spans, "println", CodeSpanKind::Function));
+        assert!(has_code_span(&spans, "\"hi\"", CodeSpanKind::String));
+
+        let spans = assert_code_lossless("rust", r#"let s = "a\"b"; // tail"#);
+        assert!(has_code_span(&spans, r#""a\"b""#, CodeSpanKind::String));
+        assert!(has_code_span(&spans, "// tail", CodeSpanKind::Comment));
+
+        let spans = assert_code_lossless("rust", "let x = 1; /* block */ let y = 2;");
+        assert!(has_code_span(&spans, "/* block */", CodeSpanKind::Comment));
+        assert!(has_code_span(&spans, "1", CodeSpanKind::Number));
+        assert!(has_code_span(&spans, "2", CodeSpanKind::Number));
+
+        let spans = assert_code_lossless("rust", r##"let r = r#"say "hi""#;"##);
+        assert!(has_code_span(
+            &spans,
+            r##"r#"say "hi""#"##,
+            CodeSpanKind::String
+        ));
+
+        let spans = assert_code_lossless("rust", r"let c = '\'';");
+        assert!(has_code_span(&spans, r"'\''", CodeSpanKind::String));
+
+        let spans = assert_code_lossless("rust", "fn f<'a>(x: &'a str) -> &'a str { x }");
+        assert!(has_code_span(&spans, "'a", CodeSpanKind::Type));
+        assert!(has_code_span(&spans, "str", CodeSpanKind::Type));
+
+        let spans = assert_code_lossless("rust", "let v = Vec::new();");
+        assert!(has_code_span(&spans, "Vec", CodeSpanKind::Type));
+        assert!(has_code_span(&spans, "new", CodeSpanKind::Function));
+
+        let spans = assert_code_lossless("rust", "let url = \"http://example.com\"; // real");
+        assert!(has_code_span(
+            &spans,
+            "\"http://example.com\"",
+            CodeSpanKind::String
+        ));
+        assert!(has_code_span(&spans, "// real", CodeSpanKind::Comment));
+
+        let spans = assert_code_lossless("rust", "let 名称 = \"你好\"; // 注释");
+        assert!(has_code_span(&spans, "\"你好\"", CodeSpanKind::String));
+        assert!(has_code_span(&spans, "// 注释", CodeSpanKind::Comment));
+    }
+
+    #[test]
+    fn code_highlight_does_not_match_keywords_inside_identifiers() {
+        let spans = assert_code_lossless("rust", "let_x = fnx; return_value");
+        assert!(!has_code_kind(&spans, CodeSpanKind::Keyword));
+
+        let spans = assert_code_lossless("python", "defx = 1; import_os = 2");
+        assert!(!has_code_kind(&spans, CodeSpanKind::Keyword));
+
+        let spans = assert_code_lossless("c", "intx = 1; return_val = 2;");
+        assert!(!has_code_kind(&spans, CodeSpanKind::Keyword));
+
+        let spans = assert_code_lossless("javascript", "constant = 1; returned = 2;");
+        assert!(!has_code_kind(&spans, CodeSpanKind::Keyword));
+    }
+
+    #[test]
+    fn code_highlight_python_and_javascript_spans() {
+        let spans = assert_code_lossless("python", "def greet(name): return f\"hi {name}\" # note");
+        assert!(has_code_span(&spans, "def", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "return", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "greet", CodeSpanKind::Function));
+        assert!(has_code_span(&spans, "\"hi {name}\"", CodeSpanKind::String));
+        assert!(has_code_span(&spans, "# note", CodeSpanKind::Comment));
+
+        let spans = assert_code_lossless("py", "x = \"\"\"doc\"\"\"  # tail");
+        assert!(has_code_span(
+            &spans,
+            "\"\"\"doc\"\"\"",
+            CodeSpanKind::String
+        ));
+        assert!(has_code_span(&spans, "# tail", CodeSpanKind::Comment));
+
+        let spans = assert_code_lossless(
+            "js",
+            "const total = items.reduce((sum, item) => sum + item, 0); // sum",
+        );
+        assert!(has_code_span(&spans, "const", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "reduce", CodeSpanKind::Function));
+        assert!(has_code_span(&spans, "0", CodeSpanKind::Number));
+        assert!(has_code_span(&spans, "// sum", CodeSpanKind::Comment));
+
+        let spans = assert_code_lossless("javascript", "const msg = `hello ${name}`;");
+        assert!(has_code_span(
+            &spans,
+            "`hello ${name}`",
+            CodeSpanKind::String
+        ));
+
+        let spans = assert_code_lossless("typescript", "interface User { readonly id: number; }");
+        assert!(has_code_span(&spans, "interface", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "readonly", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "User", CodeSpanKind::Type));
+        assert!(has_code_span(&spans, "number", CodeSpanKind::Type));
+    }
+
+    #[test]
+    fn code_highlight_json_marks_keys_literals_and_numbers() {
+        let line = r#"{"name": "qiankun", "count": 3, "ok": true, "active": false, "ratio": 1.5}"#;
+        let spans = assert_code_lossless("json", line);
+        assert!(has_code_span(&spans, "\"name\"", CodeSpanKind::Type));
+        assert!(has_code_span(&spans, "\"qiankun\"", CodeSpanKind::String));
+        assert!(has_code_span(&spans, "3", CodeSpanKind::Number));
+        assert!(has_code_span(&spans, "true", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "false", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "1.5", CodeSpanKind::Number));
+    }
+
+    #[test]
+    fn code_highlight_c_family_languages() {
+        let spans = assert_code_lossless("c", "int main(void) { return 0; /* ok */ }");
+        assert!(has_code_span(&spans, "int", CodeSpanKind::Type));
+        assert!(has_code_span(&spans, "main", CodeSpanKind::Function));
+        assert!(has_code_span(&spans, "return", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "0", CodeSpanKind::Number));
+        assert!(has_code_span(&spans, "/* ok */", CodeSpanKind::Comment));
+
+        let spans = assert_code_lossless("cpp", "std::vector<int> values; // list");
+        assert!(has_code_span(&spans, "vector", CodeSpanKind::Type));
+        assert!(has_code_span(&spans, "int", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "// list", CodeSpanKind::Comment));
+
+        let spans = assert_code_lossless("csharp", "public static void Main() { var x = \"hi\"; }");
+        assert!(has_code_span(&spans, "public", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "void", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "Main", CodeSpanKind::Function));
+        assert!(has_code_span(&spans, "\"hi\"", CodeSpanKind::String));
+
+        let spans = assert_code_lossless("csharp", r#"var path = @"C:\temp\"; // tail"#);
+        assert!(has_code_span(&spans, r#""C:\temp\""#, CodeSpanKind::String));
+        assert!(has_code_span(&spans, "// tail", CodeSpanKind::Comment));
+
+        let spans = assert_code_lossless(
+            "java",
+            "public static void main(String[] args) { System.out.println(\"hi\"); }",
+        );
+        assert!(has_code_span(&spans, "public", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "main", CodeSpanKind::Function));
+        assert!(has_code_span(&spans, "String", CodeSpanKind::Type));
+        assert!(has_code_span(&spans, "println", CodeSpanKind::Function));
+        assert!(has_code_span(&spans, "\"hi\"", CodeSpanKind::String));
+
+        let spans = assert_code_lossless("go", "func main() { x := 42 // ok");
+        assert!(has_code_span(&spans, "func", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "main", CodeSpanKind::Function));
+        assert!(has_code_span(&spans, "42", CodeSpanKind::Number));
+        assert!(has_code_span(&spans, "// ok", CodeSpanKind::Comment));
+    }
+
+    #[test]
+    fn code_highlight_sql_powershell_and_bash() {
+        let spans = assert_code_lossless(
+            "sql",
+            "SELECT id, name FROM users WHERE age >= 18 -- filter",
+        );
+        assert!(has_code_span(&spans, "SELECT", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "FROM", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "WHERE", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "18", CodeSpanKind::Number));
+        assert!(has_code_span(&spans, "-- filter", CodeSpanKind::Comment));
+
+        let spans = assert_code_lossless(
+            "powershell",
+            "function Get-Item { param($Path) return $Path } # note",
+        );
+        assert!(has_code_span(&spans, "function", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "param", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "return", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "$Path", CodeSpanKind::Type));
+        assert!(has_code_span(&spans, "# note", CodeSpanKind::Comment));
+
+        let spans = assert_code_lossless("bash", "if [ -f \"$file\" ]; then echo \"ok\" # done");
+        assert!(has_code_span(&spans, "if", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "then", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "\"$file\"", CodeSpanKind::String));
+        assert!(has_code_span(&spans, "\"ok\"", CodeSpanKind::String));
+        assert!(has_code_span(&spans, "# done", CodeSpanKind::Comment));
+
+        let spans = assert_code_lossless("sh", "echo $# ${#arr}");
+        assert!(!has_code_kind(&spans, CodeSpanKind::Comment));
+    }
+
+    #[test]
+    fn code_highlight_html_and_css() {
+        let spans =
+            assert_code_lossless("html", "<!-- note --><div class=\"box\">text &amp;</div>");
+        assert!(has_code_span(
+            &spans,
+            "<!-- note -->",
+            CodeSpanKind::Comment
+        ));
+        assert!(has_code_span(&spans, "div", CodeSpanKind::Keyword));
+        assert!(has_code_span(&spans, "class", CodeSpanKind::Type));
+        assert!(has_code_span(&spans, "\"box\"", CodeSpanKind::String));
+        assert!(has_code_span(&spans, "&amp;", CodeSpanKind::Number));
+
+        let spans = assert_code_lossless(
+            "css",
+            "/* base */ .box { color: #ff8800; margin: 12px; display: flex; }",
+        );
+        assert!(has_code_span(&spans, "/* base */", CodeSpanKind::Comment));
+        assert!(has_code_span(&spans, "color", CodeSpanKind::Type));
+        assert!(has_code_span(&spans, "#ff8800", CodeSpanKind::Number));
+        assert!(has_code_span(&spans, "12px", CodeSpanKind::Number));
+        assert!(has_code_span(&spans, "flex", CodeSpanKind::Keyword));
+    }
+
+    #[test]
+    fn code_highlight_unknown_and_empty_lines_are_safe() {
+        assert!(highlight_code_line("rust", "").is_empty());
+        assert!(highlight_code_line("unknown-lang", "").is_empty());
+        let spans = assert_code_lossless("unknown-lang", "count = 12 // note");
+        assert!(has_code_span(&spans, "12", CodeSpanKind::Number));
+        assert!(has_code_span(&spans, "// note", CodeSpanKind::Comment));
+        let spans = assert_code_lossless("unknown-lang", "label = \"x\"");
+        assert!(has_code_span(&spans, "\"x\"", CodeSpanKind::String));
+        let spans = assert_code_lossless("unknown-lang", "   ");
+        assert_eq!(
+            spans,
+            vec![CodeSpan {
+                text: "   ".into(),
+                kind: CodeSpanKind::Plain
+            }]
+        );
+    }
+
+    #[test]
+    fn markdown_fenced_code_blocks_keep_language_for_highlighting() {
+        let blocks = parse_markdown_blocks("```py\nprint(\"hi\")\n```");
+        assert_eq!(
+            blocks,
+            vec![MarkdownBlock::Code {
+                language: "py".into(),
+                lines: vec!["print(\"hi\")".into()],
+            }]
+        );
+        if let MarkdownBlock::Code { language, lines } = &blocks[0] {
+            assert_eq!(normalize_code_language(language), "python");
+            let spans = assert_code_lossless(language, &lines[0]);
+            assert!(has_code_span(&spans, "print", CodeSpanKind::Function));
+            assert!(has_code_span(&spans, "\"hi\"", CodeSpanKind::String));
+        }
     }
 }

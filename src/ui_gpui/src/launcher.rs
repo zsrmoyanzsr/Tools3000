@@ -5873,6 +5873,7 @@ fn render_markdown_block(
             .child(inline_markdown_text(&text, query, pal))
             .into_any_element(),
         preview::MarkdownBlock::Code { language, lines } => {
+            let display_language = preview::normalize_code_language(&language);
             let mut code = div()
                 .w_full()
                 .mb(px(6.0))
@@ -5884,13 +5885,13 @@ fn render_markdown_block(
                 .flex()
                 .flex_col()
                 .gap(px(1.0));
-            if !language.is_empty() {
+            if !display_language.is_empty() {
                 code = code.child(
                     div()
                         .text_size(px(10.0))
                         .line_height(px(13.0))
                         .text_color(rgb(pal.subtle.to_rgb_u32()))
-                        .child(language),
+                        .child(display_language),
                 );
             }
             for line in lines {
@@ -5903,7 +5904,7 @@ fn render_markdown_block(
                         .text_size(px(11.5))
                         .line_height(px(16.0))
                         .text_color(rgb(pal.text.to_rgb_u32()))
-                        .child(highlighted_text(line, ranges, pal)),
+                        .child(code_line_text(&language, &line, &ranges, pal)),
                 );
             }
             code.into_any_element()
@@ -5914,6 +5915,83 @@ fn render_markdown_block(
             .h(px(1.0))
             .bg(rgb(pal.hairline.to_rgb_u32()))
             .into_any_element(),
+    }
+}
+
+fn code_syntax_style(kind: preview::CodeSpanKind, pal: &crate::theme::Palette) -> HighlightStyle {
+    let color = match kind {
+        preview::CodeSpanKind::Plain => pal.text,
+        preview::CodeSpanKind::Keyword => pal.accent_text,
+        preview::CodeSpanKind::String => pal.success,
+        preview::CodeSpanKind::Comment => pal.muted,
+        preview::CodeSpanKind::Number => pal.danger_text,
+        preview::CodeSpanKind::Type => pal.warning,
+        preview::CodeSpanKind::Function => pal.accent,
+        preview::CodeSpanKind::Punctuation => pal.subtle,
+    };
+    let mut style = HighlightStyle {
+        color: Some(Hsla::from(rgb(color.to_rgb_u32()))),
+        ..Default::default()
+    };
+    if kind == preview::CodeSpanKind::Comment {
+        style.font_style = Some(gpui::FontStyle::Italic);
+    }
+    style
+}
+
+fn code_search_style(pal: &crate::theme::Palette) -> HighlightStyle {
+    HighlightStyle {
+        color: Some(Hsla::from(rgb(pal.text.to_rgb_u32()))),
+        background_color: Some(Hsla::from(rgba(pal.accent.with_alpha(0x66)))),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    }
+}
+
+fn code_line_text(
+    language: &str,
+    line: &str,
+    query_ranges: &[Range<usize>],
+    pal: &crate::theme::Palette,
+) -> StyledText {
+    let spans = preview::highlight_code_line(language, line);
+    if spans.is_empty() {
+        return StyledText::new("");
+    }
+    let mut plain = String::with_capacity(line.len());
+    let mut span_ranges: Vec<(Range<usize>, preview::CodeSpanKind)> = Vec::new();
+    for span in spans {
+        let start = plain.len();
+        plain.push_str(&span.text);
+        if plain.len() > start {
+            span_ranges.push((start..plain.len(), span.kind));
+        }
+    }
+    let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    for (range, kind) in span_ranges {
+        let mut cursor = range.start;
+        for query_range in query_ranges {
+            if query_range.end <= range.start || query_range.start >= range.end {
+                continue;
+            }
+            let start = query_range.start.max(range.start);
+            let end = query_range.end.min(range.end);
+            if start > cursor {
+                highlights.push((cursor..start, code_syntax_style(kind, pal)));
+            }
+            if end > start {
+                highlights.push((start..end, code_search_style(pal)));
+            }
+            cursor = cursor.max(end);
+        }
+        if cursor < range.end {
+            highlights.push((cursor..range.end, code_syntax_style(kind, pal)));
+        }
+    }
+    if highlights.is_empty() {
+        StyledText::new(plain)
+    } else {
+        StyledText::new(plain).with_highlights(highlights)
     }
 }
 
@@ -7752,5 +7830,13 @@ mod tests {
         let _ = styled;
         let text = highlighted_text("Hello", highlight_ranges("Hello", "ell"), &pal);
         let _ = text;
+        let code_line = "let x = 42; // needle";
+        let highlighted = code_line_text(
+            "rust",
+            code_line,
+            &highlight_ranges(code_line, "needle"),
+            &pal,
+        );
+        let _ = highlighted;
     }
 }
