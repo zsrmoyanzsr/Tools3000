@@ -9,6 +9,11 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+#[path = "pinyin_data.rs"]
+mod pinyin_data;
+
+use pinyin_data::{pinyin_full, pinyin_initials};
+
 pub const DEFAULT_WINDOW_WIDTH: f64 = 440.0;
 pub const DEFAULT_WINDOW_HEIGHT: f64 = 560.0;
 pub const MIN_WINDOW_WIDTH: f64 = 360.0;
@@ -282,6 +287,74 @@ pub enum ClipboardKey {
     Character(char),
 }
 
+/// Returns true when every lowercased `term` matches `item`.
+///
+/// Matching keeps the original case-insensitive substring behavior over
+/// `preview`, `source_app`, `color_hex`, and `text`. In addition, a pure ASCII
+/// letter term may match the full pinyin or pinyin initials of `preview`,
+/// `source_app`, or `text` (for example `ndbg` / `niandubaogao` match
+/// `年度报告`, and `wx` / `weixin` match `微信`). Chinese terms stay literal
+/// substring matches; homophone tolerance is not implemented.
+///
+/// Lowercased fields are computed at most once per item, and pinyin is built
+/// lazily, at most once per non-ASCII field, only when a term needs it.
+fn item_matches_terms(item: &ClipboardItem, terms: &[String]) -> bool {
+    if terms.is_empty() {
+        return true;
+    }
+
+    let preview_lower = item.preview.to_lowercase();
+    let source_lower = item.source_app.to_lowercase();
+    let color_lower = item.color_hex.to_lowercase();
+    let text_lower = item.text.as_deref().map(str::to_lowercase);
+
+    let direct_match = |term: &str| {
+        preview_lower.contains(term)
+            || source_lower.contains(term)
+            || color_lower.contains(term)
+            || text_lower
+                .as_deref()
+                .is_some_and(|text| text.contains(term))
+    };
+
+    let unmatched: Vec<&str> = terms
+        .iter()
+        .map(String::as_str)
+        .filter(|term| !direct_match(term))
+        .collect();
+    if unmatched.is_empty() {
+        return true;
+    }
+
+    // Pinyin fallback for ASCII letter terms. Pure ASCII fields are skipped:
+    // their pinyin equals their already-checked lowercase text.
+    let mut pinyin_fields: Option<Vec<(String, String)>> = None;
+    unmatched.iter().all(|term| {
+        if !term.chars().all(|ch| ch.is_ascii_lowercase()) {
+            return false;
+        }
+        let fields = pinyin_fields.get_or_insert_with(|| {
+            let mut fields = Vec::with_capacity(3);
+            for field in [
+                Some(item.preview.as_str()),
+                Some(item.source_app.as_str()),
+                item.text.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !field.is_empty() && !field.is_ascii() {
+                    fields.push((pinyin_full(field), pinyin_initials(field)));
+                }
+            }
+            fields
+        });
+        fields
+            .iter()
+            .any(|(full, initials)| full.contains(term) || initials.contains(term))
+    })
+}
+
 /// Selection and scrolling are indices into the filtered list, not raw items.
 #[derive(Debug, Clone)]
 pub struct ClipboardListState {
@@ -392,17 +465,7 @@ impl ClipboardListState {
                     .as_deref()
                     .is_none_or(|source| item.source_app.trim() == source)
             })
-            .filter(|item| {
-                terms.iter().all(|term| {
-                    item.preview.to_lowercase().contains(term)
-                        || item.source_app.to_lowercase().contains(term)
-                        || item.color_hex.to_lowercase().contains(term)
-                        || item
-                            .text
-                            .as_deref()
-                            .is_some_and(|text| text.to_lowercase().contains(term))
-                })
-            })
+            .filter(|item| item_matches_terms(item, &terms))
             .collect()
     }
 
@@ -1183,5 +1246,118 @@ mod tests {
         let mut state = ClipboardListState::new();
         state.set_items(vec![a, b, c, d]);
         assert_eq!(state.source_apps(), vec!["chrome", "Chrome", "Notepad"]);
+    }
+
+    #[test]
+    fn search_matches_chinese_preview_and_text_by_full_pinyin_and_initials() {
+        let mut report = item(1, ClipboardKind::Text, "年度报告");
+        report.text = Some("年度报告 Hello World".into());
+        let mut detail_only = item(2, ClipboardKind::Text, "plain preview");
+        detail_only.text = Some("微信聊天记录".into());
+        let mut mixed = item(3, ClipboardKind::Text, "Hello 世界");
+        mixed.source_app = "Visual Studio Code".into();
+        let unrelated = item(4, ClipboardKind::Text, "abcdef");
+
+        let mut state = ClipboardListState::new();
+        state.set_items(vec![report, detail_only, mixed, unrelated]);
+        let ids = |state: &ClipboardListState| -> Vec<u64> {
+            state.visible_items().iter().map(|item| item.id).collect()
+        };
+
+        // Preview initials and full pinyin, case-insensitive.
+        state.set_search("ndbg");
+        assert_eq!(ids(&state), vec![1]);
+        state.set_search("NDBG");
+        assert_eq!(ids(&state), vec![1]);
+        state.set_search("niandubaogao");
+        assert_eq!(ids(&state), vec![1]);
+
+        // Text-only field pinyin (preview is ASCII).
+        state.set_search("wx");
+        assert_eq!(ids(&state), vec![2]);
+        state.set_search("weixin");
+        assert_eq!(ids(&state), vec![2]);
+
+        // Mixed ASCII + CJK preview.
+        state.set_search("sj");
+        assert_eq!(ids(&state), vec![3]);
+        state.set_search("shijie");
+        assert_eq!(ids(&state), vec![3]);
+
+        // Multi-word search still requires every term to match, mixing
+        // substring and pinyin hits.
+        state.set_search("ndbg hello");
+        assert_eq!(ids(&state), vec![1]);
+        state.set_search("hello niandu");
+        assert_eq!(ids(&state), vec![1]);
+        state.set_search("ndbg zzz");
+        assert!(ids(&state).is_empty());
+        state.set_search("niandu wx");
+        assert!(ids(&state).is_empty());
+
+        // Unrelated pinyin never matches.
+        state.set_search("wz");
+        assert!(ids(&state).is_empty());
+        state.set_search("abcx");
+        assert!(ids(&state).is_empty());
+
+        // Chinese terms stay literal substring matches: no homophone fallback.
+        state.set_search("年度");
+        assert_eq!(ids(&state), vec![1]);
+        state.set_search("微信");
+        assert_eq!(ids(&state), vec![2]);
+        state.set_search("威信");
+        assert!(ids(&state).is_empty());
+    }
+
+    #[test]
+    fn search_matches_source_app_by_pinyin_and_combines_with_filters() {
+        let mut source_only = item(1, ClipboardKind::Text, "copy text");
+        source_only.source_app = "微信".into();
+        source_only.pinned = true;
+        let mut other = item(2, ClipboardKind::Image, "年度报告截图");
+        other.source_app = "记事本".into();
+        let plain = item(3, ClipboardKind::Text, "微信");
+
+        let mut state = ClipboardListState::new();
+        state.set_items(vec![source_only, other, plain]);
+        let ids = |state: &ClipboardListState| -> Vec<u64> {
+            state.visible_items().iter().map(|item| item.id).collect()
+        };
+
+        // source_app pinyin: item 1 preview is ASCII, source_app is "微信".
+        state.set_search("wx");
+        assert_eq!(ids(&state), vec![1, 3]);
+        state.set_search("weixin");
+        assert_eq!(ids(&state), vec![1, 3]);
+        state.set_search("jsb");
+        assert_eq!(ids(&state), vec![2]);
+        state.set_search("jishiben");
+        assert_eq!(ids(&state), vec![2]);
+
+        // Kind filter combines with pinyin search.
+        state.set_search("wx");
+        state.set_filter(ClipboardFilter::Text);
+        assert_eq!(ids(&state), vec![1, 3]);
+        state.set_filter(ClipboardFilter::Image);
+        assert!(ids(&state).is_empty());
+        state.set_search("jishiben");
+        assert_eq!(ids(&state), vec![2]);
+        state.set_search("ndbg");
+        assert_eq!(ids(&state), vec![2]);
+
+        // Pinned filter combines with pinyin search.
+        state.set_filter(ClipboardFilter::Pinned);
+        assert!(ids(&state).is_empty());
+        state.set_search("wx");
+        assert_eq!(ids(&state), vec![1]);
+
+        // source_app filter combines with pinyin search.
+        state.set_filter(ClipboardFilter::All);
+        state.set_source_app_filter(Some("记事本".into()));
+        state.set_search("jishiben");
+        assert_eq!(ids(&state), vec![2]);
+        state.set_search("wx");
+        assert!(ids(&state).is_empty());
     }
 }
