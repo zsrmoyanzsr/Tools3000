@@ -5031,6 +5031,21 @@ static nlohmann::json gpuiRunLauncherAction(const std::string& action,
         }
         return {{"success", true}};
     }
+    if (action == "copyFile") {
+        const std::wstring path = tools3000::core::WinUtils::utf8ToWstring(row.path);
+        if (path.empty()) return {{"success", false}, {"error", "row has no path"}};
+        if (path.find(L'"') != std::wstring::npos) {
+            return {{"success", false}, {"error", "path contains invalid characters"}};
+        }
+        const DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            return {{"success", false}, {"error", "path does not exist"}};
+        }
+        if (!tools3000::core::WinUtils::copyFileToClipboard(path)) {
+            return {{"success", false}, {"error", "failed to copy file to clipboard"}};
+        }
+        return {{"success", true}};
+    }
     if (action == "properties") {
         const std::wstring path = tools3000::core::WinUtils::utf8ToWstring(row.path);
         if (path.empty()) return {{"success", false}, {"error", "row has no path"}};
@@ -5416,6 +5431,47 @@ static nlohmann::json gpuiClipboardImportHistory(const nlohmann::json& params) {
     }
     result["path"] = tools3000::core::WinUtils::pathToUtf8(path);
     return result;
+}
+
+static nlohmann::json gpuiNormalizeSearchHistoryResponse(const nlohmann::json& raw, size_t limit) {
+    nlohmann::json history = nlohmann::json::array();
+    if (!raw.is_object()) {
+        return {{"success", false}, {"history", std::move(history)}};
+    }
+    const auto successIt = raw.find("success");
+    if (successIt == raw.end() || !successIt->is_boolean() || !successIt->get<bool>()) {
+        return {{"success", false}, {"history", std::move(history)}};
+    }
+    const auto listIt = raw.find("history");
+    if (listIt != raw.end() && listIt->is_array()) {
+        for (const auto& item : *listIt) {
+            if (history.size() >= limit) break;
+            if (!item.is_object()) continue;
+            std::string search;
+            if (const auto searchIt = item.find("search");
+                searchIt != item.end() && searchIt->is_string()) {
+                search = searchIt->get<std::string>();
+            } else if (const auto queryIt = item.find("query");
+                       queryIt != item.end() && queryIt->is_string()) {
+                search = queryIt->get<std::string>();
+            }
+            const auto first = search.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos) continue;
+            const auto last = search.find_last_not_of(" \t\r\n");
+            search = search.substr(first, last - first + 1);
+            nlohmann::json entry = {{"search", search}};
+            if (const auto countIt = item.find("searchCount");
+                countIt != item.end() && countIt->is_number()) {
+                entry["searchCount"] = *countIt;
+            }
+            if (const auto dateIt = item.find("lastSearchDate");
+                dateIt != item.end() && dateIt->is_number()) {
+                entry["lastSearchDate"] = *dateIt;
+            }
+            history.push_back(std::move(entry));
+        }
+    }
+    return {{"success", true}, {"history", std::move(history)}};
 }
 
 static nlohmann::json handleGpuiHostRequest(
@@ -5815,11 +5871,12 @@ static nlohmann::json handleGpuiHostRequest(
     if (method == "launcher.action") {
         const std::string action = jsonStringOr(params, "action");
         if (action != "runAsAdmin" && action != "openLocation" && action != "properties" &&
-            action != "webSearch" && action != "openUrl") {
+            action != "webSearch" && action != "openUrl" && action != "copyFile") {
             return {{"success", false}, {"error", "unsupported launcher action"}};
         }
         tools3000::search::LauncherRow row;
-        if (action == "runAsAdmin" || action == "openLocation" || action == "properties") {
+        if (action == "runAsAdmin" || action == "openLocation" || action == "properties" ||
+            action == "copyFile") {
             if (!gpuiResolveLauncherRow(params, row)) {
                 return {{"success", false}, {"error", "row not found"}};
             }
@@ -5846,6 +5903,99 @@ static nlohmann::json handleGpuiHostRequest(
             }).detach();
         } catch (const std::exception& e) {
             return {{"success", false}, {"error", std::string("failed to start launcher action: ") + e.what()}};
+        }
+        return {{"__deferred", true}};
+    }
+
+    if (method == "launcher.getHistory") {
+        size_t limit = 30;
+        if (params.is_object() && params.contains("limit") && params["limit"].is_number_integer()) {
+            const auto requested = params["limit"].get<long long>();
+            if (requested > 0) {
+                limit = static_cast<size_t>(std::min<long long>(requested, 200));
+            }
+        }
+        const std::uint64_t generation = GpuiHostAdapter::instance().generation();
+        try {
+            std::thread([requestId, generation, limit]() {
+                nlohmann::json response;
+                try {
+                    auto& bridge = tools3000::core::MessageBridge::instance();
+                    if (!bridge.hasHandler("search.getSearchHistory")) {
+                        response = {{"success", false}, {"history", nlohmann::json::array()}};
+                    } else {
+                        const auto raw = bridge.invokeHandler(
+                            "search.getSearchHistory", {{"limit", limit}});
+                        response = gpuiNormalizeSearchHistoryResponse(raw, limit);
+                    }
+                } catch (const std::exception& e) {
+                    response = {{"success", false},
+                                {"history", nlohmann::json::array()},
+                                {"error", e.what()}};
+                } catch (...) {
+                    response = {{"success", false}, {"history", nlohmann::json::array()}};
+                }
+                GpuiHostAdapter::completeDeferred(requestId, generation, T3K_GPUI_OK, response);
+            }).detach();
+        } catch (const std::exception& e) {
+            return {{"success", false},
+                    {"history", nlohmann::json::array()},
+                    {"error", std::string("failed to start history request: ") + e.what()}};
+        }
+        return {{"__deferred", true}};
+    }
+
+    if (method == "launcher.recordHistory" || method == "launcher.removeHistory" ||
+        method == "launcher.clearHistory") {
+        std::string handlerMethod;
+        nlohmann::json handlerParams = nlohmann::json::object();
+        if (method == "launcher.recordHistory") {
+            const std::string query = jsonStringOr(params, "query");
+            if (query.find_first_not_of(" \t\r\n") == std::string::npos) {
+                return {{"success", false}, {"error", "query is required"}};
+            }
+            handlerMethod = "search.recordSearch";
+            handlerParams = {{"query", query}};
+        } else if (method == "launcher.removeHistory") {
+            std::string search = jsonStringOr(params, "search");
+            if (search.empty()) search = jsonStringOr(params, "query");
+            if (search.find_first_not_of(" \t\r\n") == std::string::npos) {
+                return {{"success", false}, {"error", "search is required"}};
+            }
+            handlerMethod = "search.removeSearchHistory";
+            handlerParams = {{"search", search}};
+        } else {
+            handlerMethod = "search.clearSearchHistory";
+        }
+        const std::uint64_t generation = GpuiHostAdapter::instance().generation();
+        try {
+            std::thread([requestId, generation, handlerMethod, handlerParams]() {
+                nlohmann::json response;
+                try {
+                    auto& bridge = tools3000::core::MessageBridge::instance();
+                    if (!bridge.hasHandler(handlerMethod)) {
+                        response = {{"success", false}};
+                    } else {
+                        const auto raw = bridge.invokeHandler(handlerMethod, handlerParams);
+                        const bool ok = raw.is_object() && raw.contains("success") &&
+                                        raw["success"].is_boolean() &&
+                                        raw["success"].get<bool>();
+                        response = {{"success", ok}};
+                        if (!ok && raw.is_object() && raw.contains("error") &&
+                            raw["error"].is_string()) {
+                            response["error"] = raw["error"];
+                        }
+                    }
+                } catch (const std::exception& e) {
+                    response = {{"success", false}, {"error", e.what()}};
+                } catch (...) {
+                    response = {{"success", false}};
+                }
+                GpuiHostAdapter::completeDeferred(requestId, generation, T3K_GPUI_OK, response);
+            }).detach();
+        } catch (const std::exception& e) {
+            return {{"success", false},
+                    {"error", std::string("failed to start history request: ") + e.what()}};
         }
         return {{"__deferred", true}};
     }
