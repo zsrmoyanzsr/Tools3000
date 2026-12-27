@@ -13,6 +13,7 @@
 #include "core/i18n/UiI18n.h"
 #include "capture/RecordingEnvironmentGuard.h"
 #include "capture/ScreenCapture.h"
+#include "capture/CaptureInteractionPolicy.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/WatermarkRenderer.h"
 #include "common/AtomicFile.h"
@@ -3140,7 +3141,8 @@ std::string ScreenRecorder::generateOutputPath(RecordFormat format) const {
         << "." << formatExtension(format);
 
     auto dir = tools3000::core::WinUtils::getAppDataDirectory() / L"Recordings";
-    return tools3000::core::WinUtils::wstringToUtf8((dir / oss.str()).wstring());
+    return tools3000::core::WinUtils::wstringToUtf8(
+        joinUtf8FileName(dir, oss.str()).wstring());
 }
 
 std::string ScreenRecorder::formatExtension(RecordFormat format) {

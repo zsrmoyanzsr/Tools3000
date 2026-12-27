@@ -7159,7 +7159,7 @@ TEST(ClipboardUtilsTest, TimestampedHdropFileNamePatternAndContent) {
     std::error_code ec;
     EXPECT_TRUE(std::filesystem::exists(retrievedPath, ec));
     std::wstring filename = std::filesystem::path(retrievedPath).filename().wstring();
-    EXPECT_TRUE(filename.rfind(L"Qiankun_", 0) == 0);
+    EXPECT_TRUE(filename.rfind(L"乾坤_", 0) == 0);
     EXPECT_EQ(std::filesystem::path(retrievedPath).extension(), L".png");
     EXPECT_GT(std::filesystem::file_size(retrievedPath, ec), 50u);
 
@@ -16999,6 +16999,13 @@ TEST(CaptureQuickSaveRegressionTest, ShortcutRoutingCommandDispatchIconRenderAnd
         EXPECT_EQ(
             resolveCaptureSaveDirectoryPath(" \t ", "\r\n", fakeAppData),
             fakeAppData / L"Screenshots");
+        // 中文文件名（乾坤_...）必须按 UTF-8 转 UTF-16 拼接，不能按 ANSI 代码页误解成乱码。
+        EXPECT_EQ(
+            joinUtf8FileName(fakeAppData / L"Screenshots", "乾坤_20261227_142551_460.png"),
+            fakeAppData / L"Screenshots" / L"乾坤_20261227_142551_460.png");
+        EXPECT_EQ(
+            joinUtf8FileName(fakeAppData, ""),
+            fakeAppData);
     }
 }
 
