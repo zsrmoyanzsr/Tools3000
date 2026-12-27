@@ -1257,7 +1257,7 @@ static nlohmann::json buildLocalFusedResultsShared(
                     mixedCommands.push_back({
                         {"name", wsName},
                         {"path", "ws://" + wsId},
-                        {"directory", "Qiankun Workspaces"},
+                        {"directory", "乾坤 Workspaces"},
                         {"extension", ""},
                         {"isDirectory", false},
                         {"size", 0},

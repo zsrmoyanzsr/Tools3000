@@ -27,12 +27,15 @@
 #include <winrt/Windows.UI.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -503,6 +506,7 @@ bool isOfficeExt(const std::string& ext) {
     return isOneOf(ext, {"docx", "docm", "dotx", "dotm",
                          "pptx", "pptm", "ppsx", "potx", "potm",
                          "xlsx", "xlsm", "xltx", "xltm",
+                         "odt", "ods", "odp",
                          "epub", "rtf", "csv", "tsv",
                          "doc", "dot", "xls", "xlt", "ppt", "pot",
                          "wps", "wpt", "et", "ett", "dps", "dpt"});
@@ -612,6 +616,9 @@ std::string mimeForExtension(const std::string& ext) {
     if (isOneOf(ext, {"xlsx", "xlsm", "xltx", "xltm"})) {
         return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     }
+    if (ext == "odt") return "application/vnd.oasis.opendocument.text";
+    if (ext == "ods") return "application/vnd.oasis.opendocument.spreadsheet";
+    if (ext == "odp") return "application/vnd.oasis.opendocument.presentation";
     if (ext == "epub") return "application/epub+zip";
     if (ext == "rtf") return "application/rtf";
     if (isOneOf(ext, {"doc", "dot"})) return "application/msword";
@@ -716,7 +723,7 @@ std::mutex g_cacheMutex;
 void prunePreviewCacheLocked(const std::filesystem::path& dir) {
     if (dir.empty()) return;
     std::error_code ec;
-    std::vector<CacheEntryInfo> pngs;
+    std::vector<CacheEntryInfo> entries;
     uint64_t nowFileTime = 0;
     {
         FILETIME ft{};
@@ -727,6 +734,18 @@ void prunePreviewCacheLocked(const std::filesystem::path& dir) {
          !ec && it != std::filesystem::directory_iterator();
          it.increment(ec)) {
         std::error_code entryEc;
+        if (it->is_directory(entryEc) && !entryEc) {
+            const std::wstring dirName = WinUtils::toLower(it->path().filename().wstring());
+            if (dirName.rfind(L"office_tmp_", 0) == 0) {
+                const FileMeta dm = statFile(it->path().wstring());
+                if (dm.exists && nowFileTime > dm.mtime &&
+                    (nowFileTime - dm.mtime) > 36000000000ull) {
+                    std::error_code delEc;
+                    std::filesystem::remove_all(it->path(), delEc);
+                }
+            }
+            continue;
+        }
         if (!it->is_regular_file(entryEc) || entryEc) continue;
         const std::wstring extW = WinUtils::toLower(it->path().extension().wstring());
         const FileMeta fm = statFile(it->path().wstring());
@@ -739,27 +758,27 @@ void prunePreviewCacheLocked(const std::filesystem::path& dir) {
             }
             continue;
         }
-        if (extW != L".png") continue;
-        pngs.push_back({it->path(), fm.size, fm.mtime});
+        if (extW != L".png" && extW != L".pdf") continue;
+        entries.push_back({it->path(), fm.size, fm.mtime});
     }
-    if (pngs.size() <= kMaxCacheFiles) {
+    if (entries.size() <= kMaxCacheFiles) {
         uint64_t total = 0;
-        for (const auto& e : pngs) total += e.size;
+        for (const auto& e : entries) total += e.size;
         if (total <= kMaxCacheBytes) return;
     }
-    std::sort(pngs.begin(), pngs.end(), [](const CacheEntryInfo& a, const CacheEntryInfo& b) {
+    std::sort(entries.begin(), entries.end(), [](const CacheEntryInfo& a, const CacheEntryInfo& b) {
         if (a.mtime != b.mtime) return a.mtime < b.mtime;
         return a.path.wstring() < b.path.wstring();
     });
-    size_t count = pngs.size();
+    size_t count = entries.size();
     uint64_t total = 0;
-    for (const auto& e : pngs) total += e.size;
+    for (const auto& e : entries) total += e.size;
     size_t idx = 0;
-    while (idx < pngs.size() && (count > kMaxCacheFiles || total > kMaxCacheBytes)) {
+    while (idx < entries.size() && (count > kMaxCacheFiles || total > kMaxCacheBytes)) {
         std::error_code delEc;
-        if (std::filesystem::remove(pngs[idx].path, delEc) || !delEc) {
+        if (std::filesystem::remove(entries[idx].path, delEc) || !delEc) {
             if (count > 0) --count;
-            total = total > pngs[idx].size ? (total - pngs[idx].size) : 0;
+            total = total > entries[idx].size ? (total - entries[idx].size) : 0;
         }
         ++idx;
     }
@@ -781,6 +800,472 @@ bool writePreviewCacheFile(const std::filesystem::path& dir,
     outUtf8Path = WinUtils::pathToUtf8(target);
     prunePreviewCacheLocked(dir);
     return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 本机 Office 渲染（LibreOffice / GenOffice 无窗口转换 PDF）
+// ─────────────────────────────────────────────────────────────────────────────
+std::mutex g_officeConvertMutex;
+std::atomic<uint64_t> g_officePreviewRequestSeq{0};
+constexpr DWORD kOfficeConvertTimeoutMs = 20000;
+
+bool fileExists(const std::wstring& path) {
+    if (path.empty()) return false;
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+std::wstring readEnvironmentVariable(const wchar_t* name) {
+    const DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+    if (needed == 0) return {};
+    std::wstring value(needed, L'\0');
+    const DWORD got = GetEnvironmentVariableW(name, value.data(), needed);
+    if (got == 0 || got >= needed) return {};
+    value.resize(got);
+    return value;
+}
+
+std::wstring queryRegistryDefaultString(HKEY root, const wchar_t* subkey) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &key) != ERROR_SUCCESS || !key) return {};
+    DWORD type = 0;
+    DWORD size = 0;
+    std::wstring value;
+    if (RegQueryValueExW(key, nullptr, nullptr, &type, nullptr, &size) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ) && size > 0) {
+        value.assign(size / sizeof(wchar_t), L'\0');
+        if (RegQueryValueExW(key, nullptr, nullptr, &type,
+                             reinterpret_cast<LPBYTE>(value.data()), &size) != ERROR_SUCCESS) {
+            value.clear();
+        }
+    }
+    RegCloseKey(key);
+    while (!value.empty() && value.back() == L'\0') value.pop_back();
+    if (type == REG_EXPAND_SZ && !value.empty()) {
+        const DWORD needed = ExpandEnvironmentStringsW(value.c_str(), nullptr, 0);
+        if (needed > 0) {
+            std::wstring expanded(needed, L'\0');
+            const DWORD got = ExpandEnvironmentStringsW(value.c_str(), expanded.data(), needed);
+            if (got > 0 && got <= needed) {
+                expanded.resize(got);
+                while (!expanded.empty() && expanded.back() == L'\0') expanded.pop_back();
+                value = std::move(expanded);
+            }
+        }
+    }
+    return value;
+}
+
+std::wstring findExecutableOnPath(const wchar_t* exeName) {
+    const std::wstring path = readEnvironmentVariable(L"PATH");
+    size_t start = 0;
+    while (start <= path.size()) {
+        const size_t end = path.find(L';', start);
+        std::wstring dir = path.substr(
+            start, end == std::wstring::npos ? std::wstring::npos : end - start);
+        if (dir.size() >= 2 && dir.front() == L'"' && dir.back() == L'"') {
+            dir = dir.substr(1, dir.size() - 2);
+        }
+        if (!dir.empty()) {
+            const auto candidate = std::filesystem::path(dir) / exeName;
+            if (fileExists(candidate.wstring())) return candidate.wstring();
+        }
+        if (end == std::wstring::npos) break;
+        start = end + 1;
+    }
+    return {};
+}
+
+std::wstring preferLibreOfficeConsole(const std::wstring& exePath) {
+    if (exePath.empty()) return {};
+    const std::filesystem::path exe(exePath);
+    const auto console = exe.parent_path() / L"soffice.com";
+    if (fileExists(console.wstring())) return console.wstring();
+    return exePath;
+}
+
+std::wstring findLibreOfficeExecutable() {
+    for (const wchar_t* sub : {
+             L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\soffice.exe",
+             L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths\\soffice.exe"}) {
+        for (HKEY root : {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER}) {
+            const std::wstring exe = queryRegistryDefaultString(root, sub);
+            if (fileExists(exe)) return preferLibreOfficeConsole(exe);
+        }
+    }
+    for (const wchar_t* sub : {
+             L"SOFTWARE\\LibreOffice\\UNO\\InstallPath",
+             L"SOFTWARE\\WOW6432Node\\LibreOffice\\UNO\\InstallPath"}) {
+        const std::wstring dir = queryRegistryDefaultString(HKEY_LOCAL_MACHINE, sub);
+        if (dir.empty()) continue;
+        const auto com = std::filesystem::path(dir) / L"soffice.com";
+        if (fileExists(com.wstring())) return com.wstring();
+        const auto exe = std::filesystem::path(dir) / L"soffice.exe";
+        if (fileExists(exe.wstring())) return exe.wstring();
+    }
+    std::vector<std::filesystem::path> roots;
+    for (const wchar_t* name : {L"ProgramFiles", L"ProgramFiles(x86)", L"LOCALAPPDATA"}) {
+        const std::wstring base = readEnvironmentVariable(name);
+        if (!base.empty()) roots.emplace_back(base);
+    }
+    for (const auto& root : roots) {
+        for (const wchar_t* rel : {
+                 L"LibreOffice\\program\\soffice.com",
+                 L"Programs\\LibreOffice\\program\\soffice.com"}) {
+            const auto candidate = root / rel;
+            if (fileExists(candidate.wstring())) return candidate.wstring();
+        }
+    }
+    for (const wchar_t* exeName : {L"soffice.com", L"soffice.exe"}) {
+        const std::wstring found = findExecutableOnPath(exeName);
+        if (!found.empty()) return preferLibreOfficeConsole(found);
+    }
+    return {};
+}
+
+struct GenOfficeInstall {
+    std::wstring exe;
+    std::wstring cliScript;
+};
+
+GenOfficeInstall findGenOfficeInstall() {
+    std::vector<std::filesystem::path> bases;
+    const std::wstring local = readEnvironmentVariable(L"LOCALAPPDATA");
+    if (!local.empty()) {
+        bases.emplace_back(std::filesystem::path(local) / L"Programs" / L"GenOffice");
+    }
+    for (const wchar_t* name : {L"ProgramFiles", L"ProgramFiles(x86)"}) {
+        const std::wstring base = readEnvironmentVariable(name);
+        if (!base.empty()) bases.emplace_back(std::filesystem::path(base) / L"GenOffice");
+    }
+    for (const auto& base : bases) {
+        const auto exe = base / L"GenOffice.exe";
+        const auto script = base / L"resources" / L"cli" / L"genoffice.cjs";
+        if (fileExists(exe.wstring()) && fileExists(script.wstring())) {
+            return {exe.wstring(), script.wstring()};
+        }
+    }
+    return {};
+}
+
+std::wstring quoteWindowsArgument(const std::wstring& arg) {
+    if (arg.empty()) return L"\"\"";
+    if (arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
+    std::wstring out;
+    out.reserve(arg.size() + 8);
+    out.push_back(L'"');
+    size_t backslashes = 0;
+    for (const wchar_t ch : arg) {
+        if (ch == L'\\') {
+            ++backslashes;
+            continue;
+        }
+        if (ch == L'"') {
+            out.append(backslashes * 2 + 1, L'\\');
+            out.push_back(L'"');
+            backslashes = 0;
+            continue;
+        }
+        out.append(backslashes, L'\\');
+        backslashes = 0;
+        out.push_back(ch);
+    }
+    out.append(backslashes * 2, L'\\');
+    out.push_back(L'"');
+    return out;
+}
+
+std::wstring fileUrlFromPath(const std::filesystem::path& path) {
+    const std::wstring full = path.lexically_normal().wstring();
+    if (full.empty()) return L"file:///";
+    const int needed = WideCharToMultiByte(
+        CP_UTF8, 0, full.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) return L"file:///";
+    std::string utf8(static_cast<size_t>(needed - 1), '\0');
+    WideCharToMultiByte(
+        CP_UTF8, 0, full.c_str(), -1, utf8.data(), needed, nullptr, nullptr);
+    std::wstring url = L"file:///";
+    for (const unsigned char c : utf8) {
+        if (c == '\\') {
+            url.push_back(L'/');
+        } else if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~' ||
+                   c == '/' || c == ':') {
+            url.push_back(static_cast<wchar_t>(c));
+        } else {
+            wchar_t escaped[4]{};
+            swprintf_s(escaped, L"%%%02X", static_cast<unsigned int>(c));
+            url += escaped;
+        }
+    }
+    return url;
+}
+
+std::vector<wchar_t> makeEnvironmentBlock(const wchar_t* name, const wchar_t* value) {
+    std::vector<wchar_t> block;
+    LPWCH env = GetEnvironmentStringsW();
+    if (!env) return block;
+    const std::wstring prefix = std::wstring(name) + L"=";
+    for (const wchar_t* cursor = env; *cursor; cursor += std::wcslen(cursor) + 1) {
+        const std::wstring entry(cursor);
+        if (entry.size() >= prefix.size() &&
+            _wcsnicmp(entry.c_str(), prefix.c_str(), prefix.size()) == 0) {
+            continue;
+        }
+        block.insert(block.end(), entry.begin(), entry.end());
+        block.push_back(L'\0');
+    }
+    FreeEnvironmentStringsW(env);
+    const std::wstring addition = prefix + value;
+    block.insert(block.end(), addition.begin(), addition.end());
+    block.push_back(L'\0');
+    block.push_back(L'\0');
+    return block;
+}
+
+struct OfficeProcessResult {
+    bool ok = false;
+    bool timedOut = false;
+    DWORD exitCode = 1;
+};
+
+OfficeProcessResult runHiddenProcess(const std::wstring& commandLine,
+                                     DWORD timeoutMs,
+                                     const std::vector<wchar_t>* envBlock = nullptr) {
+    OfficeProcessResult out;
+    std::vector<wchar_t> mutableCmd(commandLine.begin(), commandLine.end());
+    mutableCmd.push_back(L'\0');
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    DWORD flags = CREATE_NO_WINDOW;
+    if (envBlock && !envBlock->empty()) flags |= CREATE_UNICODE_ENVIRONMENT;
+
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        (void)SetInformationJobObject(
+            job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+    }
+
+    wchar_t* envPtr = (envBlock && !envBlock->empty())
+        ? const_cast<wchar_t*>(envBlock->data())
+        : nullptr;
+    const BOOL created = CreateProcessW(
+        nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, flags, envPtr, nullptr, &si, &pi);
+    if (!created) {
+        if (job) CloseHandle(job);
+        return out;
+    }
+    if (job) (void)AssignProcessToJobObject(job, pi.hProcess);
+
+    const DWORD wait = WaitForSingleObject(pi.hProcess, timeoutMs);
+    if (wait == WAIT_TIMEOUT) {
+        out.timedOut = true;
+        if (job) TerminateJobObject(job, 1);
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 2000);
+    } else if (wait == WAIT_OBJECT_0) {
+        DWORD code = 1;
+        if (GetExitCodeProcess(pi.hProcess, &code)) out.exitCode = code;
+        out.ok = out.exitCode == 0;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (job) CloseHandle(job);
+    return out;
+}
+
+bool hasPdfHeaderBytes(const uint8_t* data, size_t size) {
+    if (!data || size < 5) return false;
+    const size_t limit = (std::min)(size, static_cast<size_t>(1024));
+    for (size_t i = 0; i + 5 <= limit; ++i) {
+        if (std::memcmp(data + i, "%PDF-", 5) == 0) return true;
+    }
+    return false;
+}
+
+bool hasPdfHeaderFile(const std::filesystem::path& path) {
+    std::error_code ec;
+    const uintmax_t size = std::filesystem::file_size(path, ec);
+    if (ec || size < 64 || size > kMaxPdfBytes) return false;
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    std::vector<uint8_t> head(
+        static_cast<size_t>((std::min)(size, static_cast<uintmax_t>(1024))));
+    f.read(reinterpret_cast<char*>(head.data()), static_cast<std::streamsize>(head.size()));
+    const std::streamsize got = f.gcount();
+    return got >= 5 && hasPdfHeaderBytes(head.data(), static_cast<size_t>(got));
+}
+
+bool copyPdfFileToCache(const std::filesystem::path& source,
+                        const std::filesystem::path& cacheDir,
+                        const std::string& cacheFileName) {
+    std::error_code ec;
+    const uintmax_t size = std::filesystem::file_size(source, ec);
+    if (ec || size < 64 || size > kMaxPdfBytes) return false;
+    std::ifstream f(source, std::ios::binary);
+    if (!f) return false;
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    f.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size));
+    if (!f || !hasPdfHeaderBytes(bytes.data(), bytes.size())) return false;
+    std::string outPath;
+    return writePreviewCacheFile(cacheDir, cacheFileName, bytes, outPath);
+}
+
+struct OfficePdfConversion {
+    bool ok = false;
+    std::string engine;
+    std::wstring pdfPath;
+    std::string error;
+};
+
+OfficePdfConversion convertOfficeToPdfCached(const std::wstring& wpath,
+                                             const FileMeta& meta,
+                                             uint64_t requestSeq) {
+    OfficePdfConversion out;
+    const std::filesystem::path cacheDir = previewCacheDir();
+    if (cacheDir.empty()) {
+        out.error = "preview cache directory unavailable";
+        return out;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(cacheDir, ec);
+    if (ec) {
+        out.error = "failed to create preview cache directory";
+        return out;
+    }
+
+    const std::string hash = cacheHashKey(wpath, meta, "office-pdf-v1");
+    const std::wstring loExe = findLibreOfficeExecutable();
+    const GenOfficeInstall gen = findGenOfficeInstall();
+    const std::string engineOverride = WinUtils::toLower(
+        WinUtils::wstringToUtf8(readEnvironmentVariable(L"TOOLS3000_PREVIEW_OFFICE_ENGINE")));
+    if (engineOverride == "none" || engineOverride == "off" || engineOverride == "disabled") {
+        out.error = "local Office renderer disabled by environment";
+        return out;
+    }
+    const bool allowLibreOffice =
+        !loExe.empty() &&
+        (engineOverride.empty() || engineOverride == "auto" ||
+         engineOverride == "libreoffice" || engineOverride == "lo");
+    const bool allowGenOffice =
+        !gen.exe.empty() &&
+        (engineOverride.empty() || engineOverride == "auto" ||
+         engineOverride == "genoffice" || engineOverride == "gen");
+
+    auto useCached = [&](const std::string& prefix, const std::string& engine) -> bool {
+        const std::string name = prefix + hash + ".pdf";
+        const std::filesystem::path candidate = cacheDir / WinUtils::utf8ToWstring(name);
+        if (!hasPdfHeaderFile(candidate)) return false;
+        out.ok = true;
+        out.engine = engine;
+        out.pdfPath = candidate.wstring();
+        return true;
+    };
+    if (allowLibreOffice && useCached("office_lo_", "LibreOffice")) return out;
+    if (allowGenOffice && useCached("office_gen_", "GenOffice")) return out;
+
+    std::lock_guard<std::mutex> lock(g_officeConvertMutex);
+    // 排队期间缓存可能已被前一个请求填好；也跳过已被更新预览请求淘汰的旧任务。
+    if (allowLibreOffice && useCached("office_lo_", "LibreOffice")) return out;
+    if (allowGenOffice && useCached("office_gen_", "GenOffice")) return out;
+    if (g_officePreviewRequestSeq.load(std::memory_order_acquire) != requestSeq) {
+        out.error = "superseded by a newer preview request";
+        return out;
+    }
+
+    const std::wstring token = std::to_wstring(GetCurrentProcessId()) + L"_" +
+                               std::to_wstring(GetTickCount64());
+    auto cleanupDir = [](const std::filesystem::path& dir) {
+        std::error_code removeEc;
+        std::filesystem::remove_all(dir, removeEc);
+    };
+
+    if (allowLibreOffice) {
+        const std::filesystem::path tmpDir = cacheDir / (L"office_tmp_lo_" + token);
+        const std::filesystem::path profileDir = tmpDir / L"profile";
+        const std::filesystem::path outDir = tmpDir / L"out";
+        std::error_code dirEc;
+        std::filesystem::create_directories(profileDir, dirEc);
+        std::filesystem::create_directories(outDir, dirEc);
+        if (!dirEc) {
+            const std::wstring userInstallation =
+                L"-env:UserInstallation=" + fileUrlFromPath(profileDir);
+            const std::wstring command =
+                quoteWindowsArgument(loExe) +
+                L" --headless --nologo --norestore --nodefault --nofirststartwizard " +
+                quoteWindowsArgument(userInstallation) +
+                L" --convert-to pdf --outdir " + quoteWindowsArgument(outDir.wstring()) +
+                L" " + quoteWindowsArgument(wpath);
+            const OfficeProcessResult run =
+                runHiddenProcess(command, kOfficeConvertTimeoutMs);
+            const std::filesystem::path produced =
+                outDir / (std::filesystem::path(wpath).stem().wstring() + L".pdf");
+            if (run.ok && hasPdfHeaderFile(produced)) {
+                const std::string cacheName = "office_lo_" + hash + ".pdf";
+                if (copyPdfFileToCache(produced, cacheDir, cacheName)) {
+                    out.ok = true;
+                    out.engine = "LibreOffice";
+                    out.pdfPath = (cacheDir / WinUtils::utf8ToWstring(cacheName)).wstring();
+                    cleanupDir(tmpDir);
+                    return out;
+                }
+                out.error = "failed to cache LibreOffice PDF output";
+            } else {
+                out.error = run.timedOut
+                    ? "LibreOffice conversion timed out"
+                    : "LibreOffice conversion failed";
+            }
+        } else {
+            out.error = "failed to prepare LibreOffice conversion directory";
+        }
+        cleanupDir(tmpDir);
+    }
+
+    if (allowGenOffice) {
+        const std::filesystem::path tmpDir = cacheDir / (L"office_tmp_gen_" + token);
+        std::error_code dirEc;
+        std::filesystem::create_directories(tmpDir, dirEc);
+        const std::vector<wchar_t> env =
+            makeEnvironmentBlock(L"ELECTRON_RUN_AS_NODE", L"1");
+        if (!dirEc && !env.empty()) {
+            const std::filesystem::path outPdf = tmpDir / L"converted.pdf";
+            const std::wstring command =
+                quoteWindowsArgument(gen.exe) + L" " +
+                quoteWindowsArgument(gen.cliScript) + L" convert " +
+                quoteWindowsArgument(wpath) + L" --to pdf --out " +
+                quoteWindowsArgument(outPdf.wstring()) + L" --force --json";
+            const OfficeProcessResult run =
+                runHiddenProcess(command, kOfficeConvertTimeoutMs, &env);
+            if (run.ok && hasPdfHeaderFile(outPdf)) {
+                const std::string cacheName = "office_gen_" + hash + ".pdf";
+                if (copyPdfFileToCache(outPdf, cacheDir, cacheName)) {
+                    out.ok = true;
+                    out.engine = "GenOffice";
+                    out.pdfPath = (cacheDir / WinUtils::utf8ToWstring(cacheName)).wstring();
+                    cleanupDir(tmpDir);
+                    return out;
+                }
+                out.error = "failed to cache GenOffice PDF output";
+            } else {
+                out.error = run.timedOut
+                    ? "GenOffice conversion timed out"
+                    : "GenOffice conversion failed";
+            }
+        } else if (out.error.empty()) {
+            out.error = "failed to prepare GenOffice conversion environment";
+        }
+        cleanupDir(tmpDir);
+    }
+
+    if (!allowLibreOffice && !allowGenOffice) {
+        out.error = "no supported local Office renderer found";
+    }
+    return out;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2650,9 +3135,6 @@ TableData parseDelimitedText(const std::string& text,
     return table;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Office 分发
-// ─────────────────────────────────────────────────────────────────────────────
 enum class OfficeFlavor {
     Docx,
     Pptx,
@@ -2663,6 +3145,110 @@ enum class OfficeFlavor {
     Tsv,
     Legacy,
 };
+
+bool looksLikeZipContainer(const std::vector<uint8_t>& bytes) {
+    return bytes.size() >= 4 && bytes[0] == 'P' && bytes[1] == 'K' &&
+           (bytes[2] == 0x03 || bytes[2] == 0x05 || bytes[2] == 0x07);
+}
+
+bool looksLikeOleCompound(const std::vector<uint8_t>& bytes) {
+    static constexpr uint8_t kOleMagic[8] = {
+        0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1};
+    return bytes.size() >= sizeof(kOleMagic) &&
+           std::memcmp(bytes.data(), kOleMagic, sizeof(kOleMagic)) == 0;
+}
+
+bool looksLikeRtfDocument(const std::vector<uint8_t>& bytes) {
+    size_t i = 0;
+    if (bytes.size() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) {
+        i = 3;
+    }
+    while (i < bytes.size() &&
+           (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\r' || bytes[i] == '\n')) {
+        ++i;
+    }
+    return i + 5 <= bytes.size() && std::memcmp(bytes.data() + i, "{\\rtf", 5) == 0;
+}
+
+bool zipContainsEntry(const std::vector<uint8_t>& bytes, const char* entry) {
+    MemoryZipReader zip;
+    if (!zip.open(bytes)) return false;
+    return zip.hasEntry(entry);
+}
+
+bool isConvertibleOoxml(const std::vector<uint8_t>& bytes, OfficeFlavor flavor) {
+    // 真实 OOXML 必须带 [Content_Types].xml；缺包的损坏/拼装文件直接走轻量解析，避免误调外部 Office。
+    if (!looksLikeZipContainer(bytes) || !zipContainsEntry(bytes, "[Content_Types].xml")) {
+        return false;
+    }
+    switch (flavor) {
+        case OfficeFlavor::Docx:
+            return zipContainsEntry(bytes, "word/document.xml");
+        case OfficeFlavor::Pptx:
+            return zipContainsEntry(bytes, "ppt/presentation.xml") ||
+                   zipContainsEntry(bytes, "ppt/slides/slide1.xml");
+        case OfficeFlavor::Xlsx:
+            return zipContainsEntry(bytes, "xl/workbook.xml");
+        default:
+            return false;
+    }
+}
+
+bool isConvertibleLegacyOffice(const std::vector<uint8_t>& bytes) {
+    if (looksLikeOleCompound(bytes) || looksLikeRtfDocument(bytes)) return true;
+    return looksLikeZipContainer(bytes) &&
+           (zipContainsEntry(bytes, "content.xml") || zipContainsEntry(bytes, "mimetype"));
+}
+
+// 用本机 Office（LibreOffice / GenOffice）把文档无窗口转换为 PDF，再复用 PDF 逐页渲染管线。
+// 成功时同时保留前面直接解析出的 text/table 元数据；UI 优先展示 pdf 字段。
+bool attachOfficePdfPreview(const std::wstring& wpath,
+                            const FileMeta& meta,
+                            int page,
+                            nlohmann::json& result) {
+    const uint64_t requestSeq =
+        g_officePreviewRequestSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+    const OfficePdfConversion conversion =
+        convertOfficeToPdfCached(wpath, meta, requestSeq);
+    if (!conversion.ok) return false;
+
+    const ReadResult pdfBytes = readFileBytes(conversion.pdfPath, kMaxPdfBytes);
+    if (!pdfBytes.ok || pdfBytes.truncated) return false;
+    const PdfRenderOutcome outcome = renderPdfPage(pdfBytes.bytes, page, kPdfTargetWidth);
+    if (!outcome.ok) return false;
+
+    const std::filesystem::path cacheDir = previewCacheDir();
+    const std::string hash = cacheHashKey(
+        wpath, meta,
+        "office-png-" + conversion.engine + "-p" + std::to_string(outcome.page) +
+            "-w" + std::to_string(kPdfTargetWidth));
+    const std::string cacheFileName = "office_" + hash + ".png";
+    std::string imagePathUtf8;
+    if (!writePreviewCacheFile(cacheDir, cacheFileName, outcome.png, imagePathUtf8)) {
+        return false;
+    }
+
+    result["pdf"] = {
+        {"pageCount", static_cast<int>(outcome.pageCount)},
+        {"page", static_cast<int>(outcome.page)},
+        {"width", static_cast<int>(outcome.width)},
+        {"height", static_cast<int>(outcome.height)},
+        {"imagePath", imagePathUtf8},
+        {"rendered", true},
+    };
+    if (!result.contains("office") || !result["office"].is_object()) {
+        result["office"] = nlohmann::json::object();
+    }
+    result["office"]["renderer"] = conversion.engine;
+    result["office"]["rendered"] = true;
+    result["error"] = "";
+    result["success"] = true;
+    return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Office 分发
+// ─────────────────────────────────────────────────────────────────────────────
 
 OfficeFlavor officeFlavorForExt(const std::string& ext) {
     if (isOneOf(ext, {"docx", "docm", "dotx", "dotm"})) return OfficeFlavor::Docx;
@@ -3028,11 +3614,6 @@ nlohmann::json getQiankunPreviewImpl(const std::string& pathUtf8, int page, int 
                 return result;
             }
 
-            if (flavor == OfficeFlavor::Xlsx) {
-                applyXlsxPreview(wpath, result);
-                return result;
-            }
-
             const ReadResult rr = readFileBytes(wpath, kMaxOfficeBytes);
             if (!rr.ok) {
                 result["error"] = "failed to read document";
@@ -3043,8 +3624,18 @@ nlohmann::json getQiankunPreviewImpl(const std::string& pathUtf8, int page, int 
                 return result;
             }
 
+            if (flavor == OfficeFlavor::Xlsx) {
+                applyXlsxPreview(wpath, result);
+                // 表格直接解析已成功时保留可读的单元格视图；仅当解析失败时才回退到本机 Office 页面渲染。
+                if (!result.value("success", false) &&
+                    isConvertibleOoxml(rr.bytes, OfficeFlavor::Xlsx)) {
+                    (void)attachOfficePdfPreview(wpath, meta, page, result);
+                }
+                return result;
+            }
+
             if (flavor == OfficeFlavor::Legacy) {
-                if (rr.bytes.size() >= 4 && rr.bytes[0] == 'P' && rr.bytes[1] == 'K') {
+                if (looksLikeZipContainer(rr.bytes)) {
                     MemoryZipReader zip;
                     if (zip.open(rr.bytes)) {
                         if (zip.hasEntry("word/document.xml")) {
@@ -3059,9 +3650,17 @@ nlohmann::json getQiankunPreviewImpl(const std::string& pathUtf8, int page, int 
                 }
                 if (flavor == OfficeFlavor::Xlsx) {
                     applyXlsxPreview(wpath, result);
+                    if (!result.value("success", false) &&
+                        isConvertibleOoxml(rr.bytes, OfficeFlavor::Xlsx)) {
+                        (void)attachOfficePdfPreview(wpath, meta, page, result);
+                    }
                     return result;
                 }
                 if (flavor == OfficeFlavor::Legacy) {
+                    if (isConvertibleLegacyOffice(rr.bytes) &&
+                        attachOfficePdfPreview(wpath, meta, page, result)) {
+                        return result;
+                    }
                     const DocumentPreviewResult legacy =
                         OfficeAndPdfPreview::extractLegacyOfficePreview(wpath, charLimit);
                     if (!legacy.ok) {
@@ -3073,6 +3672,7 @@ nlohmann::json getQiankunPreviewImpl(const std::string& pathUtf8, int page, int 
                     result["text"] = text;
                     result["office"]["paragraphCount"] =
                         static_cast<int>(countNonEmptyLines(text));
+                    result["office"]["renderer"] = "IFilter";
                     result["success"] = true;
                     return result;
                 }
@@ -3080,10 +3680,16 @@ nlohmann::json getQiankunPreviewImpl(const std::string& pathUtf8, int page, int 
 
             if (flavor == OfficeFlavor::Docx) {
                 applyOfficeTextResult(extractDocxFromBytes(rr.bytes, charLimit), result);
+                if (isConvertibleOoxml(rr.bytes, OfficeFlavor::Docx)) {
+                    (void)attachOfficePdfPreview(wpath, meta, page, result);
+                }
                 return result;
             }
             if (flavor == OfficeFlavor::Pptx) {
                 applyOfficeTextResult(extractPptxFromBytes(rr.bytes, charLimit), result);
+                if (isConvertibleOoxml(rr.bytes, OfficeFlavor::Pptx)) {
+                    (void)attachOfficePdfPreview(wpath, meta, page, result);
+                }
                 return result;
             }
             if (flavor == OfficeFlavor::Epub) {
@@ -3092,6 +3698,9 @@ nlohmann::json getQiankunPreviewImpl(const std::string& pathUtf8, int page, int 
             }
             if (flavor == OfficeFlavor::Rtf) {
                 applyOfficeTextResult(extractRtfFromBytes(rr.bytes, charLimit), result);
+                if (looksLikeRtfDocument(rr.bytes)) {
+                    (void)attachOfficePdfPreview(wpath, meta, page, result);
+                }
                 return result;
             }
             result["error"] = "unsupported Office format";

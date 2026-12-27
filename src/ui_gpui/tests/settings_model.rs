@@ -73,7 +73,7 @@ fn defaults_match_the_host_contract() {
         HotkeySettings::default(),
         HotkeySettings {
             toggle_clipboard: "Win+V".into(),
-            toggle_search: "Double+Ctrl".into(),
+            toggle_search: "Alt+Space".into(),
             screenshot: "Shift+Win+S".into(),
             paste_queue_paste: "Alt+Q".into(),
             paste_queue_record: "Alt+Shift+Q".into(),
@@ -89,7 +89,11 @@ fn defaults_match_the_host_contract() {
             trigger_hotkey: "Double+Alt".into(),
         }
     );
-    assert_eq!(hotkey_spec("Toggle Search").unwrap().default, "Double+Ctrl");
+    assert_eq!(hotkey_spec("Toggle Search").unwrap().default, "Alt+Space");
+    assert_eq!(
+        hotkey_spec("Toggle Search Double Ctrl").unwrap().default,
+        "Double+Ctrl"
+    );
     assert_eq!(
         hotkey_spec("Toggle Spotlight").unwrap().default,
         "Double+Alt"
@@ -405,7 +409,7 @@ fn v2_settings_sections_default_when_missing_from_legacy_payloads() {
         WindowPositionMode::FollowMouse
     );
     assert_eq!(state.hotkeys.toggle_spotlight, "Double+Alt");
-    assert_eq!(state.hotkeys.toggle_search, "Double+Ctrl");
+    assert_eq!(state.hotkeys.toggle_search, "Alt+Space");
     assert_eq!(state.spotlight, SpotlightSettings::default());
     assert_eq!(state.dialog_enhancer, DialogEnhancerSettings::default());
     assert_eq!(state.appearance, Appearance::default());
@@ -666,7 +670,7 @@ fn hotkey_list_filters_and_orders_supported_names() {
             == 4
     );
     assert!(parse_hotkey_entries(&json!("nope")).is_err());
-    assert_eq!(SUPPORTED_HOTKEYS.len(), 10);
+    assert_eq!(SUPPORTED_HOTKEYS.len(), 11);
     let check = parse_hotkey_check(&json!({
         "conflict": true, "conflictType": "invalid", "conflictWith": "无效的快捷键格式"
     }))

@@ -424,12 +424,12 @@ pub fn open_with_system_dialog(hwnd: HWND, path: &Path) {
     }
 }
 
-/// 唤起 Windows 10/11 原生「默认应用 -> Qiankun Picasa Viewer」专属设置页，方便用户一键确认系统默认打开
+/// 唤起 Windows 10/11 原生「默认应用 -> 乾坤图片查看器」专属设置页，方便用户一键确认系统默认打开
 pub fn open_windows_default_apps_settings(hwnd: HWND) {
     unsafe {
         let op = str_wide("open");
         let uri_specific =
-            str_wide("ms-settings:defaultapps?registeredAppUser=Qiankun%20Picasa%20Viewer");
+            str_wide("ms-settings:defaultapps?registeredAppUser=%E4%B9%BE%E5%9D%A4%E5%9B%BE%E7%89%87%E6%9F%A5%E7%9C%8B%E5%99%A8");
         let res = ShellExecuteW(
             hwnd,
             PCWSTR(op.as_ptr()),
@@ -904,23 +904,27 @@ pub fn register_selected_file_associations(selected_exts: &[&str]) -> Result<(),
         }
     }
     let app_key = format!("Software\\Classes\\Applications\\{exe_name}");
-    reg_write_sz(&app_key, Some("FriendlyAppName"), "Qiankun Picasa Viewer")?;
+    reg_write_sz(&app_key, Some("FriendlyAppName"), "乾坤图片查看器")?;
     reg_write_sz(&format!("{app_key}\\DefaultIcon"), None, &app_icon_val)?;
     reg_write_sz(&format!("{app_key}\\shell\\open\\command"), None, &open_cmd)?;
     let _ = reg_write_sz(VIEWER_REG_ROOT, Some("RegisteredExeName"), &exe_name);
 
     // 3. 系统默认应用 Capabilities 清单
     let cap_key = format!("{VIEWER_REG_ROOT}\\Capabilities");
-    reg_write_sz(&cap_key, Some("ApplicationName"), "Qiankun Picasa Viewer")?;
+    reg_write_sz(&cap_key, Some("ApplicationName"), "乾坤图片查看器")?;
     reg_write_sz(
         &cap_key,
         Some("ApplicationDescription"),
         "Rust-recreated lightweight Picasa Photo Viewer (image viewer only, not full Google Picasa suite)",
     )?;
     reg_write_sz(&format!("{cap_key}\\ApplicationIcon"), None, &app_icon_val)?;
-    reg_write_sz(
+    let _ = reg_delete_value(
         "Software\\RegisteredApplications",
         Some("Qiankun Picasa Viewer"),
+    );
+    reg_write_sz(
+        "Software\\RegisteredApplications",
+        Some("乾坤图片查看器"),
         &cap_key,
     )?;
 
@@ -973,12 +977,16 @@ pub fn unregister_user_file_associations() -> Result<(), String> {
     }
     reg_delete_value(
         "Software\\RegisteredApplications",
-        Some("Qiankun Picasa Viewer"),
+        Some("乾坤图片查看器"),
     );
     // 兼容旧版显示名，确保升级后卸载也能清理旧登记项
     reg_delete_value(
         "Software\\RegisteredApplications",
         Some("Tools3000 Picasa Viewer"),
+    );
+    reg_delete_value(
+        "Software\\RegisteredApplications",
+        Some("Qiankun Picasa Viewer"),
     );
 
     let mut app_keys: Vec<String> = vec![

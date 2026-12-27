@@ -897,7 +897,7 @@ fn paint_assoc_ui(a: &PaintAssocArgs<'_>) {
         }
 
         let title_x = header_x + icon_sz + 12.0;
-        let short_title = "Qiankun Picasa Viewer";
+        let short_title = "乾坤图片查看器";
         let title_w = measure_text_width(dw, &formats.title, short_title) + 8.0;
         draw_text_with(
             rt,

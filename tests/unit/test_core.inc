@@ -793,7 +793,7 @@ TEST(PluginManifestTest, SidecarParsingAndValidation) {
 
     const auto oldHost = loadPluginManifest(path, "capture", "0.9.0");
     EXPECT_FALSE(oldHost);
-    EXPECT_EQ(oldHost.error, "plugin requires a newer Qiankun version");
+    EXPECT_EQ(oldHost.error, "plugin requires a newer 乾坤 version");
 
     {
         std::ifstream input(path, std::ios::binary);

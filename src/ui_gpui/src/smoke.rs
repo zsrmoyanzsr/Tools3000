@@ -28,14 +28,14 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Qiankun GPUI".into()),
+                    title: Some("乾坤 GPUI".into()),
                     ..Default::default()
                 }),
                 ..Default::default()
             },
             |_, cx| {
                 cx.new(|_| Smoke {
-                    text: "Qiankun GPUI".into(),
+                    text: "乾坤 GPUI".into(),
                 })
             },
         )

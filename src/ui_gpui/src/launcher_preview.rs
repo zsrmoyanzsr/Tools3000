@@ -1111,6 +1111,34 @@ mod tests {
     }
 
     #[test]
+    fn office_response_with_rendered_pdf_supports_page_navigation() {
+        let mut state = PreviewState::default();
+        let request = state.begin("C:\\Docs\\report.docx", 1).unwrap();
+        let mut office = response("office", true);
+        office.office = Some(PreviewOfficeInfo {
+            format: "docx".into(),
+            paragraph_count: 4,
+            ..Default::default()
+        });
+        office.pdf = Some(PreviewPdfInfo {
+            page_count: 2,
+            page: 1,
+            width: 1200,
+            height: 1697,
+            image_path: "C:\\cache\\office-p1.png".into(),
+            rendered: true,
+        });
+        assert!(state.apply(request.generation, &request.path, request.page, Ok(office)));
+        assert_eq!(state.kind(), PreviewKind::Office);
+        assert_eq!(state.pdf_page_count(), 2);
+        assert!(!state.can_prev_page());
+        assert!(state.can_next_page());
+        let next = state.change_page(1).unwrap();
+        assert_eq!(next.page, 2);
+        assert_eq!(state.page(), 2);
+    }
+
+    #[test]
     fn toc_navigation_and_scroll_helpers_are_clamped() {
         let mut state = PreviewState::default();
         let request = state.begin("C:\\doc.md", 1).unwrap();

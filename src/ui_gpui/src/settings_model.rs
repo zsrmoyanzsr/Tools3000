@@ -141,10 +141,15 @@ pub struct HotkeySpec {
     pub default: &'static str,
 }
 
-pub const SUPPORTED_HOTKEYS: [HotkeySpec; 10] = [
+pub const SUPPORTED_HOTKEYS: [HotkeySpec; 11] = [
     HotkeySpec {
         name: "Toggle Search",
         label: "搜索窗口",
+        default: "Alt+Space",
+    },
+    HotkeySpec {
+        name: "Toggle Search Double Ctrl",
+        label: "双击 Ctrl 呼出搜索",
         default: "Double+Ctrl",
     },
     HotkeySpec {
@@ -598,7 +603,7 @@ impl Default for HotkeySettings {
     fn default() -> Self {
         Self {
             toggle_clipboard: "Win+V".to_owned(),
-            toggle_search: "Double+Ctrl".to_owned(),
+            toggle_search: "Alt+Space".to_owned(),
             screenshot: "Shift+Win+S".to_owned(),
             paste_queue_paste: "Alt+Q".to_owned(),
             paste_queue_record: "Alt+Shift+Q".to_owned(),

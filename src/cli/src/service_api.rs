@@ -83,7 +83,7 @@ pub fn require_external_api_enabled(cfg: &LoadedCliConfig) -> Result<(), ApiErro
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "%LOCALAPPDATA%\\Tools3000\\config\\config.json".to_string());
     Err(ApiError::ExternalApiDisabled(format!(
-        "External CLI / MCP Search API is disabled by default for security. Enable it in Qiankun Settings > Search > External CLI & MCP API (config: {}).",
+        "External CLI / MCP Search API is disabled by default for security. Enable it in 乾坤 Settings > Search > External CLI & MCP API (config: {}).",
         cfg_hint
     )))
 }
@@ -315,7 +315,7 @@ pub fn execute_index_status(
         idle.insert(
             "message",
             JsonValue::String(
-                "Qiankun search service (Tools3000_SearchService) is currently stopped (DEMAND_START). It will start automatically on the first search query."
+                "乾坤 search service (Tools3000_SearchService) is currently stopped (DEMAND_START). It will start automatically on the first search query."
                     .to_string(),
             ),
         );

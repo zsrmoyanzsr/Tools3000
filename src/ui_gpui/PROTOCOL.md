@@ -218,6 +218,35 @@ extended fields.
 - `openUrl`: accepts only `http://` or `https://` and opens the default browser;
   all other schemes are rejected.
 
+### Built-in preview (`preview.get`)
+
+`preview.get` is deferred to a worker thread. Request:
+`{ "path": "C:\\Docs\\report.docx", "page": 0, "maxChars": 200000 }`
+(`page` is zero-based and clamped by the backend).
+
+Office documents (`docx/docm/dotx/dotm`, `xlsx/xlsm/xltx/xltm`,
+`pptx/pptm/ppsx/potx/potm`, `rtf`, legacy `doc/xls/ppt/wps/et/dps`, and
+`odt/ods/odp`) first attempt a headless PDF conversion through a locally
+installed Office suite:
+
+1. **LibreOffice** (`soffice.com` / `soffice.exe`, discovered from App Paths,
+   `LibreOffice\UNO\InstallPath`, common install folders, or `PATH`), launched
+   with `--headless`, a per-request `-env:UserInstallation` profile, and no
+   visible window.
+2. **GenOffice** (`%LOCALAPPDATA%\Programs\GenOffice\GenOffice.exe` with
+   `resources\cli\genoffice.cjs`, `ELECTRON_RUN_AS_NODE=1`), as a fallback.
+
+Converted PDFs are cached under `%LOCALAPPDATA%\Tools3000\preview-cache` and
+rendered with the same `Windows.Data.Pdf` pipeline as normal PDFs. When local
+rendering succeeds, the `kind:"office"` response keeps the direct-parser
+`text` / `table` fields but also includes a `pdf` object
+(`pageCount/page/width/height/imagePath/rendered`) plus
+`office.renderer` (`"LibreOffice"` or `"GenOffice"`) and `office.rendered:true`.
+The GPUI preview pane prefers the paged PDF image and supports previous/next
+page navigation. If no local suite is installed or conversion fails, the
+backend falls back to direct OOXML parsing and Windows Search IFilter text
+extraction.
+
 ### Deferred host responses
 
 A host handler may return the sentinel `{"__deferred":true}` for a non-zero
@@ -227,8 +256,8 @@ generation-checked helper. If the runtime stopped/restarted or the host is
 exiting, the stale completion is dropped. Currently deferred: `clipboard.ocr`
 (WinRT `Windows.Media.Ocr` on a background MTA thread), `app.checkUpdate`
 (polls `UpdateChecker` state after `checkAsync(true)` without blocking the UI;
-returns `{success,status,message,version?,url?,error?}`), `launcher.action`, and
-`launcher.searchFiles`.
+returns `{success,status,message,version?,url?,error?}`), `launcher.action`,
+`launcher.searchFiles`, and `preview.get`.
 
 ### Appearance event
 
@@ -244,6 +273,13 @@ The native tray menu appends the current `Toggle Search` and `Toggle Clipboard`
 hotkeys to their menu labels and includes a `检查更新` / `Check for Updates`
 entry that triggers a forced background update check. Dropped features are not
 restored by the menu.
+
+The launcher defaults to `Toggle Search = Alt+Space`; double-tap `Ctrl` is
+registered as a separate `Toggle Search Double Ctrl` hotkey, so both gestures
+work simultaneously and can be customized independently in Settings > Hotkeys.
+Explicit launcher hotkeys are never suppressed by fullscreen do-not-disturb
+logic. The optional taskbar search pill (`/search/taskbarSearchBox`) is
+disabled by default and is not created unless explicitly enabled.
 
 `launcher.query` returns the complete `LauncherQueryResult` JSON in its host
 response; the host does not truncate the result to the Win32 visible-row limit.

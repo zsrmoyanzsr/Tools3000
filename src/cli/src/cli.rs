@@ -205,7 +205,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
 }
 
 pub fn print_help() {
-    println!("{} {} - Qiankun NTFS File & Content Search CLI / MCP Server", CLI_NAME, CLI_VERSION);
+    println!("{} {} - 乾坤 NTFS File & Content Search CLI / MCP Server", CLI_NAME, CLI_VERSION);
     println!();
     println!("USAGE:");
     println!("  {} search <query> [OPTIONS]", CLI_NAME);
@@ -225,7 +225,7 @@ pub fn print_help() {
     println!("      --json                   Emit compact machine-readable JSON");
     println!();
     println!("SECURITY:");
-    println!("  Disabled by default. Enable 'External CLI & MCP Search API' in Qiankun Settings > Search.");
+    println!("  Disabled by default. Enable 'External CLI & MCP Search API' in 乾坤 Settings > Search.");
     println!("  Sensitive credential directories (.ssh, .env, browser secrets, private keys) are always blocked.");
 }
 
@@ -363,7 +363,7 @@ fn emit_api_error(err: &ApiError, json: bool) -> i32 {
 fn render_status_human(res: &JsonValue) {
     let running = res.get("running").and_then(|v| v.as_bool()).unwrap_or(false);
     if !running {
-        println!("[INFO] Qiankun search service (Tools3000_SearchService): STOPPED (DEMAND_START)");
+        println!("[INFO] 乾坤 search service (Tools3000_SearchService): STOPPED (DEMAND_START)");
         if let Some(msg) = res.get("message").and_then(|v| v.as_str()) {
             println!("[INFO] {}", msg);
         }
@@ -375,7 +375,7 @@ fn render_status_human(res: &JsonValue) {
     let phase = res.get("phase").and_then(|v| v.as_str()).unwrap_or("idle");
     let pct = res.get("progressPercent").and_then(|v| v.as_i64()).unwrap_or(100);
     println!(
-        "[OK] Qiankun search service (Tools3000_SearchService): RUNNING | phase={} ({}%) | volumes={}/{} | records={}",
+        "[OK] 乾坤 search service (Tools3000_SearchService): RUNNING | phase={} ({}%) | volumes={}/{} | records={}",
         phase, pct, vols, total_vols, total
     );
 }

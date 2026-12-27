@@ -326,7 +326,7 @@ std::string showWin32InputBoxDialog(const std::string& promptUtf8) {
     tpl.appendRaw(&dlg, sizeof(dlg));
     tpl.appendWord(0);  // menu
     tpl.appendWord(0);  // class
-    tpl.appendWString(L"Qiankun");
+    tpl.appendWString(L"乾坤");
     tpl.appendWord(9);  // font size
     tpl.appendWString(L"Segoe UI");
 
@@ -782,7 +782,7 @@ bool LuaEngine::authorizeAndExecute(const std::string& script,
         effectivePerms = context.requestedPerms;
     } else if (context.interactive) {
         // 模态弹窗向用户请求显式授权
-        std::wstring title = L"Qiankun 脚本安全授权确认";
+        std::wstring title = L"乾坤脚本安全授权确认";
         std::wstring prompt = L"手势/脚本「" +
             WinUtils::utf8ToWstring(context.scriptName.empty() ? context.scriptId : context.scriptName) +
             L"」申请获取以下敏感操作权限：\n\n";
@@ -1204,7 +1204,7 @@ void LuaEngine::bindUi(sol::table& easy) {
     });
     t.set_function("confirm", [this, box](const std::string& msg) {
         requirePermission(m_lua->lua_state(), LuaPermission::Ui, "easy.ui");
-        return box(msg, "Qiankun", MB_YESNO | MB_ICONQUESTION) == IDYES;
+        return box(msg, "乾坤", MB_YESNO | MB_ICONQUESTION) == IDYES;
     });
     // inputBox: 使用真实轻量 Win32 内存模板输入对话框，仅需 Ui 弹窗权限，绝不暗中读取剪贴板
     t.set_function("inputBox", [this, runModal](sol::optional<std::string> prompt) {

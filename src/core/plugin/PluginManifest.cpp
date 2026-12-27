@@ -134,7 +134,7 @@ PluginManifestResult loadPluginManifest(const std::filesystem::path& path,
         return fail("plugin manifest contains an invalid version");
     }
     if (comparePluginVersions(hostVersion, manifest.minimumHostVersion) < 0) {
-        return fail("plugin requires a newer Qiankun version");
+        return fail("plugin requires a newer 乾坤 version");
     }
     if (manifest.entryPoint != "CreatePlugin") {
         return fail("unsupported plugin entry point");

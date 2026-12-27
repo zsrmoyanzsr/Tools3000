@@ -2285,7 +2285,7 @@ impl ViewerRenderer {
             .get(params.current_index)
             .and_then(|p| p.file_name())
             .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Qiankun Picasa Viewer".to_string());
+            .unwrap_or_else(|| "乾坤图片查看器".to_string());
         let total = params.sibling_paths.len().max(1);
         let idx = params.current_index + 1;
 
