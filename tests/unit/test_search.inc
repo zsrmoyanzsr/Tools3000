@@ -5586,6 +5586,170 @@ TEST(SystemCommandCatalogTest, MatchesGeekCommandsAndEnforcesStrictWhitelist) {
     EXPECT_FALSE(tools3000::service::external_api::isActionAllowedForExternal("shutdown"));
 }
 
+TEST(SystemCommandCatalogTest, ExpandedCatalogCoversSettingsAndSafeActions) {
+    using tools3000::search::SystemCommandCatalog;
+    using tools3000::search::SystemCommandSpec;
+
+    const auto commands = SystemCommandCatalog::allCommands();
+    // 扩充后至少 110 条：ms-settings 设置页 + 控制面板/管理工具 + 安全系统动作
+    EXPECT_GE(commands.size(), 110u);
+
+    std::vector<std::string_view> ids;
+    std::vector<std::string_view> titleKeys;
+    ids.reserve(commands.size());
+    titleKeys.reserve(commands.size());
+    size_t actionCount = 0;
+
+    for (const SystemCommandSpec& cmd : commands) {
+        ASSERT_NE(cmd.id, nullptr);
+        const std::string_view id(cmd.id);
+        ASSERT_FALSE(id.empty());
+        EXPECT_LE(id.size(), 64u);
+        for (char ch : id) {
+            const bool uriSafe = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+            EXPECT_TRUE(uriSafe) << "id must be URI-safe: " << id;
+        }
+
+        // 静态白名单按 id 精确可查，且返回的就是同一份静态表项
+        const SystemCommandSpec* found = SystemCommandCatalog::findById(id);
+        ASSERT_NE(found, nullptr) << "findById must resolve: " << id;
+        EXPECT_EQ(found, &cmd) << "findById must point into the static catalog: " << id;
+
+        ASSERT_NE(cmd.titleKey, nullptr);
+        EXPECT_EQ(std::string(cmd.titleKey), "search.cmd." + std::string(id));
+        ASSERT_NE(cmd.defaultTitleEn, nullptr);
+        ASSERT_NE(cmd.defaultTitleZh, nullptr);
+        EXPECT_GT(std::strlen(cmd.defaultTitleEn), 0u) << id;
+        EXPECT_GT(std::strlen(cmd.defaultTitleZh), 0u) << id;
+        ASSERT_NE(cmd.commandHint, nullptr);
+        EXPECT_GT(std::strlen(cmd.commandHint), 0u) << id;
+        ASSERT_NE(cmd.aliases, nullptr);
+        EXPECT_GT(std::strlen(cmd.aliases), 0u) << id;
+        ASSERT_NE(cmd.iconHint, nullptr);
+        EXPECT_GT(std::strlen(cmd.iconHint), 0u) << id;
+
+        if (cmd.execFile == nullptr) {
+            ++actionCount;
+            EXPECT_FALSE(cmd.supportsRunAs) << id;
+            EXPECT_FALSE(cmd.isHostsEditor) << id;
+            // 安全系统动作没有可执行文件路径，原生图标解析必须安全返回空（回退矢量图标）
+            EXPECT_TRUE(SystemCommandCatalog::resolveNativeIconPath(id).empty()) << id;
+        }
+
+        ids.emplace_back(id);
+        titleKeys.emplace_back(cmd.titleKey);
+    }
+
+    // 所有 id 与 titleKey 必须唯一
+    std::sort(ids.begin(), ids.end());
+    EXPECT_EQ(std::adjacent_find(ids.begin(), ids.end()), ids.end()) << "duplicate command id detected";
+    std::sort(titleKeys.begin(), titleKeys.end());
+    EXPECT_EQ(std::adjacent_find(titleKeys.begin(), titleKeys.end()), titleKeys.end()) << "duplicate titleKey detected";
+
+    // 7 个安全系统动作（静音/音量加/音量减/锁屏/显示桌面/保持唤醒/取消保持唤醒）
+    EXPECT_EQ(actionCount, 7u);
+    for (const char* id : {"mute", "volup", "voldown", "lock", "showdesktop", "awake60", "awakeoff"}) {
+        const SystemCommandSpec* spec = SystemCommandCatalog::findById(id);
+        ASSERT_NE(spec, nullptr) << id;
+        EXPECT_EQ(spec->execFile, nullptr) << id;
+    }
+    // 禁止破坏性动作：关机/重启/睡眠/休眠/注销绝不可进入白名单
+    for (const char* id : {"shutdown", "restart", "reboot", "sleep", "hibernate", "logoff", "logout"}) {
+        EXPECT_EQ(SystemCommandCatalog::findById(id), nullptr) << "destructive action must not exist: " << id;
+    }
+
+    // 常用 ms-settings 设置页必须存在
+    for (const char* id : {
+             "display", "sound", "notifications", "focus", "powersleep", "batterysaver", "storage",
+             "multitasking", "clipboard", "about", "bluetooth", "networkstatus", "wifi", "vpn", "proxy",
+             "airplanemode", "mobilehotspot", "datausage", "appsfeatures", "defaultapps", "startup",
+             "optionalfeatures", "fonts", "regionformatting", "regionlanguage", "dateandtime", "speech",
+             "privacy", "privacylocation", "privacycamera", "privacymicrophone", "privacyfilesystem",
+             "windowsupdate", "windowsdefender", "activation", "findmydevice", "developers", "nearbysharing",
+             "touchpad", "mouse", "typing", "pen", "autoplay", "usb", "capture", "project", "colors",
+             "themes", "lockscreen", "taskbar", "start", "background", "personalization", "tablet"}) {
+        ASSERT_NE(SystemCommandCatalog::findById(id), nullptr) << "missing settings command: " << id;
+    }
+    // 控制面板/管理工具必须存在
+    for (const char* id : {
+             "powercfg", "timedate", "desk", "main", "mmsys", "intl", "appwiz", "sysdm", "firewallcpl",
+             "wscui", "hdwwiz", "joy", "bthprops", "lusrmgr", "dcomcnfg", "firewall", "msconfig", "explorer",
+             "snippingtool", "mspaint", "magnify", "osk"}) {
+        ASSERT_NE(SystemCommandCatalog::findById(id), nullptr) << "missing control panel command: " << id;
+    }
+
+    // 未知 ID 与 URI 注入一律拒绝；不真正执行 mute/lock 等动作以免改变测试会话
+    EXPECT_EQ(SystemCommandCatalog::findById(""), nullptr);
+    EXPECT_EQ(SystemCommandCatalog::findById("unknown_system_command"), nullptr);
+    EXPECT_EQ(SystemCommandCatalog::findById("mute;calc"), nullptr);
+    EXPECT_TRUE(SystemCommandCatalog::extractCommandIdFromUri("cmd://mute && calc").empty());
+    EXPECT_TRUE(SystemCommandCatalog::extractCommandIdFromUri("cmd://mute;calc").empty());
+    EXPECT_TRUE(SystemCommandCatalog::extractCommandIdFromUri("cmd://").empty());
+    EXPECT_TRUE(SystemCommandCatalog::extractCommandIdFromUri("cmd://mute/../lock").empty());
+    EXPECT_FALSE(SystemCommandCatalog::executeWhitelistedCommand("unknown_system_command", false));
+    EXPECT_FALSE(SystemCommandCatalog::executeWhitelistedCommand("mute;calc", false));
+}
+
+TEST(SystemCommandCatalogTest, SearchesByChineseEnglishPinyinAndInitials) {
+    using tools3000::search::SystemCommandCatalog;
+
+    auto topId = [](const char* query) -> std::string {
+        const auto matches = SystemCommandCatalog::searchCommands(query, 8, false);
+        return matches.empty() ? std::string() : std::string(matches.front().spec->id);
+    };
+    auto hitsId = [](const char* query, const char* id) -> bool {
+        for (const auto& match : SystemCommandCatalog::searchCommands(query, 10, false)) {
+            if (std::string_view(match.spec->id) == id) return true;
+        }
+        return false;
+    };
+
+    // 中文标题 / 别名
+    EXPECT_EQ(topId("蓝牙"), "bluetooth");
+    EXPECT_EQ(topId("静音"), "mute");
+    EXPECT_EQ(topId("音量加"), "volup");
+    EXPECT_EQ(topId("音量减"), "voldown");
+    EXPECT_EQ(topId("锁屏"), "lock");
+    EXPECT_EQ(topId("显示桌面"), "showdesktop");
+    EXPECT_EQ(topId("夜间模式"), "nightlight");
+    EXPECT_EQ(topId("飞行模式"), "airplanemode");
+    EXPECT_EQ(topId("代理设置"), "proxy");
+    EXPECT_EQ(topId("蓝牙设置"), "bluetooth");
+    EXPECT_TRUE(hitsId("音量", "volup"));
+    EXPECT_TRUE(hitsId("音量", "voldown"));
+
+    // 英文
+    EXPECT_EQ(topId("bluetooth"), "bluetooth");
+    EXPECT_EQ(topId("mute"), "mute");
+    EXPECT_EQ(topId("volume up"), "volup");
+    EXPECT_EQ(topId("volume down"), "voldown");
+    EXPECT_EQ(topId("lock"), "lock");
+    EXPECT_EQ(topId("show desktop"), "showdesktop");
+    EXPECT_EQ(topId("wifi"), "wifi");
+    EXPECT_EQ(topId("vpn"), "vpn");
+    EXPECT_EQ(topId("proxy"), "proxy");
+    EXPECT_EQ(topId("night light"), "nightlight");
+    EXPECT_EQ(topId("powercfg"), "powercfg");
+    EXPECT_EQ(topId("osk"), "osk");
+
+    // 拼音全拼
+    EXPECT_EQ(topId("lanya"), "bluetooth");
+    EXPECT_EQ(topId("jingyin"), "mute");
+    EXPECT_EQ(topId("suoping"), "lock");
+    EXPECT_EQ(topId("xianshizhuomian"), "showdesktop");
+    EXPECT_EQ(topId("yinliangjia"), "volup");
+    EXPECT_EQ(topId("yinliangjian"), "voldown");
+    EXPECT_EQ(topId("jietu"), "snippingtool");
+
+    // 拼音首字母
+    EXPECT_EQ(topId("ly"), "bluetooth");
+    EXPECT_EQ(topId("jy"), "mute");
+    EXPECT_EQ(topId("sp"), "lock");
+    EXPECT_EQ(topId("xszm"), "showdesktop");
+    EXPECT_TRUE(hitsId("yl", "volup"));
+    EXPECT_TRUE(hitsId("yl", "voldown"));
+}
+
 TEST(SearchRankingFusionTest, EnforcesThreeRankingProfilesCapAndFrecencyBoost) {
     using namespace tools3000::search;
 
